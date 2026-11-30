@@ -18,6 +18,15 @@ param(
     [switch]$AddInstance
 )
 $ErrorActionPreference = 'Stop'
+# The app may hand over verbatim paths (\\?\C:\... or \\?\UNC\server\...), which Windows PowerShell's
+# Join-Path rejects with "the value of argument 'drive' is NULL". Turn them back into ordinary paths.
+function Plain([string]$path) {
+    if ($path.StartsWith('\\?\UNC\')) { return '\\' + $path.Substring(8) }
+    if ($path.StartsWith('\\?\')) { return $path.Substring(4) }
+    return $path
+}
+$Pkg = Plain $Pkg
+$Result = Plain $Result
 $log = New-Object System.Collections.Generic.List[string]
 function Say([string]$line) { $log.Add($line); Write-Output $line }
 function Finish([string]$status) {
