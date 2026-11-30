@@ -31,6 +31,8 @@ const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 pub(crate) const CAPTURE_BUFFER_HNS: i64 = 2_000_000;
 /// We keep two 10 ms periods in the device: a wake later than that found it empty.
 const LATE_WAKE_MS: f64 = 20.0;
+/// The channel whose device is the Windows default.
+const MAIN: &str = "main";
 
 pub struct Native;
 
@@ -286,8 +288,11 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
 }
 
 /// Drains everything the device has for this channel into its queue.
-unsafe fn drain(c: &mut Capture, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap_ms: f64, max_queued: usize) -> windows::core::Result<()> {
-    let windows = c.windows_volume.as_ref().map_or(1.0, |v| windows_gain(v));
+/// `master` is Main's Windows volume. Main is the Windows default, so it is what the volume keys,
+/// the taskbar slider and mute move, and they are expected to move everything you hear.
+unsafe fn drain(c: &mut Capture, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap_ms: f64, max_queued: usize, master: f32) -> windows::core::Result<()> {
+    let own = c.windows_volume.as_ref().map_or(1.0, |v| windows_gain(v));
+    let windows = if c.channel == MAIN { own } else { own * master };
     loop {
         if c.reader.GetNextPacketSize()? == 0 {
             return Ok(());
@@ -365,7 +370,9 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
         for a in s.captures.iter().filter_map(|c| c.awake.as_ref()) {
             top_up(a);
         }
-        if let Some(e) = s.captures.iter_mut().find_map(|c| drain(c, dsp, s.out_ch, now_ms, gap_ms, max_queued).err().map(|e| format!("{} capture: {e}", c.channel))) {
+        // ponytail: Main is assumed to be the Windows default (FreeSeries makes it so); follow the actual default if users move it.
+        let master = s.captures.iter().find(|c| c.channel == MAIN).and_then(|c| c.windows_volume.as_ref()).map_or(1.0, |v| windows_gain(v));
+        if let Some(e) = s.captures.iter_mut().find_map(|c| drain(c, dsp, s.out_ch, now_ms, gap_ms, max_queued, master).err().map(|e| format!("{} capture: {e}", c.channel))) {
             break Err(e);
         }
 
