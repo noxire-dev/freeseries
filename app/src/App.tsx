@@ -296,7 +296,7 @@ export default function App(p: {
   const applyPreset = (next: Preset, name?: string) => {
     if (!editingChannel) return;
     const was = sound.presetName;
-    const presetName = !next.bands.length && !next.preampDb ? "Flat" : (name ?? (was.endsWith(" (edited)") || was === "Flat" ? was : `${was} (edited)`));
+    const presetName = !next.bands.length && !next.preampDb ? "Flat" : (name ?? (was.endsWith(" (edited)") ? was : `${was} (edited)`));
     setMixer({ ...mixer, [editingChannel.key]: { ...sound, preset: next, presetName } });
   };
 
