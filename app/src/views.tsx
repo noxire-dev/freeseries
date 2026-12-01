@@ -15,18 +15,74 @@ const KINDS: { kind: Kind; label: string }[] = [
 ];
 const PEAK_FREQS = frequencies(120);
 
+/** Decimal places implied by `step` (1 → 0, 0.1 → 1, 0.01 → 2). */
+const decimalsOf = (step: number) => Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+const formatNumber = (v: number, step: number) => String(Number(v.toFixed(decimalsOf(step))));
+/** A complete number, accepting a comma as the decimal mark. Partial input ("", "-", "1.") is null. */
+function parseNumber(text: string): number | null {
+  const t = text.trim().replace(",", ".");
+  return /^[+-]?(\d+\.?\d*|\.\d+)$/.test(t) && !t.endsWith(".") ? Number(t) : null;
+}
+
+/**
+ * A number the user types freely. What they type stays as typed until it is a complete number
+ * inside the range (then it applies live) or they leave the field (then it is clamped, or the
+ * last good value comes back). Changes made elsewhere, such as dragging on the graph, show here
+ * only while the field is not being edited.
+ */
 function NumberField(p: { label: string; unit: string; value: number; min: number; max: number; step: number; onChange(v: number): void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const before = useRef(p.value);
+  const shown = formatNumber(p.value, p.step);
+  const parsed = draft === null ? null : parseNumber(draft);
+  const invalid = draft !== null && draft.trim() !== "" && (parsed === null || parsed < p.min || parsed > p.max);
+
+  const commit = () => {
+    if (draft === null) return;
+    const v = parseNumber(draft);
+    if (v !== null) {
+      const next = clamp(v, p.min, p.max);
+      if (next !== p.value) p.onChange(next);
+    }
+    setDraft(null);
+  };
+
   return (
     <label className="field">
       <span className="field-label">{p.label}</span>
-      <span className="field-input">
+      <span className={invalid ? "field-input invalid" : "field-input"} title={`${formatNumber(p.min, p.step)} – ${formatNumber(p.max, p.step)}${p.unit ? " " + p.unit : ""}`}>
         <input
-          type="number"
-          value={p.value}
-          min={p.min}
-          max={p.max}
-          step={p.step}
-          onChange={(e) => Number.isFinite(e.target.valueAsNumber) && p.onChange(clamp(e.target.valueAsNumber, p.min, p.max))}
+          type="text"
+          inputMode="decimal"
+          spellCheck={false}
+          value={draft ?? shown}
+          aria-invalid={invalid}
+          onFocus={(e) => {
+            before.current = p.value;
+            e.currentTarget.select();
+          }}
+          onChange={(e) => {
+            const text = e.target.value;
+            setDraft(text);
+            const v = parseNumber(text);
+            if (v !== null && v >= p.min && v <= p.max && v !== p.value) p.onChange(v);
+          }}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commit();
+            else if (e.key === "Escape") {
+              setDraft(null);
+              if (before.current !== p.value) p.onChange(before.current);
+            }
+            else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+              e.preventDefault();
+              const base = (draft !== null ? parseNumber(draft) : null) ?? p.value;
+              const delta = (e.key === "ArrowUp" ? 1 : -1) * p.step * (e.shiftKey ? 10 : 1);
+              const next = clamp(Number((base + delta).toFixed(decimalsOf(p.step))), p.min, p.max);
+              setDraft(null);
+              if (next !== p.value) p.onChange(next);
+            }
+          }}
         />
         <span className="field-unit">{p.unit}</span>
       </span>

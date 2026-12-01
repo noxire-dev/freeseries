@@ -473,6 +473,11 @@ a,
   display: none;
 }
 
+.field-input.invalid,
+.field-input.invalid:focus-within {
+  outline: 2px solid rgb(255 69 58 / 0.75);
+}
+
 .field-unit {
   color: var(--label-3);
 }
