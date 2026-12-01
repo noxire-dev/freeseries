@@ -514,9 +514,7 @@ export default function App(p: {
                   </button>
                 ))}
               </div>
-              <button className="button button-quiet" onClick={() => applyPreset(FLAT)} disabled={!sound.preset.bands.length && !sound.preset.preampDb}>
-                Reset
-              </button>
+              <ConfirmReset onReset={() => applyPreset(FLAT)} disabled={!sound.preset.bands.length && !sound.preset.preampDb} />
             </>
           )}
           <div className="window-controls">
@@ -692,5 +690,51 @@ export default function App(p: {
         )}
       </main>
     </div>
+  );
+}
+
+/**
+ * Reset asks first: the first click turns it into "Reset EQ?" with Reset and Cancel, so a stray
+ * click does not wipe the current sound. It goes back by itself after a few seconds, on Escape,
+ * or when focus leaves it.
+ */
+function ConfirmReset(p: { onReset(): void; disabled: boolean }) {
+  const [asking, setAsking] = useState(false);
+  const yes = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!asking) return;
+    yes.current?.focus();
+    const t = setTimeout(() => setAsking(false), 5000);
+    return () => clearTimeout(t);
+  }, [asking]);
+  if (!asking || p.disabled)
+    return (
+      <button className="button button-quiet" onClick={() => setAsking(true)} disabled={p.disabled}>
+        Reset
+      </button>
+    );
+  return (
+    <span
+      className="confirm-reset"
+      role="group"
+      aria-label="Reset the EQ to flat?"
+      onKeyDown={(e) => e.key === "Escape" && setAsking(false)}
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setAsking(false)}
+    >
+      <span className="confirm-reset-label">Reset EQ?</span>
+      <button
+        ref={yes}
+        className="button button-danger"
+        onClick={() => {
+          setAsking(false);
+          p.onReset();
+        }}
+      >
+        Reset
+      </button>
+      <button className="button button-quiet" onClick={() => setAsking(false)}>
+        Cancel
+      </button>
+    </span>
   );
 }
