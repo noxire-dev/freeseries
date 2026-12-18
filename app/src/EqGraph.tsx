@@ -17,10 +17,6 @@ const ANALYSER_TOP_DB = -12;
 const ANALYSER_BOTTOM_DB = -84;
 const FRAME_MS = 33;
 const RELEASE_DB = 0.9; // per frame: bars fall at ~27 dB/s, rise at once
-// The last few seconds stay on screen as fainter lines stepping down behind the live one.
-const HISTORY = 10;
-const HISTORY_EVERY = 9; // frames, so 10 lines cover about 3 s
-const HISTORY_STEP_PX = 9;
 
 interface Props {
   preset: Preset;
@@ -101,11 +97,12 @@ export default function EqGraph({ preset, base, selected, bypass, accent, intera
     const bottom = PAD.top + plot.h;
 
     let held: number[] = [];
-    let history: Path2D[] = [];
-    let tick = 0;
+    const fill = ctx.createLinearGradient(0, PAD.top, 0, bottom);
+    fill.addColorStop(0, "rgb(237 237 238 / 0.10)");
+    fill.addColorStop(1, "rgb(237 237 238 / 0.01)");
     const draw = (levels: number[] | null) => {
       ctx.clearRect(0, 0, size.w, size.h);
-      if (!levels) return (held = [], history = []);
+      if (!levels) return (held = []);
       held = levels.map((db, i) => Math.max(db, (held[i] ?? ANALYSER_BOTTOM_DB) - RELEASE_DB));
       const points = held.map((db, i) => {
         const hz = F_MIN * (F_MAX / F_MIN) ** ((i + 0.5) / held.length);
@@ -119,24 +116,21 @@ export default function EqGraph({ preset, base, selected, bypass, accent, intera
         contour.quadraticCurveTo(points[i][0], points[i][1], (points[i][0] + points[i + 1][0]) / 2, (points[i][1] + points[i + 1][1]) / 2);
       }
       contour.lineTo(PAD.left + plot.w, points[points.length - 1][1]);
-      if (tick++ % HISTORY_EVERY === 0) history = [contour, ...history].slice(0, HISTORY);
-      // Oldest first, each a step lower and fainter, clipped to the plot so nothing runs into the labels.
+      if (points.every(([, py]) => py >= bottom - 0.5)) return; // silence
+      // One live line with a faint fill under it: the curve stays the thing to look at.
+      const body = new Path2D(contour);
+      body.lineTo(PAD.left + plot.w, bottom);
+      body.lineTo(PAD.left, bottom);
+      body.closePath();
       ctx.save();
       ctx.beginPath();
       ctx.rect(PAD.left, PAD.top, plot.w, plot.h);
       ctx.clip();
+      ctx.fillStyle = fill;
+      ctx.fill(body);
       ctx.lineWidth = 1;
-      for (let age = history.length - 1; age >= 1; age--) {
-        ctx.save();
-        ctx.translate(0, age * HISTORY_STEP_PX);
-        ctx.strokeStyle = `rgb(242 242 242 / ${(0.3 * (1 - age / HISTORY)).toFixed(3)})`;
-        ctx.stroke(history[age]);
-        ctx.restore();
-      }
-      if (!points.every(([, py]) => py >= bottom - 0.5)) {
-        ctx.strokeStyle = "rgb(242 242 242 / 0.62)";
-        ctx.stroke(contour);
-      }
+      ctx.strokeStyle = "rgb(237 237 238 / 0.35)";
+      ctx.stroke(contour);
       ctx.restore();
     };
 
