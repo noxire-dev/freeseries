@@ -423,6 +423,7 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
             }
             late = (0, 0.0);
         }
+        dsp.probe_into(data, s.out_ch, s.rate as f32);
         if let Some(preset) = dsp.eq.take_changed() {
             s.master.retune(&preset);
         }

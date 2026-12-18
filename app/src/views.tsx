@@ -3,6 +3,8 @@ import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi
 import EqGraph from "./EqGraph";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, totalGainDb } from "./eqmath";
 import { isCable, isCableInput, isVirtualDevice, shortName } from "./devices";
+import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
+import type { EarAnswer, EarPoint } from "./eartest";
 import type { NamedPreset, SavedChannel, SavedMic, SavedOutput } from "./store";
 import type { ScreenMode, ScreenSettings } from "./screen";
 
@@ -123,6 +125,132 @@ function emptiestFrequency(bands: Band[]): number {
     if (ratio > best.ratio) best = { ratio, fc: Math.round(Math.sqrt(marks[i] * marks[i - 1])) };
   }
   return bands.length ? best.fc : 1000;
+}
+
+const KEYS: Record<string, EarAnswer> = { "1": "quieter", "2": "same", "3": "louder" };
+
+/** How a band came out, in words a person can act on. */
+const earWords = (p: EarPoint) =>
+  p.limited ? (p.deviationDb > 0 ? "very weak: never matched" : "very strong: never matched") : Math.abs(p.deviationDb) < 1 ? "as expected" : `${formatDb(Math.abs(p.deviationDb)).replace(/^\+/, "")} ${p.deviationDb > 0 ? "weak" : "strong"}`;
+
+/**
+ * The ear test: the headset plays a 1 kHz reference band, then a band under test, every two seconds;
+ * the person answers until they sound the same. Everything else is silent while it runs.
+ */
+export function EarTest(p: {
+  device: string;
+  /** False: audio isn't playing on this output, so nothing can be heard. */
+  playing: boolean;
+  correction: string | null;
+  last: { date: string; correction: string | null; points: EarPoint[] } | null;
+  onTone(tone: { hz: number; db: number; referenceDb: number } | null): void;
+  onDone(points: EarPoint[]): void;
+  onSave(name: string, preset: Preset): void;
+  onBack(): void;
+}) {
+  const [test, setTest] = useState<ReturnType<typeof startEar> | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const running = test !== null && test.band < EAR_BANDS.length;
+  const tone = running ? `${EAR_BANDS[test.band]}|${test.db}` : null;
+  const onTone = useRef(p.onTone);
+  onTone.current = p.onTone;
+  useEffect(() => {
+    if (!running) return;
+    onTone.current({ hz: EAR_BANDS[test.band], db: test.db, referenceDb: REFERENCE_DB });
+  }, [tone]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Whatever ends the test (an answer, Stop, leaving the page) gives the audio back.
+  useEffect(() => void (!running && onTone.current(null)), [running]);
+  useEffect(() => () => onTone.current(null), []);
+  const reply = useRef((_: EarAnswer) => {});
+  reply.current = (heard) => {
+    if (!test || !running) return;
+    const next = answer(test, heard);
+    setTest(next);
+    if (next.band >= EAR_BANDS.length) p.onDone(next.points);
+  };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => KEYS[e.key] && !(e.target as HTMLElement).closest("input, select, textarea") && reply.current(KEYS[e.key]);
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, []);
+
+  const points = test && !running ? test.points : p.last?.points;
+  const name = `Ear test, ${p.device}`;
+  return (
+    <div className="page ear">
+      {running ? (
+        <section className="ear-run" aria-live="polite">
+          <p className="cap">
+            Band {test.band + 1} of {EAR_BANDS.length} · {formatHz(EAR_BANDS[test.band])}
+          </p>
+          <div className="ear-progress" aria-hidden="true">
+            {EAR_BANDS.map((hz, i) => (
+              <i key={hz} className={i < test.band ? "is-done" : i === test.band ? "is-now" : ""} />
+            ))}
+          </div>
+          <p className="ear-question">Was the second sound quieter, the same, or louder than the first?</p>
+          <div className="ear-answers">
+            {(["quieter", "same", "louder"] as const).map((heard, i) => (
+              <button key={heard} className={`button${heard === "same" ? " button-primary" : ""}`} onClick={() => reply.current(heard)}>
+                {heard === "same" ? "About the same" : `Second was ${heard}`}
+                <kbd>{i + 1}</kbd>
+              </button>
+            ))}
+          </div>
+          <p className="hint">The pair repeats every two seconds, so take your time. It plays again from the first sound after each answer.</p>
+          <div className="actions">
+            <button className="button" onClick={() => setTest(null)}>
+              Stop
+            </button>
+          </div>
+        </section>
+      ) : (
+        <>
+          <p className="hint">
+            The headset plays two bursts of noise: a reference, then a higher or lower band. You say whether the second was quieter, the same or
+            louder, until they match. Eight bands, two or three minutes. It measures your headset on your ears, pads and all, against how a typical
+            ear hears. Rough by nature: two runs differ by a few dB.
+          </p>
+          {!p.playing ? (
+            <p className="notice">Audio isn't playing on {p.device}. Start it in Devices, then come back.</p>
+          ) : (
+            <p className="hint">
+              Everything else goes quiet while it runs. Set the volume where you usually listen; the reference is soft, so turn it up if you can
+              barely hear it. {p.correction ? `${p.correction} stays on, so this measures what is left after it.` : "No headphone correction is on."}
+            </p>
+          )}
+          <div className="actions">
+            <button className="button button-primary" disabled={!p.playing} onClick={() => (setSaved(null), setTest(startEar()))}>
+              {points ? "Run again" : "Start the test"}
+            </button>
+            <button className="button" onClick={p.onBack}>
+              Back to Devices
+            </button>
+          </div>
+          {points && (
+            <>
+              <h2>{test ? "What it found" : `Last run, ${p.last?.date}`}</h2>
+              <ul className="group">
+                {points.map((point) => (
+                  <li key={point.hz} className="row">
+                    <span className="row-title">{formatHz(point.hz)}</span>
+                    <span className={`row-detail${Math.abs(point.deviationDb) >= 3 || point.limited ? " is-strong" : ""}`}>{earWords(point)}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="hint hint-below">Weak: you needed more of that band than a typical ear does. A preset made from this fills the dips and tames the peaks, at most 6 dB each.</p>
+              <div className="actions">
+                <button className="button" onClick={() => (p.onSave(name, earPreset(points)), setSaved(name))} disabled={saved === name}>
+                  {saved === name ? "Saved" : "Save as a preset"}
+                </button>
+                {saved === name && <span className="hint">Saved as "{name}". Load it into a channel from its preset menu.</span>}
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 /** A blind A/B in place of the editor: the curve would give away which is which. */
@@ -654,6 +782,7 @@ export function Devices(p: {
   onLoadAutoEq(outputId: string, entry: AutoEqEntry): Promise<void>;
   /** Open the correction picker for this output on arrival (the Mixer's output strip sends people here). */
   openCorrection?: string;
+  onEarTest(): void;
 }) {
   const virtual = p.detected?.id ?? p.source;
   // The output whose correction is open for picking, if any.
@@ -852,6 +981,17 @@ export function Devices(p: {
               <button className="link" onClick={() => setPicking(picking ? null : corrected.id)}>
                 {picking ? "Done" : corrected.correction ? "Change" : "Find yours"}
               </button>
+            </li>
+            <li className="row">
+              <span className="row-title">Ear test</span>
+              <span className="row-detail">{corrected.earTest ? `Last run ${corrected.earTest.date}` : "Not run yet"}</span>
+              {corrected.id === p.activeId ? (
+                <button className="link" onClick={p.onEarTest}>
+                  {corrected.earTest ? "Open" : "Start"}
+                </button>
+              ) : (
+                <span className="row-detail">Start audio to run it</span>
+              )}
             </li>
           </ul>
           {picking ? (

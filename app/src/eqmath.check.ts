@@ -71,13 +71,15 @@ const listened: unknown[] = [];
 const rules: [string, string | null][] = [];
 let comparing: [string, string, string] | null = null;
 let ended: unknown;
+let earOpened = false;
 let mic = { strength: 1, eq: { preampDb: 0, bands: [] } as ReturnType<typeof toPreset> };
 const host = {
-  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false, presets: {} }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"], comparison: null }),
+  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false, presets: {}, earTest: { date: "2026-12-18", correction: null, points: [{ hz: 63, deviationDb: 4.5, limited: false }] } }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"], comparison: null }),
   preset: (name: string) => (name === "Footsteps" ? { preampDb: -3, bands: [{ kind: "peak", fc: 3000, gainDb: 3, q: 1.41 }] } : null),
   saveCurve: (name: string, preset: ReturnType<typeof toPreset>) => void saved.push({ name, preset }),
   setSound: (channel: string, name: string, preset: ReturnType<typeof toPreset>) => void applied.push({ channel, name, preset }),
   usePreset: () => false,
+  openEarTest: () => void (earOpened = true),
   startComparison: (channel: string, a: { name: string }, b: { name: string }) => void (comparing = [channel, a.name, b.name]),
   endComparison: (keep: 1 | 2 | null) => (comparing ? ((ended = keep), { one: comparing[1], two: comparing[2], kept: keep && comparing[keep] }) : null),
   setDevicePreset: (channel: string, name: string | null) => void rules.push([channel, name]),
@@ -93,7 +95,7 @@ const hello = await rpc("initialize", { protocolVersion: "2025-06-18", capabilit
 if (hello.result.protocolVersion !== "2025-06-18" || !hello.result.capabilities.tools) throw new Error(`initialize: ${JSON.stringify(hello)}`);
 if ((await rpc("initialize", { protocolVersion: "1999-01-01" })).result.protocolVersion !== "2025-11-25") throw new Error("an unknown version gets our latest");
 if ((await rpc("notifications/initialized", undefined, true)) !== null) throw new Error("notifications get no answer");
-if ((await rpc("tools/list")).result.tools.length !== 15) throw new Error("fifteen tools");
+if ((await rpc("tools/list")).result.tools.length !== 16) throw new Error("sixteen tools");
 if ((await rpc("nope")).error.code !== -32601) throw new Error("unknown method");
 if ((await rpc("tools/call", { name: "nope" })).error.code !== -32602) throw new Error("unknown tool");
 
@@ -145,6 +147,9 @@ if (!(await tool("compare_presets", { channel: "main", a: "Flat", b: "Flat" })).
 if ((await tool("compare_presets", { channel: "Game", a: "Flat", b: "Footsteps" })).error || JSON.stringify(comparing) !== '["main","Flat","Footsteps"]') throw new Error(`compare_presets: ${JSON.stringify(comparing)}`);
 const over = await tool("end_comparison", { keep: 2 });
 if (over.error || over.kept !== "Footsteps" || ended !== 2 || !(await tool("end_comparison", { keep: 3 })).error) throw new Error(`end_comparison: ${JSON.stringify(over)}`);
+// ear_test reads the last run without opening anything; open: true opens it.
+const earRead = await tool("ear_test", {});
+if (earRead.error || earRead.last_run.bands[0].vs_typical_db !== 4.5 || earOpened || (await tool("ear_test", { open: true })).error || !earOpened) throw new Error(`ear_test: ${JSON.stringify(earRead)}`);
 // listen: one channel before its EQ reaches the host as that channel; a stage without a channel is refused.
 const before = await tool("listen", { seconds: 1, channel: "Game", stage: "before_eq" });
 if (before.error || before.stage !== "before_eq" || before.bands[0].db !== -30 || JSON.stringify(listened[0]) !== '{"key":"main","afterEq":false}') throw new Error(`listen per channel: ${JSON.stringify(before)}`);
@@ -176,3 +181,24 @@ if (sameDevice("Microphone (8- Arctis Nova Pro Wireless)", "Headphones (8- Arcti
 const counted = adoptRenamed([{ id: "wasapi:{7}", name: "Headphones (7- Arctis Nova Pro Wireless)" }], [{ id: "wasapi:{8}", name: "Headphones (8- Arctis Nova Pro Wireless)", channels: 2, sampleRate: 48000 }]);
 if (counted[0].id !== "wasapi:{8}" || counted[0].name !== "Headphones (8- Arctis Nova Pro Wireless)") throw new Error(`counter adoption: ${JSON.stringify(counted)}`);
 console.log("devices ok");
+
+// Ear test: ISO 226 says a typical ear needs more level in the bass at 60 phon; the staircase closes in
+// on the level that sounds the same, a "same" ends a band at once, and a flat result makes a flat preset.
+import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar, typicalDb } from "./eartest.ts";
+near(typicalDb(1000), 0, "1 kHz is the reference");
+if (!(typicalDb(63) > 20 && typicalDb(63) < 30 && typicalDb(3150) < 0)) throw new Error(`ISO 226 at 60 phon: 63 Hz ${typicalDb(63)}, 3150 Hz ${typicalDb(3150)}`);
+let ear = startEar();
+if (ear.band !== 0 || ear.db !== REFERENCE_DB + typicalDb(EAR_BANDS[0])) throw new Error(`starts where a typical ear would match: ${JSON.stringify(ear)}`);
+// Someone whose headset is 6 dB weak at 63 Hz: matches at typical + 6.
+const truth = REFERENCE_DB + typicalDb(EAR_BANDS[0]) + 6;
+for (let i = 0; i < 20 && ear.band === 0; i++) ear = answer(ear, Math.abs(ear.db - truth) < 1 ? "same" : ear.db > truth ? "louder" : "quieter");
+const first = ear.points[0];
+if (ear.band !== 1 || Math.abs(first.deviationDb - 6) > 1.5) throw new Error(`the staircase finds the 6 dB dip: ${JSON.stringify(first)}`);
+ear = answer(ear, "same");
+if (ear.band !== 2 || ear.points[1].deviationDb !== 0) throw new Error("same on the first try is no deviation");
+// Always "quieter": it stops at the ceiling and says it couldn't match.
+for (let i = 0; i < 30 && ear.band === 2; i++) ear = answer(ear, "quieter");
+if (ear.band !== 3 || !ear.points[2].limited) throw new Error(`a band that never matches is marked: ${JSON.stringify(ear.points[2])}`);
+const fix = earPreset([{ hz: 63, deviationDb: 6, limited: false }, { hz: 4000, deviationDb: -0.5, limited: false }, { hz: 8000, deviationDb: -12, limited: false }]);
+if (fix.bands.length !== 2 || fix.bands[0].gainDb !== 6 || fix.bands[1].gainDb !== -6 || fix.preampDb > -5) throw new Error(`a dip is filled, a tiny one ignored, a big one capped, headroom kept: ${JSON.stringify(fix)}`);
+console.log("ear ok");

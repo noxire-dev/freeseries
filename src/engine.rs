@@ -7,6 +7,7 @@
 //! the session when the OS invalidates it (spatial sound toggled, format changed).
 
 use crate::eq::Preset;
+use crate::probe::{Probe, Tone};
 use crate::spectrum::Tap;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -216,9 +217,32 @@ pub struct Dsp {
     /// The finished mix, after the output EQ and the limiter.
     pub meter: PeakMeter,
     channels: Mutex<HashMap<String, Arc<ChannelDsp>>>,
+    /// The ear test's signal: what is wanted, and the generator the output is playing.
+    probe: Mutex<(Option<Tone>, Option<Probe>)>,
 }
 
 impl Dsp {
+    /// Replaces everything that plays with the ear test's signal, or stops it with `None`.
+    pub fn set_probe(&self, tone: Option<Tone>) {
+        self.probe.lock().unwrap().0 = tone.map(Tone::clamped);
+    }
+
+    /// For the output callback, before the output EQ: while a tone is set, the mix is swapped for it.
+    /// Never blocks; a block that arrives while the UI is changing it plays as it was.
+    pub fn probe_into(&self, data: &mut [f32], channels: usize, rate: f32) {
+        let Ok(mut probe) = self.probe.try_lock() else { return };
+        let (want, playing) = &mut *probe;
+        match want {
+            None => *playing = None,
+            Some(tone) => {
+                if playing.as_ref().is_none_or(|p| p.tone != *tone || p.rate() != rate) {
+                    *playing = Some(Probe::new(*tone, rate));
+                }
+                playing.as_mut().unwrap().fill(data, channels);
+            }
+        }
+    }
+
     /// The settings of one channel, created on first use.
     pub fn channel(&self, id: &str) -> Arc<ChannelDsp> {
         self.channels.lock().unwrap().entry(id.to_string()).or_default().clone()

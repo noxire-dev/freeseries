@@ -9,12 +9,12 @@ import type { AgentHost } from "./agent";
 import { DEFAULT_CHANNEL, FLAT, followOutput } from "./store";
 import type { NamedPreset, SavedMic, SavedOutput, SettingsStore } from "./store";
 import { levelMatch } from "./eqmath";
-import { BlindTest, Devices, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
+import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
 
 /** "channel" is the EQ page of the channel in `editingKey`: its sound, its presets, its switches. */
-type View = "mixer" | "channel" | "devices" | "mic" | "plugins" | "settings" | "log" | "setup";
+type View = "mixer" | "channel" | "devices" | "ear" | "mic" | "plugins" | "settings" | "log" | "setup";
 
-const TITLES: Partial<Record<View, string>> = { mixer: "Mixer", devices: "Devices", mic: "Mic", plugins: "Plugins", settings: "Settings", log: "Log", setup: "Set up FreeSeries" };
+const TITLES: Partial<Record<View, string>> = { mixer: "Mixer", devices: "Devices", ear: "Ear test", mic: "Mic", plugins: "Plugins", settings: "Settings", log: "Log", setup: "Set up FreeSeries" };
 /** Pages reached from Settings keep it lit in the sidebar. */
 const UNDER_SETTINGS = new Set<View>(["log"]);
 
@@ -420,7 +420,7 @@ export default function App(p: {
       running: activeId !== undefined,
       bypass,
       channels: channels.map((c) => ({ key: c.key, label: c.label, ...(mixer[c.key] ?? DEFAULT_CHANNEL) })),
-      output: editing ? { name: nameOf(editing.id), correction: editing.correction ?? null, spatial: devices.find((d) => d.id === editing.id)?.spatial ?? null, presets: editing.presets ?? {} } : null,
+      output: editing ? { name: nameOf(editing.id), correction: editing.correction ?? null, spatial: devices.find((d) => d.id === editing.id)?.spatial ?? null, presets: editing.presets ?? {}, earTest: editing.earTest ?? null } : null,
       device: findVirtualDevice(devices) ? { name: findVirtualDevice(devices)!.name, spatial: findVirtualDevice(devices)!.spatial ?? null } : null,
       headset:
         features && headset?.online
@@ -439,6 +439,7 @@ export default function App(p: {
     }),
     preset: (name) => sounds.find((n) => n.name === name)?.preset ?? null,
     startComparison,
+    openEarTest: () => setView("ear"),
     endComparison: (keep) => endComparison(keep === null ? null : keep === 1 ? 0 : 1),
     setDevicePreset: (key, name) => activeId && setRule(activeId, key, name),
     saveCurve: (name, preset) => setLibrary((old) => [...old.filter((n) => n.name !== name), { name, preset }]),
@@ -544,7 +545,7 @@ export default function App(p: {
           )}
           {navButton("mic", "Mic", { detail: cable ? micState : undefined, color: channelColor("mic") })}
           <span className="nav-rule" aria-hidden="true" />
-          {navButton("devices", "Devices")}
+          {navButton("devices", "Devices", { current: view === "devices" || view === "ear" })}
           {features && navButton("plugins", "Plugins")}
         </nav>
         <nav className="nav-secondary" aria-label="App">
@@ -805,6 +806,23 @@ export default function App(p: {
             onCorrection={applyCorrection}
             onLoadAutoEq={async (id, entry) => applyCorrection(id, { name: entry.name, preset: await engine.parsePreset(await p.autoEq.fetchPreset(entry)) })}
             openCorrection={openCorrection}
+            onEarTest={() => setView("ear")}
+          />
+        )}
+        {view === "ear" && editing && (
+          <EarTest
+            device={nameOf(editing.id)}
+            playing={activeId === editing.id}
+            correction={bypass ? null : (editing.correction?.name ?? null)}
+            last={editing.earTest ?? null}
+            onTone={(tone) => void engine.setProbe(tone).catch(() => {})}
+            onDone={(points) => {
+              const date = new Date().toISOString().slice(0, 10);
+              const correction = bypass ? null : (editing.correction?.name ?? null);
+              setOutputs((old) => old.map((o) => (o.id === editing.id ? { ...o, earTest: { date, correction, points } } : o)));
+            }}
+            onSave={(name, preset) => setLibrary((old) => [...old.filter((n) => n.name !== name), { name, preset }])}
+            onBack={() => setView("devices")}
           />
         )}
       </main>

@@ -33,6 +33,8 @@ export interface EngineApi {
   spectrum(bands: number): Promise<number[] | null>;
   /** The same for one channel, before its own EQ or after it. Null while the analyser is off or the channel isn't playing through FreeSeries. */
   channelSpectrum(channel: string, afterEq: boolean, bands: number): Promise<number[] | null>;
+  /** Plays the ear test's signal in place of everything else; null puts the audio back. Levels are RMS dBFS. */
+  setProbe(tone: { hz: number; db: number; referenceDb: number } | null): Promise<void>;
   /** Peak level per channel key, and "out" for the mix, since the last call. Linear: 1 is full scale. */
   levels(): Promise<Record<string, number>>;
   parsePreset(text: string): Promise<Preset>;
@@ -231,6 +233,7 @@ export async function tauriEngine(): Promise<EngineApi> {
     setAnalysing: (on) => invoke("set_analysing", { on }),
     spectrum: (bands) => invoke("spectrum", { bands }),
     channelSpectrum: (channel, afterEq, bands) => invoke("channel_spectrum", { channel, afterEq, bands }),
+    setProbe: (tone) => invoke("set_probe", { tone }),
     levels: () => invoke("levels"),
     parsePreset: (text) => invoke("parse_preset", { text }),
   };
@@ -379,6 +382,7 @@ export function mockEngine(): EngineApi {
         return -34 - octave * 3.2 + bass + presence + 4 * Math.sin(i * 1.7 + t * 9);
       });
     },
+    setProbe: async () => {},
     channelSpectrum: async (channel, afterEq, bands) => {
       if (state.status.state !== "running" || !["main", "media", "chat"].includes(channel)) return null;
       const t = performance.now() / 1000;

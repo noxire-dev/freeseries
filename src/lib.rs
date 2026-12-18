@@ -8,4 +8,5 @@ pub mod routing;
 pub mod spectrum;
 pub mod mic;
 pub mod native;
+pub mod probe;
 pub mod wasapi;

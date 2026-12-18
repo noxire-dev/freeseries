@@ -12,7 +12,13 @@ export interface AgentHost {
     bypass: boolean;
     channels: { key: string; label: string; presetName: string; preset: Preset; volume: number; muted: boolean }[];
     /** `presets`: the preset each channel loads whenever this output starts playing, by channel key. */
-    output: { name: string; correction: { name: string; preset: Preset } | null; spatial: boolean | null; presets: Record<string, string> } | null;
+    output: {
+      name: string;
+      correction: { name: string; preset: Preset } | null;
+      spatial: boolean | null;
+      presets: Record<string, string>;
+      earTest: { date: string; correction: string | null; points: { hz: number; deviationDb: number; limited: boolean }[] } | null;
+    } | null;
     /** The FreeSeries device apps play into. `spatial`: Windows spatial sound is on for it; null: unknown. */
     device: { name: string; spatial: boolean | null } | null;
     /** A headset FreeSeries has a plugin for, while it is connected. */
@@ -21,6 +27,8 @@ export interface AgentHost {
     /** A blind comparison the person is running. Which preset is 1 stays hidden until it ends. */
     comparison: { channel: string; playing: 1 | 2; revealed: boolean } | null;
   };
+  /** Opens the ear test on the person's screen. They run it; the result lands on the output. */
+  openEarTest(): void;
   /** Opens the channel page with a blind A/B of the two, level matched, in a random order. */
   startComparison(channel: string, a: { name: string; preset: Preset }, b: { name: string; preset: Preset }): void;
   /** Ends it, loading 1 or 2 when given. Null: there was none. */
@@ -58,7 +66,7 @@ const LISTEN_BANDS = 30; // about third-octave
 
 const INSTRUCTIONS = `freeseries is a system-wide equalizer for Windows. Audio is split into channels (Game, and optionally Media and Chat); each channel has its own sound: a parametric EQ that runs after Windows spatial sound (Dolby Atmos, DTS). The output device carries a separate headphone correction (AutoEq measurements).
 You cannot hear. Ask what the person listens on and what bothers them, call get_state first, and use listen while their game or music is playing to see where the energy actually is. If they name their headphones and no correction is set, offer search_headphones and use_headphone_correction before shaping the sound: a sound curve on uncorrected headphones is guesswork.
-Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it. To work out or store curves without the person hearing them, use preview_eq, get_preset and save_preset with bands: none of them touch the live sound.
+Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it. To work out or store curves without the person hearing them, use preview_eq, get_preset and save_preset with bands: none of them touch the live sound. listen with a channel and stage shows that channel alone before or after its own EQ. To settle between two curves, use compare_presets: a blind, level-matched A/B the person runs, because louder nearly always sounds better. ear_test gives a rough response of the headset on this person's ears; read it before shaping a correction, and offer to open it if there is none. If they use more than one output (a headset and speakers), set_device_preset makes an output load its own preset whenever it starts playing.
 The microphone is separate: a real mic, RNNoise noise removal (strength 0 to 1), a mic EQ, then a virtual microphone ("FreeSeries Mic") that Discord and games record from. get_mic shows it; listen_mic measures the voice as it leaves, so ask the person to speak normally while you listen, and to stay silent for a second measurement if you want to see what noise removal leaves. For a voice, cut below 80 Hz, tame 200 to 400 Hz if it is boomy, and add 2 to 3 dB around 3 kHz for clarity; never boost above 8 kHz on a cheap mic, that is hiss.`;
 
 const channelArg = { type: "string", description: 'Channel key or label from get_state, e.g. "main" or "Game".' };
@@ -128,6 +136,12 @@ export const TOOLS = [
     title: "Load a preset into a channel",
     description: 'Loads a built-in or saved preset by name (see get_state). "Flat" removes the EQ.',
     inputSchema: { type: "object", required: ["channel", "name"], properties: { channel: channelArg, name: { type: "string" } } },
+  },
+  {
+    name: "ear_test",
+    title: "The person's ear test",
+    description: "A rough frequency response of the headset on this person's ears (pads, fit and all), from a test they run themselves: noise bands against a 1 kHz reference, matched by ear, compared with ISO 226 at 60 phon. Returns the last result for the output that is playing: per band, how many dB more (weak) or less (strong) than a typical ear they needed. Two runs differ by a few dB; trust differences of 3 dB or more. open: true puts the test on their screen to run (two or three minutes, everything else silent); call again afterwards for the result.",
+    inputSchema: { type: "object", properties: { open: { type: "boolean", description: "Put the test on the person's screen. Default false: just read the last result." } } },
   },
   {
     name: "compare_presets",
@@ -348,6 +362,26 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
       host.setSound(channel().key, args.name === undefined ? "Agent" : text("name"), preset);
       const loudest = headroom(preset);
       return { applied: describe(preset), loudest_point_db: loudest, ...(loudest > 0.5 && { warning: `the loudest point is ${loudest} dB over full scale${state.output?.correction ? " together with the headphone correction" : ""}: the limiter will catch it, but lower preamp_db` }) };
+    }
+    case "ear_test": {
+      if (!state.output) throw new ToolError("no output is set up yet");
+      if (args.open === true) {
+        if (!state.running) throw new ToolError("audio is stopped: the test plays through the output, so ask the person to start audio first");
+        host.openEarTest();
+      }
+      const last = state.output.earTest;
+      return {
+        output: state.output.name,
+        ...(args.open === true && { opened: "The test is on the person's screen. Ask them to run it, then call ear_test again for the result." }),
+        last_run: last
+          ? {
+              date: last.date,
+              with_correction: last.correction ?? "none",
+              bands: last.points.map((p) => ({ hz: p.hz, vs_typical_db: p.deviationDb, ...(p.limited && { note: "never matched: at least this far off" }) })),
+              reading: "vs_typical_db > 0: they needed more of that band than a typical ear (the headset is weak there on them); < 0: strong.",
+            }
+          : null,
+      };
     }
     case "compare_presets": {
       const key = channel().key;

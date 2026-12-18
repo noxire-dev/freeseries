@@ -385,6 +385,7 @@ fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Resul
                 played = 0;
             }
 
+            dsp.probe_into(data, out_ch, rate as f32);
             // The output's own EQ (headphone correction + sound) over the mix, then the limiter.
             if let Some(preset) = dsp.eq.take_changed() {
                 master.retune(&preset);

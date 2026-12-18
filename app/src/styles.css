@@ -1156,15 +1156,6 @@ select.cell {
   padding: 0 18px;
 }
 
-.blind-swap kbd {
-  padding: 1px 6px;
-  border: 1px solid color-mix(in srgb, var(--ground) 30%, transparent);
-  border-radius: 4px;
-  font: inherit;
-  font-size: 11px;
-  opacity: 0.7;
-}
-
 .blind .hint {
   max-width: 440px;
   margin: 0;
@@ -1172,6 +1163,80 @@ select.cell {
 
 .blind .actions {
   justify-content: center;
+}
+
+.ear-run {
+  max-width: 640px;
+  margin: 48px auto 0;
+  display: grid;
+  gap: 18px;
+  justify-items: center;
+  text-align: center;
+}
+
+.ear-progress {
+  display: flex;
+  gap: 6px;
+}
+
+.ear-progress i {
+  width: 28px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-2);
+}
+
+.ear-progress i.is-done {
+  background: var(--dim);
+}
+
+.ear-progress i.is-now {
+  background: var(--ink);
+}
+
+.ear-question {
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.ear-answers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.ear-answers .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 16px;
+}
+
+.ear-answers kbd,
+.blind-swap kbd {
+  padding: 1px 6px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 11px;
+  opacity: 0.55;
+}
+
+.ear-run .hint {
+  max-width: 460px;
+  margin: 0;
+}
+
+.ear-run .actions {
+  justify-content: center;
+}
+
+.row-detail.is-strong {
+  color: var(--ink);
+  font-weight: 500;
 }
 
 .device-rule {

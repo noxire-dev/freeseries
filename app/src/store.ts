@@ -1,5 +1,6 @@
 import type { Preset } from "./api";
 import { BUILTIN } from "./builtin.ts";
+import type { EarPoint } from "./eartest.ts";
 import { DEFAULT_SCREEN } from "./screen.ts";
 import type { ScreenSettings } from "./screen.ts";
 
@@ -13,6 +14,8 @@ export interface SavedOutput {
   correction?: NamedPreset | null;
   /** Optional rules: a preset name per channel key, loaded whenever this output starts playing. */
   presets?: Record<string, string>;
+  /** The last ear test on this output: when, with which correction on, and what it found. */
+  earTest?: { date: string; correction: string | null; points: EarPoint[] };
 }
 
 /** The microphone path: which mic, whether it runs, and whether its background noise is removed. */

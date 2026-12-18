@@ -137,6 +137,12 @@ fn spectrum(app: State<App>, bands: usize) -> Option<Vec<f32>> {
     app.engine.dsp.spectrum(bands.clamp(8, 256))
 }
 
+/// The ear test's signal in place of everything that plays; `None` puts the audio back.
+#[tauri::command]
+fn set_probe(app: State<App>, tone: Option<freeseries::probe::Tone>) {
+    app.engine.dsp.set_probe(tone);
+}
+
 /// The same for one channel, before its own EQ or after it (before its volume).
 #[tauri::command]
 fn channel_spectrum(app: State<App>, channel: String, after_eq: bool, bands: usize) -> Option<Vec<f32>> {
@@ -755,6 +761,7 @@ pub fn run() {
             set_analysing,
             spectrum,
             channel_spectrum,
+            set_probe,
             parse_preset,
             open_log_folder,
             starts_with_windows,
