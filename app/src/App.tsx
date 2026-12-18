@@ -369,9 +369,24 @@ export default function App(p: {
       running: activeId !== undefined,
       bypass,
       channels: channels.map((c) => ({ key: c.key, label: c.label, ...(mixer[c.key] ?? DEFAULT_CHANNEL) })),
-      output: editing ? { name: nameOf(editing.id), correction: editing.correction ?? null } : null,
+      output: editing ? { name: nameOf(editing.id), correction: editing.correction ?? null, spatial: devices.find((d) => d.id === editing.id)?.spatial ?? null } : null,
+      device: findVirtualDevice(devices) ? { name: findVirtualDevice(devices)!.name, spatial: findVirtualDevice(devices)!.spatial ?? null } : null,
+      headset:
+        features && headset?.online
+          ? {
+              model: features.model,
+              settings: Object.fromEntries(
+                features.settings.flatMap((s) => {
+                  const value = headsetSettings[`${features.model}:${s.key}`];
+                  return value === undefined ? [] : [[s.label, s.names[value - s.min] ?? String(value)]];
+                }),
+              ),
+            }
+          : null,
       presets: sounds.map((n) => n.name),
     }),
+    preset: (name) => sounds.find((n) => n.name === name)?.preset ?? null,
+    saveCurve: (name, preset) => setLibrary((old) => [...old.filter((n) => n.name !== name), { name, preset }]),
     setSound: (key, name, preset) => replaceSound(key, name, preset),
     usePreset: (key, name) => {
       const named = name === "Flat" ? { name, preset: FLAT } : sounds.find((n) => n.name === name);

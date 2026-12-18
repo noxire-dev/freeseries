@@ -11,9 +11,17 @@ export interface AgentHost {
     running: boolean;
     bypass: boolean;
     channels: { key: string; label: string; presetName: string; preset: Preset; volume: number; muted: boolean }[];
-    output: { name: string; correction: { name: string; preset: Preset } | null } | null;
+    output: { name: string; correction: { name: string; preset: Preset } | null; spatial: boolean | null } | null;
+    /** The FreeSeries device apps play into. `spatial`: Windows spatial sound is on for it; null: unknown. */
+    device: { name: string; spatial: boolean | null } | null;
+    /** A headset FreeSeries has a plugin for, while it is connected. */
+    headset: { model: string; settings: Record<string, string> } | null;
     presets: string[];
   };
+  /** A built-in or saved preset by name, without loading it. */
+  preset(name: string): Preset | null;
+  /** Keeps a curve in the user's presets under that name. Touches no channel. */
+  saveCurve(name: string, preset: Preset): void;
   /** Replaces a channel's sound. */
   setSound(channel: string, name: string, preset: Preset): void;
   /** Loads a saved or built-in preset. False: there is none by that name. */
@@ -41,7 +49,7 @@ const LISTEN_BANDS = 30; // about third-octave
 
 const INSTRUCTIONS = `freeseries is a system-wide equalizer for Windows. Audio is split into channels (Game, and optionally Media and Chat); each channel has its own sound: a parametric EQ that runs after Windows spatial sound (Dolby Atmos, DTS). The output device carries a separate headphone correction (AutoEq measurements).
 You cannot hear. Ask what the person listens on and what bothers them, call get_state first, and use listen while their game or music is playing to see where the energy actually is. If they name their headphones and no correction is set, offer search_headphones and use_headphone_correction before shaping the sound: a sound curve on uncorrected headphones is guesswork.
-Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it.
+Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it. To work out or store curves without the person hearing them, use preview_eq, get_preset and save_preset with bands: none of them touch the live sound.
 The microphone is separate: a real mic, RNNoise noise removal (strength 0 to 1), a mic EQ, then a virtual microphone ("FreeSeries Mic") that Discord and games record from. get_mic shows it; listen_mic measures the voice as it leaves, so ask the person to speak normally while you listen, and to stay silent for a second measurement if you want to see what noise removal leaves. For a voice, cut below 80 Hz, tame 200 to 400 Hz if it is boomy, and add 2 to 3 dB around 3 kHz for clarity; never boost above 8 kHz on a cheap mic, that is hiss.`;
 
 const channelArg = { type: "string", description: 'Channel key or label from get_state, e.g. "main" or "Game".' };
@@ -63,7 +71,7 @@ export const TOOLS = [
   {
     name: "get_state",
     title: "Read the current setup",
-    description: "Channels with their sound (bands, preamp, loudest point) and volume; the output device and its headphone correction; the names of all presets.",
+    description: "Channels with their sound (bands, preamp, loudest point) and volume; the output device, its headphone correction and whether Windows spatial sound (Atmos, DTS, Sonic) is on for it and for the FreeSeries device; the connected headset and what FreeSeries set on it; the names of all presets.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -88,6 +96,18 @@ export const TOOLS = [
     },
   },
   {
+    name: "preview_eq",
+    title: "Work out a curve without applying it",
+    description: `Takes bands like set_eq and returns the curve they make (dB at ${LISTEN_BANDS} frequencies, the same ones listen uses), the preamp FreeSeries would pick and the loudest point. Changes nothing anyone hears. With channel, the loudest point includes the output's headphone correction.`,
+    inputSchema: { type: "object", required: ["bands"], properties: { channel: channelArg, preamp_db: { type: "number" }, bands: bandsArg } },
+  },
+  {
+    name: "get_preset",
+    title: "Read a preset without loading it",
+    description: "The bands, preamp and curve of a built-in or saved preset (names in get_state). Changes nothing.",
+    inputSchema: { type: "object", required: ["name"], properties: { name: { type: "string" } } },
+  },
+  {
     name: "use_preset",
     title: "Load a preset into a channel",
     description: 'Loads a built-in or saved preset by name (see get_state). "Flat" removes the EQ.',
@@ -96,8 +116,8 @@ export const TOOLS = [
   {
     name: "save_preset",
     title: "Save a channel's sound as a preset",
-    description: "Keeps the channel's current sound in the user's presets under this name, replacing a saved preset of the same name.",
-    inputSchema: { type: "object", required: ["channel", "name"], properties: { channel: channelArg, name: { type: "string" } } },
+    description: "Keeps a sound in the user's presets under this name, replacing a saved preset of the same name. With bands: saves that curve and changes nothing anyone hears. Without: saves the channel's current sound.",
+    inputSchema: { type: "object", required: ["name"], properties: { name: { type: "string" }, channel: channelArg, preamp_db: { type: "number", description: "With bands. Leave out to cancel the loudest boost." }, bands: bandsArg } },
   },
   {
     name: "search_headphones",
@@ -185,6 +205,9 @@ export function toPreset(args: Record<string, unknown>): Preset {
   return { preampDb: tidy(round(preampDb)), bands };
 }
 
+/** A curve at the listen frequencies, preamp included, so it reads like what is heard. */
+const curve = (preset: Preset) => frequencies(LISTEN_BANDS).map((hz) => ({ hz: Math.round(hz), db: tidy(round(totalGainDb(preset, hz))) }));
+
 const describe = (preset: Preset) => ({
   preamp_db: preset.preampDb,
   bands: preset.bands.map((b) => ({ type: KIND_NAMES[b.kind], fc: b.fc, gain_db: b.gainDb, q: b.q })),
@@ -206,7 +229,22 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
   // What reaches the output is the correction with the sound on top, so that is what may clip.
   const headroom = (sound: Preset) => tidy(round(peakDb(combine(state.output?.correction?.preset, sound))));
 
+  // Windows says spatial sound is on, not which one (Atmos, DTS or Sonic).
+  const spatial = (on: boolean | null) => (on === null ? "unknown" : on ? "on (Atmos, DTS or Windows Sonic: Windows doesn't say which)" : "off");
+
   switch (name) {
+    case "preview_eq": {
+      const preset = toPreset(args);
+      if (args.channel !== undefined) channel(); // a wrong name is an error, not a silent "no correction"
+      const loudest = args.channel === undefined ? tidy(round(peakDb(preset))) : headroom(preset);
+      return { ...describe(preset), loudest_point_db: loudest, curve: curve(preset), note: "Nothing was applied." };
+    }
+    case "get_preset": {
+      const wanted = text("name");
+      const preset = wanted === "Flat" ? { preampDb: 0, bands: [] } : host.preset(wanted);
+      if (!preset) throw new ToolError(`no preset "${wanted}". There are: Flat, ${state.presets.join(", ")}`);
+      return { name: wanted, ...describe(preset), loudest_point_db: tidy(round(peakDb(preset))), curve: curve(preset) };
+    }
     case "get_state":
       return {
         audio: state.running ? (state.bypass ? "running, but the user has the EQ bypassed" : "running") : "stopped: changes are saved but nobody hears them",
@@ -218,7 +256,11 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
           loudest_point_db: headroom(c.preset),
           volume_db: c.muted || c.volume <= 0 ? "muted" : tidy(round(40 * Math.log10(c.volume))),
         })),
-        output: state.output ? { device: state.output.name, headphone_correction: state.output.correction?.name ?? null } : null,
+        output: state.output ? { device: state.output.name, headphone_correction: state.output.correction?.name ?? null, spatial_sound: spatial(state.output.spatial) } : null,
+        freeseries_device: state.device ? { device: state.device.name, spatial_sound: spatial(state.device.spatial) } : null,
+        headset: state.headset
+          ? { model: state.headset.model, set_by_freeseries: state.headset.settings, own_eq: "unknown: FreeSeries can't read the headset's onboard EQ. Ask the person whether it is flat; with a correction on top it should be." }
+          : null,
         presets: ["Flat", ...state.presets],
       };
     case "listen": {
@@ -269,9 +311,15 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
     case "use_preset":
       if (!host.usePreset(channel().key, text("name"))) throw new ToolError(`no preset "${args.name}". There are: Flat, ${state.presets.join(", ")}`);
       return { loaded: text("name"), into: channel().label };
-    case "save_preset":
+    case "save_preset": {
+      if (args.bands !== undefined) {
+        const preset = toPreset(args);
+        host.saveCurve(text("name"), preset);
+        return { saved: text("name"), ...describe(preset), applied: false };
+      }
       host.savePreset(channel().key, text("name"));
-      return { saved: text("name") };
+      return { saved: text("name"), from: channel().label };
+    }
     case "search_headphones":
       return { matches: await host.searchHeadphones(text("query")) };
     case "use_headphone_correction": {

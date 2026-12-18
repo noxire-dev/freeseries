@@ -42,9 +42,12 @@ if (migrate(current) !== current) throw new Error("current settings are left alo
 import { createAgent, toPreset } from "./agent.ts";
 import type { AgentHost } from "./agent.ts";
 const applied: { channel: string; name: string; preset: ReturnType<typeof toPreset> }[] = [];
+const saved: { name: string; preset: ReturnType<typeof toPreset> }[] = [];
 let mic = { strength: 1, eq: { preampDb: 0, bands: [] } as ReturnType<typeof toPreset> };
 const host = {
-  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: null, presets: ["Footsteps"] }),
+  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"] }),
+  preset: (name: string) => (name === "Footsteps" ? { preampDb: -3, bands: [{ kind: "peak", fc: 3000, gainDb: 3, q: 1.41 }] } : null),
+  saveCurve: (name: string, preset: ReturnType<typeof toPreset>) => void saved.push({ name, preset }),
   setSound: (channel: string, name: string, preset: ReturnType<typeof toPreset>) => void applied.push({ channel, name, preset }),
   usePreset: () => false,
   mic: async () => ({ cable: true, on: true, running: true, error: null, device: "Arctis", devices: ["Arctis"], ...mic }),
@@ -58,7 +61,7 @@ const hello = await rpc("initialize", { protocolVersion: "2025-06-18", capabilit
 if (hello.result.protocolVersion !== "2025-06-18" || !hello.result.capabilities.tools) throw new Error(`initialize: ${JSON.stringify(hello)}`);
 if ((await rpc("initialize", { protocolVersion: "1999-01-01" })).result.protocolVersion !== "2025-11-25") throw new Error("an unknown version gets our latest");
 if ((await rpc("notifications/initialized", undefined, true)) !== null) throw new Error("notifications get no answer");
-if ((await rpc("tools/list")).result.tools.length !== 10) throw new Error("ten tools");
+if ((await rpc("tools/list")).result.tools.length !== 12) throw new Error("twelve tools");
 if ((await rpc("nope")).error.code !== -32601) throw new Error("unknown method");
 if ((await rpc("tools/call", { name: "nope" })).error.code !== -32602) throw new Error("unknown tool");
 
@@ -90,6 +93,18 @@ if (!(await tool("set_mic", {})).error || !(await tool("set_mic", { strength: "l
 const heard = await tool("listen_mic", { seconds: 1 });
 if (heard.error || heard.bands.length !== 30 || heard.bands[10].db !== -20) throw new Error(`listen_mic: ${JSON.stringify(heard)}`);
 near(heard.level_db, -17, "two -20 dB bands make a -17 dB level");
+// Curves an agent works out or stores never reach the live sound.
+const preview = await tool("preview_eq", { bands: [{ type: "peak", fc: 1000, gain_db: 6, q: 1 }] });
+if (preview.error || preview.curve.length !== 30 || applied.length !== 1) throw new Error(`preview_eq applies nothing: ${JSON.stringify(preview)}`);
+const top = Math.max(...preview.curve.map((p: { db: number }) => p.db));
+if (top > 0 || top < -0.5) throw new Error(`the previewed curve includes the automatic preamp: top ${top}`); // third-octave points straddle the peak
+if (!(await tool("preview_eq", { channel: "nope", bands: [] })).error) throw new Error("preview_eq refuses an unknown channel");
+const stored = await tool("save_preset", { name: "Silent", bands: [{ type: "low_shelf", fc: 100, gain_db: -3 }] });
+if (stored.error || saved.length !== 1 || saved[0].name !== "Silent" || applied.length !== 1) throw new Error(`save_preset with bands saves silently: ${JSON.stringify(stored)}`);
+const read = await tool("get_preset", { name: "Footsteps" });
+if (read.error || read.bands[0].fc !== 3000 || !(await tool("get_preset", { name: "Nope" })).error) throw new Error(`get_preset: ${JSON.stringify(read)}`);
+const state = await tool("get_state", {});
+if (!state.freeseries_device.spatial_sound.startsWith("on") || state.output.spatial_sound !== "off" || state.headset.set_by_freeseries["Noise cancelling"] !== "On") throw new Error(`get_state: ${JSON.stringify(state)}`);
 console.log("agent ok");
 
 // The tray menu: the output in use is ticked, an edited preset still ticks the one it came from,
