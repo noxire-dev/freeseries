@@ -124,11 +124,44 @@ pub fn limit(samples: &mut [f32]) {
     }
 }
 
+/// Where `Limiter` holds the peaks: -1 dBFS.
+pub const CEILING: f32 = 0.891;
+
+/// A peak limiter for the finished mix, so a preset's bass boost can play at full level instead
+/// of the whole sound being turned down by the preamp to make room for it ("Loud"). The gain drops
+/// at once to whatever keeps a frame under the ceiling and recovers over about 200 ms, so a loud
+/// moment is turned down as a whole instead of having its peaks bent like `limit` does. No look-ahead:
+/// it adds no latency.
+pub struct Limiter {
+    gain: f32,
+    recover: f32,
+}
+
+impl Limiter {
+    pub fn new(sample_rate: f64) -> Self {
+        Limiter { gain: 1.0, recover: 1.0 - (-1.0 / (0.2 * sample_rate)).exp() as f32 }
+    }
+
+    pub fn process(&mut self, interleaved: &mut [f32], channels: usize) {
+        for frame in interleaved.chunks_exact_mut(channels) {
+            self.gain += (1.0 - self.gain) * self.recover;
+            let peak = frame.iter().fold(0f32, |m, x| m.max(x.abs()));
+            if peak * self.gain > CEILING {
+                self.gain = CEILING / peak;
+            }
+            frame.iter_mut().for_each(|x| *x *= self.gain);
+        }
+    }
+}
+
 /// Stateful EQ over interleaved f32 frames.
 pub struct Eq {
     channels: usize,
     sample_rate: f64,
     preamp: f64,
+    preamp_db: f64,
+    /// A negative preamp (headroom for the boosts) is left out; the limiter keeps the peaks in.
+    loud: bool,
     coeffs: Vec<Coeffs>,
     /// Transposed direct form II state, indexed `[band * channels + channel]`.
     state: Vec<[f64; 2]>,
@@ -136,7 +169,7 @@ pub struct Eq {
 
 impl Eq {
     pub fn new(preset: &Preset, sample_rate: f64, channels: usize) -> Self {
-        let mut eq = Eq { channels, sample_rate, preamp: 1.0, coeffs: Vec::new(), state: Vec::new() };
+        let mut eq = Eq { channels, sample_rate, preamp: 1.0, preamp_db: 0.0, loud: false, coeffs: Vec::new(), state: Vec::new() };
         eq.retune(preset);
         eq
     }
@@ -144,11 +177,22 @@ impl Eq {
     /// Applies new settings while audio runs. Filter state survives as long as the band count
     /// doesn't change, so dragging a band doesn't click.
     pub fn retune(&mut self, preset: &Preset) {
-        self.preamp = 10f64.powf(preset.preamp_db / 20.0);
+        self.preamp_db = preset.preamp_db;
+        self.set_loud(self.loud);
         self.coeffs = preset.bands.iter().map(|&b| coeffs(b, self.sample_rate)).collect();
         if self.state.len() != self.coeffs.len() * self.channels {
             self.state = vec![[0.0; 2]; self.coeffs.len() * self.channels];
         }
+    }
+
+    pub fn is_loud(&self) -> bool {
+        self.loud
+    }
+
+    pub fn set_loud(&mut self, loud: bool) {
+        self.loud = loud;
+        let db = if loud { self.preamp_db.max(0.0) } else { self.preamp_db };
+        self.preamp = 10f64.powf(db / 20.0);
     }
 
     pub fn process(&mut self, interleaved: &mut [f32]) {
@@ -212,6 +256,27 @@ mod tests {
         let mut negative = [-3.0];
         limit(&mut negative);
         assert!(negative[0] >= -1.0 && negative[0] < -0.99);
+    }
+
+    #[test]
+    fn loud_drops_the_headroom_cut_and_the_limiter_holds_the_ceiling() {
+        // The PSense-style case: +5.5 dB of bass, a preamp of -5.5 dB to make room for it.
+        let preset = Preset { preamp_db: -5.5, bands: vec![Band { kind: Kind::Peak, fc: 62.0, gain_db: 5.5, q: 1.41 }] };
+        let sr = 48000.0;
+        let play = |loud: bool, freq: f64, level_db: f64| {
+            let (mut eq, mut limiter) = (Eq::new(&preset, sr, 2), Limiter::new(sr));
+            eq.set_loud(loud);
+            let amp = 10f64.powf(level_db / 20.0);
+            let mut buf: Vec<f32> = (0..96000).map(|n| (amp * (2.0 * PI * freq * (n / 2) as f64 / sr).sin()) as f32).collect(); // stereo, both sides alike
+            eq.process(&mut buf);
+            limiter.process(&mut buf, 2);
+            20.0 * (buf[48000..].iter().fold(0f32, |m, s| m.max(s.abs())) as f64).log10()
+        };
+        // A voice or a guitar at 1 kHz, -10 dBFS: today 5.5 dB down, loud as it came in.
+        assert!(play(true, 1000.0, -10.0) - play(false, 1000.0, -10.0) > 5.0);
+        // The boosted bass of a track mastered to full scale: held at the ceiling, never over it.
+        let peak = play(true, 62.0, -0.1);
+        assert!(peak <= 20.0 * (CEILING as f64).log10() + 0.01 && peak > -2.0, "{peak}");
     }
 
     #[test]

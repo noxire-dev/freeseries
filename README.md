@@ -12,7 +12,7 @@ The one thing nobody else does: the EQ sits **after** Dolby Atmos for Headphones
 - **Mixer**: Game, Media and Chat channels with their own volume and EQ. Drag Discord onto Chat and Spotify onto Media; FreeSeries pins them there and puts them back after a restart. The volume keys, the taskbar slider and mute move everything FreeSeries plays (they act on FreeSeries Main, the Windows default); a channel's own slider in the Windows mixer moves that channel.
 - **Headphone correction** per output from the AutoEq database, downloaded when you pick your model. Your sound presets sit on top of it.
 - **Outputs that follow you**: an ordered list of headphones and speakers. Headset off, audio moves to the monitor and its EQ; headset back, audio moves back.
-- **Microphone**: noise removal (RNNoise), strength slider, a mic EQ, and "hear yourself". Discord and games read a virtual microphone called FreeSeries Mic.
+- **Microphone**: noise removal (RNNoise), strength slider, mic volume (-12 to +12 dB; Windows' slider on FreeSeries Mic stays at 100 %), a mic EQ, and "hear yourself". Discord and games read a virtual microphone called FreeSeries Mic.
 - **Headset plugins**: the Arctis Nova Pro Wireless base station shows battery, mute and the dial, and its OLED can show the time, the battery and the preset you have on.
 - **Tray, hotkeys, start with Windows.** Right-click the tray icon to switch outputs or presets without opening the window.
 - **An AI agent can tune it.** A local MCP endpoint, off by default, lets Claude Code read the spectrum, hear the mic as a spectrum, and set the EQ with you.

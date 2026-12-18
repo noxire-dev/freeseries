@@ -8,7 +8,7 @@
 #![allow(unsafe_op_in_unsafe_fn)] // whole functions are unsafe here, block by block would say nothing more
 
 use crate::engine::{AudioBackend, ChannelDsp, DeviceInfo, Dsp, Mix};
-use crate::eq::{limit, Eq};
+use crate::eq::{Eq, Limiter};
 use crate::wasapi::{join_pro_audio, Cushion, Feed, Tuning, CUSHION_MS, SETTLED_AFTER_MS, SILENT_AFTER_MS};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -213,6 +213,7 @@ struct Running {
     rate: u32,
     captures: Vec<Capture>,
     master: Eq,
+    limiter: Limiter,
     tuning: Tuning,
 }
 
@@ -284,7 +285,7 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
         c.client.Start().map_err(|e| e.to_string())?;
     }
     render.Start().map_err(|e| e.to_string())?;
-    Ok(Running { render, writer, event, out_size, out_ch, rate, captures, master, tuning })
+    Ok(Running { render, writer, event, out_size, out_ch, rate, captures, master, limiter: Limiter::new(rate as f64), tuning })
 }
 
 /// Drains everything the device has for this channel into its queue.
@@ -321,6 +322,9 @@ unsafe fn drain(c: &mut Capture, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap
             c.scratch.extend((0..out_ch).map(|ch| if silent { 0.0 } else { frame[ch.min(c.in_ch - 1)] }));
         }
         if !dsp.bypassed() {
+            if c.eq.is_loud() != dsp.loud() {
+                c.eq.set_loud(dsp.loud());
+            }
             c.eq.process(&mut c.scratch);
         }
         let volume = c.dsp.volume();
@@ -416,8 +420,11 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
             s.master.retune(&preset);
         }
         if !dsp.bypassed() {
+            if s.master.is_loud() != dsp.loud() {
+                s.master.set_loud(dsp.loud());
+            }
             s.master.process(data);
-            limit(data);
+            s.limiter.process(data, s.out_ch);
         }
         dsp.meter.feed(data);
         dsp.tap(data, s.out_ch, s.rate as f32);

@@ -1493,7 +1493,15 @@ export function Mic(p: {
         <li>
           <label className="row">
             <span className="row-title">Microphone</span>
-            <select value={p.mic.device ?? ""} onChange={(e) => p.onMic({ ...p.mic, device: e.target.value || null })}>
+            <select
+              value={p.mic.device ?? ""}
+              onChange={(e) => {
+                const device = e.target.value || null;
+                // NVIDIA Broadcast has already removed the noise: RNNoise on top only adds its own artefacts.
+                const broadcast = mics.find((d) => d.id === device)?.name.includes("NVIDIA Broadcast");
+                p.onMic({ ...p.mic, device, ...(broadcast && { strength: 0 }) });
+              }}
+            >
               <option value="">Choose a microphone</option>
               {mics.map((d) => (
                 <option key={d.id} value={d.id}>
@@ -1522,6 +1530,22 @@ export function Mic(p: {
         </li>
         <li>
           <label className="row">
+            <span className="row-title">Mic volume</span>
+            <input
+              type="range"
+              min={-12}
+              max={12}
+              step={0.5}
+              value={p.mic.volumeDb}
+              onChange={(e) => p.onMic({ ...p.mic, volumeDb: e.target.valueAsNumber })}
+              onDoubleClick={() => p.onMic({ ...p.mic, volumeDb: 0 })}
+              title="Double-click for 0 dB"
+            />
+            <output>{`${p.mic.volumeDb > 0 ? "+" : ""}${p.mic.volumeDb} dB`}</output>
+          </label>
+        </li>
+        <li>
+          <label className="row">
             <span className="row-title">Mic on</span>
             <input type="checkbox" role="switch" className="switch" checked={p.mic.on} disabled={!p.mic.device} onChange={(e) => p.onMic({ ...p.mic, on: e.target.checked })} />
           </label>
@@ -1533,6 +1557,9 @@ export function Mic(p: {
           </label>
         </li>
       </ul>
+      {mics.find((d) => d.id === p.mic.device)?.name.includes("NVIDIA Broadcast") && (
+        <p className="hint hint-below">NVIDIA Broadcast already removes the noise on your graphics card{p.mic.strength > 0 ? ": set Remove background noise to Off so the voice isn't cleaned twice." : ", so FreeSeries leaves it alone."}</p>
+      )}
       {p.mic.monitor && <p className="hint hint-below">Your voice plays on your headphones about a tenth of a second late: for checking the settings, not for talking.</p>}
       {p.mic.on && p.status.error && <p className="notice">{p.status.error}</p>}
       <span className="meter meter-wide" role="meter" aria-label="Mic level" aria-valuemin={METER_FLOOR_DB} aria-valuemax={0} aria-valuenow={Math.round(db)}>

@@ -193,6 +193,8 @@ impl ChannelDsp {
 pub struct Dsp {
     pub eq: PresetCell,
     bypass: AtomicBool,
+    /// Presets play without their headroom cut; the limiter keeps the peaks in (see `eq::Limiter`).
+    loud: AtomicBool,
     analysing: AtomicBool,
     tap: Mutex<Tap>,
     /// The finished mix, after the output EQ and the limiter.
@@ -219,6 +221,14 @@ impl Dsp {
 
     pub fn bypassed(&self) -> bool {
         self.bypass.load(Relaxed)
+    }
+
+    pub fn set_loud(&self, loud: bool) {
+        self.loud.store(loud, Relaxed);
+    }
+
+    pub fn loud(&self) -> bool {
+        self.loud.load(Relaxed)
     }
 
     /// The analyser only costs anything while someone is looking at it.

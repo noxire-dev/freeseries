@@ -382,6 +382,18 @@ fn set_mic_strength(mic: State<Mic>, strength: f32) {
     mic.0.settings.set_strength(strength);
 }
 
+/// The mic's volume, -12 to +12 dB.
+#[tauri::command]
+fn set_mic_volume(mic: State<Mic>, db: f32) {
+    mic.0.settings.set_volume_db(db);
+}
+
+/// Presets play without their headroom cut; a limiter keeps the peaks in.
+#[tauri::command]
+fn set_loud(app: State<App>, loud: bool) {
+    app.engine.dsp.set_loud(loud);
+}
+
 #[tauri::command]
 fn set_mic_eq(mic: State<Mic>, preset: Preset) {
     mic.0.settings.eq.set(preset);
@@ -764,6 +776,8 @@ pub fn run() {
             list_mics,
             set_mic,
             set_mic_strength,
+            set_mic_volume,
+            set_loud,
             set_mic_eq,
             set_mic_analysing,
             mic_spectrum,

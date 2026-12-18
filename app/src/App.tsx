@@ -68,6 +68,7 @@ export default function App(p: {
   const [openCorrection, setOpenCorrection] = useState<string>();
   const [refused, setRefused] = useState<string[]>([]);
   const [bypass, setBypass] = useState(saved.bypass);
+  const [loud, setLoud] = useState(saved.loud);
   const [library, setLibrary] = useState(saved.library);
   const [assignments, setAssignments] = useState(saved.assignments);
   const [dialOn, setDialOn] = useState(saved.dial);
@@ -93,6 +94,7 @@ export default function App(p: {
 
   useEffect(() => {
     engine.setBypass(saved.bypass);
+    engine.setLoud(saved.loud);
     engine.listOutputs().then((found) => {
       setDevices(found);
       // Nothing to play into yet: this PC hasn't been set up (unless the user picked their own virtual cable).
@@ -103,8 +105,8 @@ export default function App(p: {
   }, [engine]);
 
   useEffect(
-    () => settings.save({ source, outputs, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, channels: mixer, balance, bypass, library, assignments, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, mic }),
-    [source, outputs, running, autoSwitch, chosenOutput, hotkeysOn, mixer, balance, bypass, library, assignments, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, mic],
+    () => settings.save({ source, outputs, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, channels: mixer, balance, bypass, loud, library, assignments, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, mic }),
+    [source, outputs, running, autoSwitch, chosenOutput, hotkeysOn, mixer, balance, bypass, loud, library, assignments, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, mic],
   );
 
   // The mic path follows its settings; the backend keeps it open and reopens it by itself.
@@ -149,6 +151,7 @@ export default function App(p: {
     if (micStatus.error) p.mic.listMics().then(setMics, () => {});
   }, [p.mic, micStatus.error]);
   useEffect(() => void p.mic.setStrength(mic.strength).catch(() => {}), [p.mic, mic.strength]);
+  useEffect(() => void p.mic.setVolume(mic.volumeDb).catch(() => {}), [p.mic, mic.volumeDb]);
   useEffect(() => void p.mic.setEq(mic.eq).catch(() => {}), [p.mic, mic.eq]);
   useEffect(() => {
     if (!mic.on) return;
@@ -511,6 +514,22 @@ export default function App(p: {
                     }}
                   >
                     {off ? "Bypass" : "EQ on"}
+                  </button>
+                ))}
+              </div>
+              <div className="segmented" role="radiogroup" aria-label="Level">
+                {[false, true].map((on) => (
+                  <button
+                    key={String(on)}
+                    role="radio"
+                    aria-checked={loud === on}
+                    title={on ? "Full level: a limiter turns the loudest moments down" : "Everything turned down by the preamp to make room for the boosts"}
+                    onClick={() => {
+                      setLoud(on);
+                      engine.setLoud(on);
+                    }}
+                  >
+                    {on ? "Loud" : "Headroom"}
                   </button>
                 ))}
               </div>

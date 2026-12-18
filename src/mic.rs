@@ -38,6 +38,9 @@ const MONITOR_DROP: usize = 5 * 480;
 pub struct Settings {
     /// How much of RNNoise's cleaned-up voice is used, 0 (the raw mic) to 1 (all of it), as f32 bits.
     strength: AtomicU32,
+    /// The mic's volume as a linear gain, as f32 bits: the level control Windows' slider on the
+    /// virtual mic used to be, before `hold_at_unity` took that slider over.
+    gain: AtomicU32,
     pub eq: PresetCell,
     pub meter: PeakMeter,
     /// The analyser (an agent's `listen_mic`) only costs anything while someone is looking.
@@ -47,7 +50,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { strength: AtomicU32::new(1f32.to_bits()), eq: PresetCell::default(), meter: PeakMeter::default(), analysing: AtomicBool::new(false), tap: Mutex::new(Tap::default()) }
+        Settings { strength: AtomicU32::new(1f32.to_bits()), gain: AtomicU32::new(1f32.to_bits()), eq: PresetCell::default(), meter: PeakMeter::default(), analysing: AtomicBool::new(false), tap: Mutex::new(Tap::default()) }
     }
 }
 
@@ -58,6 +61,15 @@ impl Settings {
 
     fn strength(&self) -> f32 {
         f32::from_bits(self.strength.load(Relaxed))
+    }
+
+    /// -12 to +12 dB.
+    pub fn set_volume_db(&self, db: f32) {
+        self.gain.store(10f32.powf(db.clamp(-12.0, 12.0) / 20.0).to_bits(), Relaxed);
+    }
+
+    fn gain(&self) -> f32 {
+        f32::from_bits(self.gain.load(Relaxed))
     }
 
     pub fn set_analysing(&self, on: bool) {
@@ -339,7 +351,7 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
         }
         // Whole frames through RNNoise (it counts in 16-bit units), the strength's share of the raw
         // voice added back (delayed to line up), the mic EQ, then out to every cable channel.
-        let strength = settings.strength();
+        let (strength, gain) = (settings.strength(), settings.gain());
         if let Some(preset) = settings.eq.take_changed() {
             eq.retune(&preset);
         }
@@ -359,6 +371,9 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
                 gate.process(&mut clean, voice, strength);
             } else {
                 clean.copy_from_slice(frame);
+            }
+            if gain != 1.0 {
+                clean.iter_mut().for_each(|x| *x *= gain);
             }
             eq.process(&mut clean);
             eq::limit(&mut clean);

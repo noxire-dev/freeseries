@@ -21,6 +21,8 @@ export interface SavedMic {
   on: boolean;
   /** How much background noise is removed, 0 to 1. */
   strength: number;
+  /** The mic's volume in dB, -12 to +12. Windows' slider on the virtual mic is held at 100 %. */
+  volumeDb: number;
   eq: Preset;
   /** Play the voice back on the output in use. */
   monitor: boolean;
@@ -49,6 +51,8 @@ export interface Saved {
   /** Balance between the main channel and the second one (Game / Media): -1 all game, 0 both, +1 all of the other. */
   balance: number;
   bypass: boolean;
+  /** Play presets at full level, without their headroom cut; the limiter keeps the peaks in. */
+  loud: boolean;
   library: NamedPreset[];
   /** Which channel an app belongs on, by app name. Apps on the main channel aren't listed: that is where everything plays anyway. */
   assignments: Record<string, string>;
@@ -71,7 +75,7 @@ export interface SettingsStore {
   save(saved: Saved): void;
 }
 
-const EMPTY: Saved = { source: null, outputs: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, bypass: false, library: [], assignments: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { device: null, on: false, strength: 1, eq: FLAT, monitor: false } };
+const EMPTY: Saved = { source: null, outputs: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, bypass: false, loud: false, library: [], assignments: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { device: null, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {

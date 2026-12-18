@@ -25,6 +25,8 @@ export interface EngineApi {
   /** Live EQ edit for the output that is playing. */
   setPreset(preset: Preset): Promise<void>;
   setBypass(bypass: boolean): Promise<void>;
+  /** Presets play without their headroom cut; a limiter keeps the peaks in. */
+  setLoud(loud: boolean): Promise<void>;
   /** Turns the analyser tap on or off. It only costs anything while it's on. */
   setAnalysing(on: boolean): Promise<void>;
   /** dBFS per log-spaced band from 20 Hz to 20 kHz of what is playing, or null while the analyser is off. */
@@ -171,6 +173,8 @@ export interface MicApi {
   setMic(route: { from: string; into: string; monitor: string | null } | null): Promise<void>;
   /** How much background noise is removed: 0 none, 1 all RNNoise can. */
   setStrength(strength: number): Promise<void>;
+  /** The mic's volume, -12 to +12 dB. */
+  setVolume(db: number): Promise<void>;
   setEq(preset: Preset): Promise<void>;
   /** The analyser behind `spectrum` only runs while on. */
   setAnalysing(on: boolean): Promise<void>;
@@ -221,6 +225,7 @@ export async function tauriEngine(): Promise<EngineApi> {
     setPlan: (plan) => invoke("set_plan", { plan }),
     setPreset: (preset) => invoke("set_preset", { preset }),
     setBypass: (bypass) => invoke("set_bypass", { bypass }),
+    setLoud: (loud) => invoke("set_loud", { loud }),
     setAnalysing: (on) => invoke("set_analysing", { on }),
     spectrum: (bands) => invoke("spectrum", { bands }),
     levels: () => invoke("levels"),
@@ -350,6 +355,7 @@ export function mockEngine(): EngineApi {
     setPlan: async (plan) => void (state = { ...state, status: plan?.outputs.length ? { state: "running", output: plan.outputs[0].id } : { state: "stopped" } }),
     setPreset: async () => {},
     setBypass: async (bypass) => void (state = { ...state, bypass }),
+    setLoud: async () => {},
     setAnalysing: async () => {},
     // Something that moves like a game, a voice and the two together.
     levels: async (): Promise<Record<string, number>> => {
@@ -475,6 +481,7 @@ export async function tauriMic(): Promise<MicApi> {
     listMics: () => invoke("list_mics"),
     setMic: (route) => invoke("set_mic", { from: route?.from ?? null, into: route?.into ?? null, monitor: route?.monitor ?? null }),
     setStrength: (strength) => invoke("set_mic_strength", { strength }),
+    setVolume: (db) => invoke("set_mic_volume", { db }),
     setEq: (preset) => invoke("set_mic_eq", { preset }),
     setAnalysing: (on) => invoke("set_mic_analysing", { on }),
     spectrum: (bands) => invoke("mic_spectrum", { bands }),
@@ -495,6 +502,7 @@ export function mockMic(): MicApi {
     ],
     setMic: async (route) => void (running = route !== null),
     setStrength: async () => {},
+    setVolume: async () => {},
     setEq: async () => {},
     setAnalysing: async () => {},
     // A voice: energy from 100 Hz to 4 kHz, a room below and hiss above.
