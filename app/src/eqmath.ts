@@ -67,3 +67,30 @@ export function formatPreset(preset: Preset): string {
   const lines = preset.bands.map((b, i) => `Filter ${i + 1}: ON ${CODES[b.kind]} Fc ${Math.round(b.fc)} Hz Gain ${b.gainDb.toFixed(1)} dB Q ${b.q.toFixed(2)}`);
   return [`Preamp: ${preset.preampDb.toFixed(1)} dB`, ...lines].join("\n") + "\n";
 }
+
+/**
+ * How loud a curve makes pink noise, in dB against no EQ: roughly what music does, weighted the way
+ * BS.1770 (LUFS) weights it: a gentle high-pass below 100 Hz and +4 dB above 2 kHz. `loud`: the
+ * engine plays without a negative preamp (see eq::Eq::set_loud).
+ */
+export function loudnessDb(preset: Preset, loud = false): number {
+  const played = loud ? { ...preset, preampDb: Math.max(0, preset.preampDb) } : preset;
+  let weighted = 0;
+  let total = 0;
+  for (const hz of frequencies(200)) {
+    // Equal power per log step is pink noise. The K-weighting: RLB high-pass (38 Hz, Q 0.5) and the +4 dB shelf.
+    const f2 = hz * hz;
+    const highPass = (f2 * f2) / ((38 * 38 - f2) ** 2 + (hz * 38 * 2) ** 2);
+    const w = highPass * 10 ** (bandGainDb({ kind: "highShelf", fc: 1681, gainDb: 4, q: 0.71 }, hz) / 10);
+    weighted += w * 10 ** (totalGainDb(played, hz) / 10);
+    total += w;
+  }
+  return 10 * Math.log10(weighted / total);
+}
+
+/** dB to turn each of two presets by so they play equally loud: the louder one comes down, never up. */
+export function levelMatch(a: Preset, b: Preset, loud: boolean): [number, number] {
+  const [la, lb] = [loudnessDb(a, loud), loudnessDb(b, loud)];
+  const quiet = Math.min(la, lb);
+  return [quiet - la, quiet - lb];
+}

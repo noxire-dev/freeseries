@@ -1077,6 +1077,103 @@ select.cell {
   font-size: 12px;
 }
 
+.compare-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.compare-form select {
+  min-width: 0;
+}
+
+.blind {
+  display: grid;
+  place-items: center;
+}
+
+.blind-panel {
+  width: min(560px, 100%);
+  display: grid;
+  gap: 16px;
+  justify-items: center;
+  text-align: center;
+}
+
+.blind-choices {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.blind-choice {
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+  padding: 28px 16px 22px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-panel);
+  background: var(--surface);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.blind-choice:hover {
+  background: var(--raise);
+}
+
+.blind-choice[aria-checked="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+
+.blind-number {
+  font-size: 44px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.blind-choice[aria-checked="true"] .blind-number {
+  color: var(--accent);
+}
+
+.blind-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.blind-detail {
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.blind-swap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 18px;
+}
+
+.blind-swap kbd {
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--ground) 30%, transparent);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.blind .hint {
+  max-width: 440px;
+  margin: 0;
+}
+
+.blind .actions {
+  justify-content: center;
+}
+
 .device-rule {
   display: flex;
   align-items: center;

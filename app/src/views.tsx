@@ -125,6 +125,84 @@ function emptiestFrequency(bands: Band[]): number {
   return bands.length ? best.fc : 1000;
 }
 
+/** A blind A/B in place of the editor: the curve would give away which is which. */
+export function BlindTest(p: {
+  names: [string, string];
+  /** dB each one is turned by to match the other. */
+  matchDb: [number, number];
+  playing: 0 | 1;
+  revealed: boolean;
+  /** False: audio is stopped, so nothing can be heard. */
+  playingAudio: boolean;
+  accent: string;
+  onPlay(i: 0 | 1): void;
+  onReveal(): void;
+  onEnd(keep: 0 | 1 | null): void;
+}) {
+  const swap = useRef(() => {});
+  swap.current = () => p.onPlay(p.playing ? 0 : 1);
+  useEffect(() => {
+    // Space swaps from anywhere on the page; on a focused button Space already clicks it.
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== " " || (e.target as HTMLElement).closest("button, input, select, textarea")) return;
+      e.preventDefault();
+      swap.current();
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, []);
+  const turned = (db: number) => (db < -0.05 ? `turned down ${formatDb(-db).replace(/^\+/, "")} to match` : "at its own level");
+  return (
+    <div className="page blind" style={{ "--accent": p.accent } as React.CSSProperties}>
+      <section className="blind-panel" aria-label="Blind comparison">
+        <div className="blind-choices" role="radiogroup" aria-label="Playing">
+          {([0, 1] as const).map((i) => (
+            <button key={i} role="radio" aria-checked={p.playing === i} className="blind-choice" onClick={() => p.onPlay(i)}>
+              <span className="blind-number">{i + 1}</span>
+              <span className="blind-name">{p.revealed ? p.names[i] : p.playing === i ? "Playing" : "\u00a0"}</span>
+              {p.revealed && <span className="blind-detail">{turned(p.matchDb[i])}</span>}
+            </button>
+          ))}
+        </div>
+        <button className="button button-primary blind-swap" onClick={swap.current}>
+          Swap to {p.playing ? 1 : 2}
+          <kbd>Space</kbd>
+        </button>
+        <p className="hint">
+          {p.playingAudio
+            ? "Both play at the same loudness. Listen to the same passage on each and pick the one you'd keep."
+            : "Audio is stopped, so neither one can be heard. Start it in Devices."}
+        </p>
+        <div className="actions">
+          {p.revealed ? (
+            <>
+              <button className="button" onClick={() => p.onEnd(0)}>
+                Keep 1
+              </button>
+              <button className="button" onClick={() => p.onEnd(1)}>
+                Keep 2
+              </button>
+              <button className="button" onClick={() => p.onEnd(null)}>
+                Keep neither
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="button" onClick={p.onReveal}>
+                Reveal
+              </button>
+              <button className="button" onClick={() => p.onEnd(null)}>
+                End
+              </button>
+            </>
+          )}
+        </div>
+        <p className="hint">{p.revealed ? "Keeping one loads it at its own level: the match only lasts for the test." : "Ending puts your sound back."}</p>
+      </section>
+    </div>
+  );
+}
+
 export function Equalizer(p: {
   preset: Preset;
   /** The headphone correction under this sound preset, drawn for reference. Not editable here. */
@@ -308,8 +386,12 @@ export function PresetPicker(p: {
   /** The output that is playing and the preset this channel loads whenever it plays. Null: audio is stopped. */
   device: { name: string; rule: string | null } | null;
   onRule(name: string | null): void;
+  onCompare(a: NamedPreset, b: NamedPreset): void;
 }) {
   const [name, setName] = useState("");
+  const all: NamedPreset[] = [{ name: "Flat", preset: { preampDb: 0, bands: [] } }, ...p.builtin, ...p.library];
+  const firstPick = all.find((n) => n.name === p.current.replace(/ \(edited\)$/, ""))?.name ?? "Flat";
+  const [pair, setPair] = useState<[string, string]>([firstPick, all.find((n) => n.name !== firstPick)!.name]);
   const [error, setError] = useState<string>();
   const [copied, setCopied] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -425,6 +507,27 @@ export function PresetPicker(p: {
             </button>
           </div>
           {error && <p className="notice">{error}</p>}
+          <h3 className="cap">Compare blind</h3>
+          <form
+            className="compare-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const [a, b] = pair.map((n) => all.find((x) => x.name === n));
+              if (a && b && a !== b) p.onCompare(a, b);
+            }}
+          >
+            {[0, 1].map((i) => (
+              <select key={i} aria-label={i ? "Second preset" : "First preset"} value={pair[i]} onChange={(e) => setPair(i ? [pair[0], e.target.value] : [e.target.value, pair[1]])}>
+                {all.map((n) => (
+                  <option key={n.name}>{n.name}</option>
+                ))}
+              </select>
+            ))}
+            <button className="button" disabled={pair[0] === pair[1]}>
+              Start
+            </button>
+          </form>
+          <p className="hint">Plays the two as 1 and 2 in a random order, at the same loudness, so the louder one can't win by being louder.</p>
           <h3 className="cap">On this device</h3>
           {!p.device ? (
             <p className="hint">Start audio to give the device it plays on a preset of its own.</p>

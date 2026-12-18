@@ -1,5 +1,5 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
-import { bandGainDb, combine, formatPreset, totalGainDb } from "./eqmath.ts";
+import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb } from "./eqmath.ts";
 import { FLAT, followOutput, migrate } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
 import { adoptRenamed, sameDevice } from "./devices.ts";
@@ -22,6 +22,18 @@ if (both.preampDb !== -10.5 || both.bands.length !== 2) throw new Error(`layers 
 if (combine(undefined, sound) !== sound) throw new Error("no correction means the sound preset as it is");
 const text = formatPreset(both);
 if (text !== "Preamp: -10.5 dB\nFilter 1: ON PK Fc 4875 Hz Gain 6.6 dB Q 1.76\nFilter 2: ON LSC Fc 110 Hz Gain -4.0 dB Q 0.71\n") throw new Error(`unexpected export:\n${text}`);
+// Loudness for a blind A/B: pink noise through the curve, K-weighted. A preamp moves it one for one,
+// a boost where the ear is sensitive counts more than the same boost in the sub-bass, and Loud drops a negative preamp.
+near(loudnessDb({ preampDb: 0, bands: [] }), 0, "flat is 0");
+near(loudnessDb({ preampDb: -6, bands: [] }), -6, "a preamp is a level change");
+const presence = loudnessDb({ preampDb: 0, bands: [{ kind: "peak", fc: 3000, gainDb: 6, q: 1 }] });
+const subBass = loudnessDb({ preampDb: 0, bands: [{ kind: "peak", fc: 30, gainDb: 6, q: 1 }] });
+if (!(presence > subBass && subBass > 0 && presence < 6)) throw new Error(`a presence boost is louder than a sub-bass one: ${presence} vs ${subBass}`);
+near(loudnessDb({ preampDb: -6, bands: [] }, true), 0, "Loud skips a negative preamp");
+// The louder one comes down to the quieter one, never the other way: nothing gets louder than it was.
+const match = levelMatch({ preampDb: -6, bands: [] }, { preampDb: -2, bands: [] }, false);
+near(match[0], 0, "the quieter one stays");
+near(match[1], -4, "the louder one comes down");
 console.log("eqmath ok");
 
 // Settings from before the sound moved onto the channels: a channel that named a preset keeps it,
@@ -57,13 +69,17 @@ const applied: { channel: string; name: string; preset: ReturnType<typeof toPres
 const saved: { name: string; preset: ReturnType<typeof toPreset> }[] = [];
 const listened: unknown[] = [];
 const rules: [string, string | null][] = [];
+let comparing: [string, string, string] | null = null;
+let ended: unknown;
 let mic = { strength: 1, eq: { preampDb: 0, bands: [] } as ReturnType<typeof toPreset> };
 const host = {
-  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false, presets: {} }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"] }),
+  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false, presets: {} }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"], comparison: null }),
   preset: (name: string) => (name === "Footsteps" ? { preampDb: -3, bands: [{ kind: "peak", fc: 3000, gainDb: 3, q: 1.41 }] } : null),
   saveCurve: (name: string, preset: ReturnType<typeof toPreset>) => void saved.push({ name, preset }),
   setSound: (channel: string, name: string, preset: ReturnType<typeof toPreset>) => void applied.push({ channel, name, preset }),
   usePreset: () => false,
+  startComparison: (channel: string, a: { name: string }, b: { name: string }) => void (comparing = [channel, a.name, b.name]),
+  endComparison: (keep: 1 | 2 | null) => (comparing ? ((ended = keep), { one: comparing[1], two: comparing[2], kept: keep && comparing[keep] }) : null),
   setDevicePreset: (channel: string, name: string | null) => void rules.push([channel, name]),
   mic: async () => ({ cable: true, on: true, running: true, error: null, device: "Arctis", devices: ["Arctis"], ...mic }),
   setMic: (change: Partial<typeof mic>) => void (mic = { ...mic, ...change }),
@@ -77,7 +93,7 @@ const hello = await rpc("initialize", { protocolVersion: "2025-06-18", capabilit
 if (hello.result.protocolVersion !== "2025-06-18" || !hello.result.capabilities.tools) throw new Error(`initialize: ${JSON.stringify(hello)}`);
 if ((await rpc("initialize", { protocolVersion: "1999-01-01" })).result.protocolVersion !== "2025-11-25") throw new Error("an unknown version gets our latest");
 if ((await rpc("notifications/initialized", undefined, true)) !== null) throw new Error("notifications get no answer");
-if ((await rpc("tools/list")).result.tools.length !== 13) throw new Error("thirteen tools");
+if ((await rpc("tools/list")).result.tools.length !== 15) throw new Error("fifteen tools");
 if ((await rpc("nope")).error.code !== -32601) throw new Error("unknown method");
 if ((await rpc("tools/call", { name: "nope" })).error.code !== -32602) throw new Error("unknown tool");
 
@@ -124,6 +140,11 @@ if (!state.freeseries_device.spatial_sound.startsWith("on") || state.output.spat
 // set_device_preset: a known preset or null reaches the host by channel key; an unknown one doesn't.
 if ((await tool("set_device_preset", { channel: "Game", name: "Footsteps" })).error || (await tool("set_device_preset", { channel: "main", name: null })).error) throw new Error("set_device_preset");
 if (!(await tool("set_device_preset", { channel: "main", name: "Nope" })).error || JSON.stringify(rules) !== '[["main","Footsteps"],["main",null]]') throw new Error(`set_device_preset rules: ${JSON.stringify(rules)}`);
+// compare_presets: both presets must exist and differ; end_comparison passes keep through and names them.
+if (!(await tool("compare_presets", { channel: "main", a: "Flat", b: "Flat" })).error || !(await tool("compare_presets", { channel: "main", a: "Flat", b: "Nope" })).error || comparing) throw new Error("compare_presets refuses a pair it can't play");
+if ((await tool("compare_presets", { channel: "Game", a: "Flat", b: "Footsteps" })).error || JSON.stringify(comparing) !== '["main","Flat","Footsteps"]') throw new Error(`compare_presets: ${JSON.stringify(comparing)}`);
+const over = await tool("end_comparison", { keep: 2 });
+if (over.error || over.kept !== "Footsteps" || ended !== 2 || !(await tool("end_comparison", { keep: 3 })).error) throw new Error(`end_comparison: ${JSON.stringify(over)}`);
 // listen: one channel before its EQ reaches the host as that channel; a stage without a channel is refused.
 const before = await tool("listen", { seconds: 1, channel: "Game", stage: "before_eq" });
 if (before.error || before.stage !== "before_eq" || before.bands[0].db !== -30 || JSON.stringify(listened[0]) !== '{"key":"main","afterEq":false}') throw new Error(`listen per channel: ${JSON.stringify(before)}`);

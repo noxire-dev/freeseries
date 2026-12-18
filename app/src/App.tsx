@@ -7,8 +7,9 @@ import { createAgent } from "./agent";
 import { useScreen } from "./screen";
 import type { AgentHost } from "./agent";
 import { DEFAULT_CHANNEL, FLAT, followOutput } from "./store";
-import type { SavedMic, SavedOutput, SettingsStore } from "./store";
-import { Devices, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
+import type { NamedPreset, SavedMic, SavedOutput, SettingsStore } from "./store";
+import { levelMatch } from "./eqmath";
+import { BlindTest, Devices, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
 
 /** "channel" is the EQ page of the channel in `editingKey`: its sound, its presets, its switches. */
 type View = "mixer" | "channel" | "devices" | "mic" | "plugins" | "settings" | "log" | "setup";
@@ -53,7 +54,12 @@ export default function App(p: {
   const [balance, setBalance] = useState(saved.balance);
   const [editingKey, setEditingKey] = useState("main");
   const [pickerOpen, setPickerOpen] = useState(false);
+  // A blind A/B on one channel: two presets in a random order, the louder one turned down to match.
+  // The channel's own sound is untouched underneath, so ending the test without keeping one puts it back.
+  const [comparison, setComparison] = useState<{ channel: string; presets: [NamedPreset, NamedPreset]; playing: 0 | 1; revealed: boolean } | null>(null);
   useEffect(() => void (view !== "channel" && setPickerOpen(false)), [view]);
+  // Leaving the channel ends its test: a way in has a way out, and nothing keeps playing a preset nobody sees.
+  useEffect(() => setComparison((c) => (c && (view !== "channel" || c.channel !== editingKey) ? null : c)), [view, editingKey]);
   // Which output's correction the Devices page should open with, when another page sends people there.
   const [openCorrection, setOpenCorrection] = useState<string>();
   const [refused, setRefused] = useState<string[]>([]);
@@ -171,12 +177,16 @@ export default function App(p: {
     return c.muted ? 0 : (c.volume * (1 + pull)) ** 2;
   };
   const sounds = [...BUILTIN, ...library];
-  const plannedChannels = channels.map((c) => ({
-    id: c.key,
-    from: c.device.id,
-    volume: gainOf(c.key),
-    preset: (mixer[c.key] ?? DEFAULT_CHANNEL).preset,
-  }));
+  const matchDb = comparison ? levelMatch(comparison.presets[0].preset, comparison.presets[1].preset, loud) : null;
+  const plannedChannels = channels.map((c) => {
+    const testing = comparison?.channel === c.key ? comparison : null;
+    return {
+      id: c.key,
+      from: c.device.id,
+      volume: gainOf(c.key) * (testing && matchDb ? 10 ** (matchDb[testing.playing] / 20) : 1),
+      preset: testing ? testing.presets[testing.playing].preset : (mixer[c.key] ?? DEFAULT_CHANNEL).preset,
+    };
+  });
 
   // With switching off the engine only ever hears about the first output, so it can't move.
   // The output picked by hand goes first; the order still stands behind it, so audio has somewhere to go when it switches off.
@@ -309,6 +319,25 @@ export default function App(p: {
   const analyserOff = useRef(0);
   const micAnalyserOff = useRef(0);
 
+  const startComparison = (channel: string, a: NamedPreset, b: NamedPreset) => {
+    const presets: [NamedPreset, NamedPreset] = Math.random() < 0.5 ? [a, b] : [b, a];
+    setPickerOpen(false);
+    setEditingKey(channel);
+    setView("channel");
+    setComparison({ channel, presets, playing: 0, revealed: false });
+  };
+  /** Ends the test. `keep`: load that one (1 or 2, as the person heard it) into the channel. */
+  const endComparison = (keep: 0 | 1 | null) => {
+    if (!comparison) return null;
+    const result = { one: comparison.presets[0].name, two: comparison.presets[1].name, kept: keep === null ? null : comparison.presets[keep].name };
+    if (keep !== null) {
+      const named = comparison.presets[keep];
+      setMixer((old) => ({ ...old, [comparison.channel]: { ...(old[comparison.channel] ?? DEFAULT_CHANNEL), presetName: named.name, preset: named.preset } }));
+    }
+    setComparison(null);
+    return result;
+  };
+
   /** The preset a channel loads whenever this output starts playing. Null removes the rule. */
   const setRule = (outputId: string, key: string, name: string | null) =>
     setOutputs((old) =>
@@ -406,8 +435,11 @@ export default function App(p: {
             }
           : null,
       presets: sounds.map((n) => n.name),
+      comparison: comparison && { channel: comparison.channel, playing: comparison.playing ? 2 : 1, revealed: comparison.revealed },
     }),
     preset: (name) => sounds.find((n) => n.name === name)?.preset ?? null,
+    startComparison,
+    endComparison: (keep) => endComparison(keep === null ? null : keep === 1 ? 0 : 1),
     setDevicePreset: (key, name) => activeId && setRule(activeId, key, name),
     saveCurve: (name, preset) => setLibrary((old) => [...old.filter((n) => n.name !== name), { name, preset }]),
     setSound: (key, name, preset) => replaceSound(key, name, preset),
@@ -551,7 +583,7 @@ export default function App(p: {
           </h2>
           {view === "channel" && editingChannel && (
             <>
-              <PresetPicker
+              {!comparison && <PresetPicker
                 open={pickerOpen}
                 onOpen={setPickerOpen}
                 builtin={BUILTIN}
@@ -569,7 +601,8 @@ export default function App(p: {
                 onDevices={toDevices}
                 device={activeId ? { name: nameOf(activeId), rule: outputs.find((o) => o.id === activeId)?.presets?.[editingChannel.key] ?? null } : null}
                 onRule={(name) => activeId && setRule(activeId, editingChannel.key, name)}
-              />
+                onCompare={(a, b) => startComparison(editingChannel.key, a, b)}
+              />}
               <div className="segmented" role="radiogroup" aria-label="Compare">
                 {[false, true].map((off) => (
                   <button
@@ -626,7 +659,19 @@ export default function App(p: {
         </header>
 
         {view === "channel" &&
-          (editing && editingChannel ? (
+          (editing && editingChannel && comparison?.channel === editingChannel.key && matchDb ? (
+            <BlindTest
+              names={[comparison.presets[0].name, comparison.presets[1].name]}
+              matchDb={matchDb}
+              playing={comparison.playing}
+              revealed={comparison.revealed}
+              playingAudio={audioOn}
+              accent={channelColor(editingChannel.key)}
+              onPlay={(playing) => setComparison({ ...comparison, playing })}
+              onReveal={() => setComparison({ ...comparison, revealed: true })}
+              onEnd={endComparison}
+            />
+          ) : editing && editingChannel ? (
             <Equalizer
               preset={sound.preset}
               correction={editing.correction?.preset}

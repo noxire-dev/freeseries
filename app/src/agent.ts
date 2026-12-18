@@ -18,7 +18,13 @@ export interface AgentHost {
     /** A headset FreeSeries has a plugin for, while it is connected. */
     headset: { model: string; settings: Record<string, string> } | null;
     presets: string[];
+    /** A blind comparison the person is running. Which preset is 1 stays hidden until it ends. */
+    comparison: { channel: string; playing: 1 | 2; revealed: boolean } | null;
   };
+  /** Opens the channel page with a blind A/B of the two, level matched, in a random order. */
+  startComparison(channel: string, a: { name: string; preset: Preset }, b: { name: string; preset: Preset }): void;
+  /** Ends it, loading 1 or 2 when given. Null: there was none. */
+  endComparison(keep: 1 | 2 | null): { one: string; two: string; kept: string | null } | null;
   /** A built-in or saved preset by name, without loading it. */
   preset(name: string): Preset | null;
   /** Keeps a curve in the user's presets under that name. Touches no channel. */
@@ -122,6 +128,18 @@ export const TOOLS = [
     title: "Load a preset into a channel",
     description: 'Loads a built-in or saved preset by name (see get_state). "Flat" removes the EQ.',
     inputSchema: { type: "object", required: ["channel", "name"], properties: { channel: channelArg, name: { type: "string" } } },
+  },
+  {
+    name: "compare_presets",
+    title: "Blind A/B of two presets",
+    description: "Opens a blind comparison on the person's screen: the two presets play as 1 and 2 in a random order, the louder one turned down so both are equally loud (louder nearly always sounds better, so an unmatched comparison misleads). The person swaps with one button or Space. You don't learn which is which either. Ask them which number they prefer, then call end_comparison. Their own sound comes back when it ends without keeping one.",
+    inputSchema: { type: "object", required: ["channel", "a", "b"], properties: { channel: channelArg, a: { type: "string", description: 'A preset from get_state, or "Flat".' }, b: { type: "string" } } },
+  },
+  {
+    name: "end_comparison",
+    title: "End the blind A/B",
+    description: "Ends the comparison and says which preset was 1 and which was 2. keep 1 or 2 loads that one into the channel at its own level; null keeps the sound the channel had before.",
+    inputSchema: { type: "object", required: ["keep"], properties: { keep: { type: ["integer", "null"], enum: [1, 2, null] } } },
   },
   {
     name: "set_device_preset",
@@ -278,6 +296,7 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
           ? { model: state.headset.model, set_by_freeseries: state.headset.settings, own_eq: "unknown: FreeSeries can't read the headset's onboard EQ. Ask the person whether it is flat; with a correction on top it should be." }
           : null,
         presets: ["Flat", ...state.presets],
+        comparison: state.comparison && { ...state.comparison, note: "Blind: which preset is which is told when it ends." },
       };
     case "listen": {
       if (!state.running) throw new ToolError("audio is stopped, there is nothing to measure");
@@ -329,6 +348,23 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
       host.setSound(channel().key, args.name === undefined ? "Agent" : text("name"), preset);
       const loudest = headroom(preset);
       return { applied: describe(preset), loudest_point_db: loudest, ...(loudest > 0.5 && { warning: `the loudest point is ${loudest} dB over full scale${state.output?.correction ? " together with the headphone correction" : ""}: the limiter will catch it, but lower preamp_db` }) };
+    }
+    case "compare_presets": {
+      const key = channel().key;
+      const [a, b] = [text("a"), text("b")].map((name) => {
+        const preset = name === "Flat" ? { preampDb: 0, bands: [] } : host.preset(name);
+        if (!preset) throw new ToolError(`no preset "${name}". There are: Flat, ${state.presets.join(", ")}`);
+        return { name, preset };
+      });
+      if (a.name === b.name) throw new ToolError("a and b are the same preset");
+      host.startComparison(key, a, b);
+      return { started: `${a.name} and ${b.name} on ${channel().label}, as 1 and 2 in a random order, equally loud`, note: state.running ? "Ask which number they prefer, then call end_comparison." : "Audio is stopped: ask the person to start it, or they hear nothing." };
+    }
+    case "end_comparison": {
+      if (args.keep !== null && args.keep !== 1 && args.keep !== 2) throw new ToolError("keep must be 1, 2 or null");
+      const ended = host.endComparison(args.keep);
+      if (!ended) throw new ToolError("no comparison is running");
+      return { "1": ended.one, "2": ended.two, kept: ended.kept ?? "neither: the channel's own sound is back" };
     }
     case "set_device_preset": {
       const key = channel().key;
