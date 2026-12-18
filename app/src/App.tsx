@@ -8,26 +8,14 @@ import { useScreen } from "./screen";
 import type { AgentHost } from "./agent";
 import { DEFAULT_CHANNEL, FLAT } from "./store";
 import type { SavedMic, SavedOutput, SettingsStore } from "./store";
-import { Devices, Equalizer, Log, Mic, Mixer, Plugins, Presets, Settings, Setup } from "./views";
+import { Devices, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
 
-type View = "equalizer" | "mixer" | "presets" | "devices" | "mic" | "plugins" | "settings" | "log" | "setup";
+/** "channel" is the EQ page of the channel in `editingKey`: its sound, its presets, its switches. */
+type View = "mixer" | "channel" | "devices" | "mic" | "plugins" | "settings" | "log" | "setup";
 
-const NAV: { view: View; label: string; icon: string }[] = [
-  { view: "equalizer", label: "Equalizer", icon: "M4 7h9m4 0h3M4 17h3m4 0h9M15 4.5v5M9 14.5v5" },
-  { view: "mixer", label: "Mixer", icon: "M6 4v7m0 4v5M12 4v3m0 4v9M18 4v9m0 4v3M4 11h4M10 7h4M16 13h4" },
-  { view: "presets", label: "Presets", icon: "M5 6h14M5 12h14M5 18h9" },
-  { view: "devices", label: "Devices", icon: "M5 18v-5a7 7 0 0 1 14 0v5M5 14.5h2.5v5H5zM16.5 14.5H19v5h-2.5z" },
-  { view: "mic", label: "Mic", icon: "M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4M9 21h6" },
-  { view: "plugins", label: "Plugins", icon: "M9 3h6v4a2 2 0 1 0 4 0h2v6h-2a2 2 0 1 0 0 4h2v4H3v-6h2a2 2 0 1 0 0-4H3V7h6z" },
-  { view: "settings", label: "Settings", icon: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" },
-];
-
-const SECONDARY = new Set<View>(["settings"]);
+const TITLES: Partial<Record<View, string>> = { mixer: "Mixer", devices: "Devices", mic: "Mic", plugins: "Plugins", settings: "Settings", log: "Log", setup: "Set up FreeSeries" };
 /** Pages reached from Settings keep it lit in the sidebar. */
-const UNDER_SETTINGS = new Set<View>(["log", "setup"]);
-const TITLES: Partial<Record<View, string>> = { log: "Log", setup: "Set up FreeSeries" };
-
-const STATUS_TEXT: Record<Status["state"], string> = { stopped: "Stopped", running: "Running", reconnecting: "Reconnecting…" };
+const UNDER_SETTINGS = new Set<View>(["log"]);
 
 export default function App(p: {
   engine: EngineApi;
@@ -49,7 +37,7 @@ export default function App(p: {
 }) {
   const { engine, settings } = p;
   const [saved] = useState(() => settings.load());
-  const [view, setView] = useState<View>(saved.outputs.length ? "equalizer" : "devices");
+  const [view, setView] = useState<View>(saved.outputs.length ? "mixer" : "devices");
   const [devices, setDevices] = useState<Device[]>([]);
   const [source, setSource] = useState<string | null>(saved.source);
   const [outputs, setOutputs] = useState<SavedOutput[]>(saved.outputs);
@@ -64,6 +52,8 @@ export default function App(p: {
   const [mixer, setMixer] = useState(saved.channels);
   const [balance, setBalance] = useState(saved.balance);
   const [editingKey, setEditingKey] = useState("main");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  useEffect(() => void (view !== "channel" && setPickerOpen(false)), [view]);
   // Which output's correction the Devices page should open with, when another page sends people there.
   const [openCorrection, setOpenCorrection] = useState<string>();
   const [refused, setRefused] = useState<string[]>([]);
@@ -288,11 +278,13 @@ export default function App(p: {
   // Stable identities: the graph restarts its analyser loop when these change.
   const spectrum = useCallback(() => engine.spectrum(96), [engine]);
   const setAnalysing = useCallback((on: boolean) => void engine.setAnalysing(on), [engine]);
+  const micSpectrum = useCallback(() => p.mic.spectrum(96), [p.mic]);
+  const setMicAnalysing = useCallback((on: boolean) => void p.mic.setAnalysing(on).catch(() => {}), [p.mic]);
 
   // The output whose correction is shown and changed: the one that is playing, or the preferred one while stopped.
   const activeId = status.state === "running" ? status.output : undefined;
   const editing = outputs.find((o) => o.id === activeId) ?? outputs[0];
-  // The channel the Equalizer and the Presets page work on.
+  // The channel whose page is open, and what the hotkeys and the tray switch.
   const editingChannel = channels.find((c) => c.key === editingKey) ?? channels[0];
   const sound = (editingChannel && mixer[editingChannel.key]) ?? DEFAULT_CHANNEL;
 
@@ -391,11 +383,11 @@ export default function App(p: {
       setLibrary([...library.filter((n) => n.name !== name), { name, preset: channel.preset }]);
       setMixer({ ...mixer, [key]: { ...channel, presetName: name } });
     },
-    // The analyser only runs while someone looks at it; the Equalizer page keeps it on for itself.
+    // The analyser only runs while someone looks at it; a channel page keeps it on for itself.
     spectrum: async (bands) => {
       engine.setAnalysing(true);
       clearTimeout(analyserOff.current);
-      analyserOff.current = window.setTimeout(() => viewRef.current !== "equalizer" && engine.setAnalysing(false), 1500);
+      analyserOff.current = window.setTimeout(() => viewRef.current !== "channel" && engine.setAnalysing(false), 1500);
       return engine.spectrum(bands);
     },
     searchHeadphones: async (query) => {
@@ -417,7 +409,7 @@ export default function App(p: {
     micSpectrum: async (bands) => {
       p.mic.setAnalysing(true);
       clearTimeout(micAnalyserOff.current);
-      micAnalyserOff.current = window.setTimeout(() => p.mic.setAnalysing(false), 1500);
+      micAnalyserOff.current = window.setTimeout(() => viewRef.current !== "mic" && p.mic.setAnalysing(false), 1500);
       return p.mic.spectrum(bands);
     },
   };
@@ -433,55 +425,76 @@ export default function App(p: {
   }, [p.agent, agentOn, agentToken]);
 
   const nameOf = (id: string) => shortName(devices.find((d) => d.id === id)?.name ?? outputs.find((o) => o.id === id)?.name ?? "Unknown device");
-  const statusDetail =
-    status.state === "running" ? `Playing on ${nameOf(status.output)}`
-    : status.state === "reconnecting" ? status.error
-    : outputs.length ? "Press Start in Devices" : "Pick your outputs to start";
+  const statusHead = status.state === "running" ? "Playing on" : status.state === "reconnecting" ? "Reconnecting" : "Stopped";
+  const statusLine = status.state === "running" ? nameOf(status.output) : status.state === "reconnecting" ? status.error : outputs.length ? "Press Start in Devices" : "Pick your outputs to start";
+  const battery = status.state === "running" && headset?.online && headset.battery !== null && headset.model && nameOf(status.output).includes(headset.model.replace(/ Wireless$/, "")) ? `Battery ${Math.round(headset.battery * 100)} %` : null;
+  const micState = !mic.on ? "off" : micStatus.error ? "error" : "on";
+  const openChannel = (key: string) => {
+    setEditingKey(key);
+    setView("channel");
+  };
+  const toDevices = () => {
+    setOpenCorrection(editing?.id);
+    setView("devices");
+  };
+  const navButton = (to: View, label: React.ReactNode, extra?: { current?: boolean; detail?: string; color?: string; onClick?(): void }) => (
+    <button
+      key={typeof label === "string" ? label : to}
+      className="nav"
+      aria-current={(extra?.current ?? view === to) ? "page" : undefined}
+      onClick={extra?.onClick ?? (() => setView(to))}
+    >
+      {extra?.color && <i className="swatch" style={{ background: extra.color }} aria-hidden="true" />}
+      <span className="nav-label">{label}</span>
+      {extra?.detail && <small>{extra.detail}</small>}
+    </button>
+  );
 
   return (
     <div className="window">
       <aside className="sidebar">
         <h1 className="brand" data-tauri-drag-region>
-          <svg className="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
-            <rect width="28" height="28" rx="7" />
-            <path d="M4 18h3c3.9 0 4-9 7-9s3.1 9 7 9h3" />
-            <circle cx="14" cy="9" r="3" />
-          </svg>
           FreeSeries
           {import.meta.env.DEV && <small>dev</small>}
         </h1>
-        {/* What you use every day on top; the rest sits out of the way above the status. */}
-        {[NAV.filter((n) => !SECONDARY.has(n.view) && (n.view !== "plugins" || features)), NAV.filter((n) => SECONDARY.has(n.view))].map((items, group) => (
-          <nav key={group} className={group === 0 ? "nav-primary" : undefined} aria-label={group === 0 ? "Main" : "More"}>
-            {items.map((n) => (
-              <button
-                key={n.view}
-                className="nav"
-                aria-current={view === n.view || (n.view === "settings" && UNDER_SETTINGS.has(view)) ? "page" : undefined}
-                onClick={() => setView(n.view)}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d={n.icon} />
-                </svg>
-                {n.label}
-              </button>
-            ))}
-          </nav>
-        ))}
-        <button className="status" onClick={() => setView("devices")} title={statusDetail}>
-          <span className={`status-dot is-${status.state}`} />
-          <span>
-            <strong>{STATUS_TEXT[status.state]}</strong>
-            <small>{statusDetail}</small>
+        <div className="codes" aria-hidden="true" data-tauri-drag-region>
+          {(channels.length ? channels : [{ key: "main" }]).map((c) => (
+            <i key={c.key} style={{ background: channelColor(c.key) }} />
+          ))}
+        </div>
+        <nav className="nav-primary" aria-label="Pages">
+          {navButton("mixer", "Mixer")}
+          {channels.map((c) =>
+            navButton("channel", c.label, {
+              current: view === "channel" && c === editingChannel,
+              detail: (mixer[c.key] ?? DEFAULT_CHANNEL).presetName.replace(/ \(edited\)$/, "*"),
+              color: channelColor(c.key),
+              onClick: () => openChannel(c.key),
+            }),
+          )}
+          {navButton("mic", "Mic", { detail: cable ? micState : undefined, color: channelColor("mic") })}
+          <span className="nav-rule" aria-hidden="true" />
+          {navButton("devices", "Devices")}
+          {features && navButton("plugins", "Plugins")}
+        </nav>
+        <nav className="nav-secondary" aria-label="App">
+          {navButton("settings", "Settings", { current: view === "settings" || UNDER_SETTINGS.has(view) })}
+        </nav>
+        <button className="status" onClick={() => setView("devices")} title={statusLine}>
+          <span className="cap">
+            <span className={`status-dot is-${status.state}`} />
+            {statusHead}
           </span>
+          <b>{statusLine}</b>
+          {battery && <small>{battery}</small>}
         </button>
         {mic.on && micStatus.error && (
-          <button className="status" onClick={() => setView("mic")} title={micStatus.error}>
-            <span className="status-dot is-reconnecting" />
-            <span>
-              <strong>Mic off</strong>
-              <small>{micStatus.error}</small>
+          <button className="status status-alert" onClick={() => setView("mic")} title={micStatus.error}>
+            <span className="cap">
+              <span className="status-dot is-reconnecting" />
+              Mic off
             </span>
+            <small>{micStatus.error}</small>
           </button>
         )}
       </aside>
@@ -489,19 +502,34 @@ export default function App(p: {
       <main className="main">
         <header className="toolbar" data-tauri-drag-region>
           <h2 className="toolbar-title" data-tauri-drag-region>
-            {view === "equalizer" && editingChannel ? sound.presetName : (TITLES[view] ?? NAV.find((n) => n.view === view)?.label)}
+            {view === "channel" && editingChannel ? (
+              <>
+                <i className="swatch" style={{ background: channelColor(editingChannel.key) }} aria-hidden="true" />
+                {editingChannel.label}
+              </>
+            ) : (
+              TITLES[view]
+            )}
           </h2>
-          {(view === "equalizer" || view === "presets") && channels.length > 1 && (
-            <div className="segmented" role="radiogroup" aria-label="Channel">
-              {channels.map((c) => (
-                <button key={c.key} role="radio" aria-checked={c === editingChannel} onClick={() => setEditingKey(c.key)}>
-                  {c.label}
-                </button>
-              ))}
-            </div>
-          )}
-          {view === "equalizer" && editingChannel && (
+          {view === "channel" && editingChannel && (
             <>
+              <PresetPicker
+                open={pickerOpen}
+                onOpen={setPickerOpen}
+                builtin={BUILTIN}
+                library={library}
+                current={sound.presetName}
+                sound={sound.preset}
+                onLoad={(named) => applyPreset(named.preset, named.name)}
+                onFlat={() => applyPreset(FLAT)}
+                onImport={async (name, text) => applyPreset(await engine.parsePreset(text), name)}
+                onSave={(name) => {
+                  setLibrary([...library.filter((n) => n.name !== name), { name, preset: sound.preset }]);
+                  setMixer({ ...mixer, [editingChannel.key]: { ...sound, presetName: name } });
+                }}
+                onDelete={(name) => setLibrary(library.filter((n) => n.name !== name))}
+                onDevices={toDevices}
+              />
               <div className="segmented" role="radiogroup" aria-label="Compare">
                 {[false, true].map((off) => (
                   <button
@@ -533,10 +561,16 @@ export default function App(p: {
                   </button>
                 ))}
               </div>
-              <button className="button button-quiet" onClick={() => applyPreset(FLAT)} disabled={!sound.preset.bands.length && !sound.preset.preampDb}>
-                Reset
-              </button>
             </>
+          )}
+          {view === "mic" && cable && (
+            <label className="toolbar-switch">
+              <span className={`cap${micState === "on" && micStatus.running ? " is-live" : ""}`}>
+                {micState === "on" && micStatus.running && <i className="swatch" style={{ background: channelColor("mic") }} aria-hidden="true" />}
+                {micState === "on" && micStatus.running ? "Live in FreeSeries Mic" : micState === "error" ? "Mic failed" : "Mic off"}
+              </span>
+              <input type="checkbox" role="switch" className="switch" aria-label="Mic on" checked={mic.on} disabled={!mic.device} onChange={(e) => setMicSettings((m) => ({ ...m, on: e.target.checked }))} />
+            </label>
           )}
           <div className="window-controls">
             <button onClick={p.win.minimize} aria-label="Minimize">
@@ -551,17 +585,18 @@ export default function App(p: {
           </div>
         </header>
 
-        {view === "equalizer" &&
+        {view === "channel" &&
           (editing && editingChannel ? (
             <Equalizer
               preset={sound.preset}
               correction={editing.correction?.preset}
               bypass={bypass}
+              accent={channelColor(editingChannel.key)}
               morphKey={`${editingChannel.key}|${sound.presetName.replace(/ \(edited\)$/, "")}`}
               onPreset={applyPreset}
               spectrum={spectrum}
               onAnalysing={setAnalysing}
-              onBrowsePresets={() => setView("presets")}
+              onBrowsePresets={() => setPickerOpen(true)}
             />
           ) : (
             <div className="page">
@@ -577,7 +612,6 @@ export default function App(p: {
           <Mixer
             apps={p.apps}
             levels={engine.levels}
-            presets={sounds}
             output={editing && { name: nameOf(activeId ?? editing.id), correction: editing.correction ?? null, playing: activeId !== undefined }}
             headset={headset?.online && headset.model && nameOf(activeId ?? editing?.id ?? "").includes(headset.model.replace(/ Wireless$/, "")) ? headset : undefined}
             channels={channels.map((c) => ({ key: c.key, label: c.label, deviceId: c.device.id, device: c.device.name.replace(/ \(.*\)$/, ""), ...(mixer[c.key] ?? DEFAULT_CHANNEL) }))} // the name to look for in an app's device list
@@ -586,36 +620,13 @@ export default function App(p: {
             onBalance={setBalance}
             onChannel={(key, next) => setMixer({ ...mixer, [key]: next })}
             onAssign={(name, key) => setAssignments(({ [name]: _, ...rest }) => (key === "main" ? rest : { ...rest, [name]: key }))}
-            onEdit={(key) => {
-              setEditingKey(key);
-              setView("equalizer");
+            onEdit={openChannel}
+            onPick={(key) => {
+              openChannel(key);
+              setPickerOpen(true);
             }}
-            onOutput={() => {
-              setOpenCorrection(editing?.id);
-              setView("devices");
-            }}
+            onOutput={toDevices}
             onRefresh={() => engine.listOutputs().then(setDevices)}
-          />
-        )}
-        {view === "presets" && (
-          <Presets
-            autoEq={p.autoEq}
-            library={library}
-            current={sound.presetName}
-            target={editingChannel && (channels.length > 1 ? editingChannel.label : "everything you play")}
-            onLoad={(named) => applyPreset(named.preset, named.name)}
-            sound={sound.preset}
-            onDevices={() => {
-              setOpenCorrection(editing?.id);
-              setView("devices");
-            }}
-            onImport={async (name, text) => applyPreset(await engine.parsePreset(text), name)}
-            onSave={(name) => {
-              if (!editingChannel) return;
-              setLibrary([...library.filter((n) => n.name !== name), { name, preset: sound.preset }]);
-              setMixer({ ...mixer, [editingChannel.key]: { ...sound, presetName: name } });
-            }}
-            onDelete={(name) => setLibrary(library.filter((n) => n.name !== name))}
           />
         )}
         {view === "plugins" && (
@@ -678,6 +689,8 @@ export default function App(p: {
               p.mic.listMics().then(setMics, () => {});
             }}
             onCableSite={p.mic.openCableSite}
+            spectrum={micSpectrum}
+            onAnalysing={setMicAnalysing}
           />
         )}
         {view === "devices" && (
@@ -698,7 +711,7 @@ export default function App(p: {
             onOutputs={setOutputs}
             onRunning={(next) => {
               setRunning(next);
-              if (next) setView("equalizer"); // just started: go tune it
+              if (next) setView("mixer"); // just started: see it play
             }}
             onRefresh={() => engine.listOutputs().then(setDevices)}
             onSetup={() => setView("setup")}

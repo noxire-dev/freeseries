@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
-import EqGraph, { bandColor } from "./EqGraph";
-import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatPreset, frequencies, totalGainDb } from "./eqmath";
-import { BUILTIN } from "./builtin";
+import EqGraph from "./EqGraph";
+import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, totalGainDb } from "./eqmath";
 import { isCable, isCableInput, isVirtualDevice, shortName } from "./devices";
-import { FLAT } from "./store";
 import type { NamedPreset, SavedChannel, SavedMic, SavedOutput } from "./store";
 import type { ScreenMode, ScreenSettings } from "./screen";
 
@@ -15,26 +13,42 @@ const KINDS: { kind: Kind; label: string }[] = [
 ];
 const PEAK_FREQS = frequencies(120);
 
-function NumberField(p: { label: string; unit: string; value: number; min: number; max: number; step: number; onChange(v: number): void }) {
+/** A band-table cell: reads like the graph's readout ("+4.0 dB", "2.5 kHz"), edits as a plain number. */
+function NumberCell(p: { label: string; value: number; min: number; max: number; step: number; format(v: number): string; onFocus?(): void; onChange(v: number): void; title?: string }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const set = (v: number) => p.onChange(Number(clamp(v, p.min, p.max).toFixed(2)));
   return (
-    <label className="field">
-      <span className="field-label">{p.label}</span>
-      <span className="field-input">
-        <input
-          type="number"
-          value={p.value}
-          min={p.min}
-          max={p.max}
-          step={p.step}
-          onChange={(e) => Number.isFinite(e.target.valueAsNumber) && p.onChange(clamp(e.target.valueAsNumber, p.min, p.max))}
-        />
-        <span className="field-unit">{p.unit}</span>
-      </span>
-    </label>
+    <input
+      className="cell"
+      type="text"
+      inputMode="decimal"
+      aria-label={p.label}
+      title={p.title}
+      value={draft ?? p.format(p.value)}
+      onFocus={(e) => {
+        setDraft(String(p.value));
+        p.onFocus?.();
+        const el = e.target;
+        requestAnimationFrame(() => el.select());
+      }}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        const v = Number(e.target.value.replace("−", "-").replace(",", "."));
+        if (e.target.value.trim() && Number.isFinite(v)) set(v);
+      }}
+      onBlur={() => setDraft(null)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+        if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+        e.preventDefault();
+        const next = Math.round((p.value + (e.key === "ArrowUp" ? 1 : -1) * p.step * (e.shiftKey ? 10 : 1)) / p.step) * p.step;
+        set(next);
+        setDraft(String(Number(clamp(next, p.min, p.max).toFixed(2))));
+      }}
+    />
   );
 }
 
-const PREAMP_TICKS = [18, 12, 6, 0, -6, -12, -18];
 const MORPH_MS = 360;
 
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -116,6 +130,8 @@ export function Equalizer(p: {
   /** The headphone correction under this sound preset, drawn for reference. Not editable here. */
   correction: Preset | undefined;
   bypass: boolean;
+  /** The channel's colour. */
+  accent: string;
   morphKey: string;
   spectrum(): Promise<number[] | null>;
   onAnalysing(on: boolean): void;
@@ -133,7 +149,6 @@ export function Equalizer(p: {
   const { shown, morphing } = useMorph(preset, p.morphKey);
   useEffect(() => setSelected(null), [p.morphKey]);
 
-  const band = selected !== null ? preset.bands[selected] : undefined;
   const setBand = (i: number, b: Band) => onPreset({ ...preset, bands: preset.bands.map((old, j) => (j === i ? b : old)) });
   const add = (b: Band) => {
     onPreset({ ...preset, bands: [...preset.bands, b] });
@@ -150,14 +165,23 @@ export function Equalizer(p: {
     return Math.max(...PEAK_FREQS.map((hz) => totalGainDb(all, hz)));
   }, [preset, p.correction]);
 
+  const col = (i: number) => (selected === i ? "is-selected" : undefined);
+  const cell = (i: number, what: string, value: number, min: number, max: number, step: number, format: (v: number) => string, set: (v: number) => void) => (
+    <td key={i} className={col(i)}>
+      <NumberCell label={`Band ${i + 1} ${what}`} value={value} min={min} max={max} step={step} format={format} onFocus={() => setSelected(i)} onChange={set} />
+    </td>
+  );
+  const empty = preset.bands.length === 0;
+
   return (
-    <div className="eq">
+    <div className="eq" style={{ "--accent-channel": p.accent } as React.CSSProperties}>
       <div className="eq-stage">
         <EqGraph
           preset={morphing ? shown : preset}
           base={p.correction}
           selected={selected}
           bypass={p.bypass}
+          accent={p.accent}
           interactive={!morphing}
           spectrum={p.spectrum}
           onSelect={setSelected}
@@ -166,43 +190,15 @@ export function Equalizer(p: {
           onAdd={add}
         />
         {preset.bands.length === 0 && !morphing && (
-          <div className="graph-empty">
-            <p>Flat. Nothing is being changed yet.</p>
-            <div>
-              <button className="button button-primary" onClick={() => add({ kind: "peak", fc: 1000, gainDb: 3, q: 1.41 })}>
-                Add a band
+          <p className="graph-empty">
+            <span className="cap">Flat · double-click the graph to add a band</span>
+            {p.onBrowsePresets && (
+              <button className="link" onClick={p.onBrowsePresets}>
+                Choose a preset
               </button>
-              {p.onBrowsePresets && (
-                <button className="button" onClick={p.onBrowsePresets}>
-                  Browse presets
-                </button>
-              )}
-            </div>
-          </div>
+            )}
+          </p>
         )}
-        <label className="preamp">
-          <span className="field-label">Preamp</span>
-          <span className="preamp-track">
-            <span className="preamp-scale" aria-hidden="true">
-              {PREAMP_TICKS.map((db) => (
-                <i key={db} className={db === 0 ? "is-zero" : ""} style={{ top: `${((DB_RANGE - db) / (2 * DB_RANGE)) * 100}%` }}>
-                  <b>{db === 0 ? "0" : Math.abs(db) === 12 ? (db > 0 ? "+12" : "−12") : ""}</b>
-                </i>
-              ))}
-            </span>
-            <input
-              type="range"
-              min={-DB_RANGE}
-              max={DB_RANGE}
-              step={0.1}
-              value={preset.preampDb}
-              onChange={(e) => onPreset({ ...preset, preampDb: e.target.valueAsNumber })}
-              onDoubleClick={() => onPreset({ ...preset, preampDb: 0 })}
-              title="Double-click to reset"
-            />
-          </span>
-          <output>{formatDb(preset.preampDb)}</output>
-        </label>
       </div>
 
       {/* Always takes its row, so the graph doesn't resize under the pointer mid-drag. */}
@@ -217,103 +213,178 @@ export function Equalizer(p: {
         )}
       </div>
 
-      <div className="strip">
-        <div className="strip-head">
-          <div className="chips" role="tablist" aria-label="Bands">
-            {preset.bands.map((_, i) => (
-              <button key={i} role="tab" aria-selected={selected === i} className="chip" style={{ color: bandColor(i) }} onClick={() => setSelected(i)}>
-                <span>{i + 1}</span>
-              </button>
-            ))}
-          </div>
-          <button className="button" onClick={() => add({ kind: "peak", fc: emptiestFrequency(preset.bands), gainDb: 0, q: 1.41 })}>
-            Add band
-          </button>
-        </div>
-        {band && selected !== null ? (
-          <div className="band">
-            <div className="segmented" role="radiogroup" aria-label="Band type">
-              {KINDS.map((k) => (
-                <button key={k.kind} role="radio" aria-checked={band.kind === k.kind} onClick={() => setBand(selected, { ...band, kind: k.kind })}>
-                  {k.label}
-                </button>
+      <div className="bands">
+        <table>
+          <thead>
+            <tr>
+              <th scope="row" className="cap">Band</th>
+              {preset.bands.map((_, i) => (
+                <th key={i} scope="col" className={col(i)}>
+                  <span className="band-head">
+                    <button className="band-pick" onClick={() => setSelected(i)} aria-pressed={selected === i} aria-label={`Select band ${i + 1}`}>
+                      {i + 1}
+                    </button>
+                    <button className="icon-button is-danger" onClick={() => remove(i)} aria-label={`Remove band ${i + 1}`} title="Remove band">
+                      <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+                    </button>
+                  </span>
+                </th>
               ))}
-            </div>
-            <NumberField label="Frequency" unit="Hz" value={band.fc} min={F_MIN} max={F_MAX} step={1} onChange={(fc) => setBand(selected, { ...band, fc })} />
-            <NumberField label="Gain" unit="dB" value={band.gainDb} min={-DB_RANGE} max={DB_RANGE} step={0.1} onChange={(gainDb) => setBand(selected, { ...band, gainDb })} />
-            <NumberField label="Width (Q)" unit="" value={band.q} min={0.1} max={10} step={0.01} onChange={(q) => setBand(selected, { ...band, q })} />
-            <button className="button button-quiet" onClick={() => remove(selected)}>
-              Remove band
-            </button>
-          </div>
-        ) : (
-          <p className="hint">
-            {preset.bands.length
-              ? "Select a band to edit it. Drag it to move, scroll over it to change its width, double-click it to remove. Double-click empty space to add one there."
-              : "Bands you add show up here."}
-          </p>
-        )}
+              <th className="bands-spacer" aria-hidden="true" />
+              <th scope="col" className="band-add">
+                <button className="button" onClick={() => add({ kind: "peak", fc: emptiestFrequency(preset.bands), gainDb: 0, q: 1.41 })}>
+                  Add band
+                </button>
+              </th>
+              <th scope="col" className="cap band-preamp">Preamp</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr hidden={empty}>
+              <th scope="row" className="cap">Type</th>
+              {preset.bands.map((b, i) => (
+                <td key={i} className={col(i)}>
+                  <select className="cell" value={b.kind} aria-label={`Band ${i + 1} type`} onFocus={() => setSelected(i)} onChange={(e) => setBand(i, { ...b, kind: e.target.value as Kind })}>
+                    {KINDS.map((k) => (
+                      <option key={k.kind} value={k.kind}>
+                        {k.label}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+              ))}
+              <td className="bands-spacer" />
+              <td />
+              <td />
+            </tr>
+            <tr hidden={empty}>
+              <th scope="row" className="cap">Freq</th>
+              {preset.bands.map((b, i) => cell(i, "frequency", b.fc, F_MIN, F_MAX, 1, formatHz, (fc) => setBand(i, { ...b, fc })))}
+              <td className="bands-spacer" />
+              <td />
+              <td />
+            </tr>
+            <tr>
+              <th scope="row" className="cap">Gain</th>
+              {preset.bands.map((b, i) => cell(i, "gain", b.gainDb, -DB_RANGE, DB_RANGE, 0.1, formatDb, (gainDb) => setBand(i, { ...b, gainDb })))}
+              <td className="bands-spacer" />
+              <td />
+              <td className="band-preamp">
+                <NumberCell label="Preamp" title="Turns everything down (or up) before the bands" value={preset.preampDb} min={-DB_RANGE} max={DB_RANGE} step={0.1} format={formatDb} onChange={(preampDb) => onPreset({ ...preset, preampDb })} />
+              </td>
+            </tr>
+            <tr hidden={empty}>
+              <th scope="row" className="cap">Q</th>
+              {preset.bands.map((b, i) => cell(i, "width (Q)", b.q, 0.1, 10, 0.01, (q) => q.toFixed(2), (q) => setBand(i, { ...b, q })))}
+              <td className="bands-spacer" />
+              <td />
+              <td />
+            </tr>
+          </tbody>
+        </table>
       </div>
+      {!empty && <p className="hint eq-help">Drag a point to move a band, scroll over it to change its width, double-click it to remove it. Double-click empty space to add one there.</p>}
     </div>
   );
 }
 
-export function Presets(p: {
-  autoEq: AutoEqApi;
+/**
+ * The channel's presets, opened from its toolbar: pick one, save the current sound, import, copy.
+ * A popover rather than a page, so choosing a sound never takes you away from the curve it changes.
+ */
+export function PresetPicker(p: {
+  open: boolean;
+  onOpen(open: boolean): void;
+  builtin: NamedPreset[];
   library: NamedPreset[];
   current: string;
-  /** The channel a chosen sound goes to. Undefined before the virtual device exists. */
-  target: string | undefined;
-  sound: Preset | undefined;
+  sound: Preset;
   onLoad(named: NamedPreset): void;
-  onDevices(): void;
+  onFlat(): void;
   onImport(name: string, text: string): Promise<void>;
   onSave(name: string): void;
   onDelete(name: string): void;
+  onDevices(): void;
 }) {
   const [name, setName] = useState("");
   const [error, setError] = useState<string>();
   const [copied, setCopied] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = (refocus = true) => {
+    p.onOpen(false);
+    if (refocus) trigger.current?.focus();
+  };
 
-  const soundRow = (named: NamedPreset, removable: boolean) => (
-    <li key={named.name} className={`row${p.current === named.name ? " is-current" : ""}`}>
-      <svg className="check" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.5 5 9l4.5-5.5" /></svg>
-      <span className="row-title">{named.name}</span>
-      <span className="row-detail">
-        {named.preset.bands.length} {named.preset.bands.length === 1 ? "band" : "bands"}
-      </span>
-      {p.current === named.name ? <span className="row-state">In use</span> : <button className="link" onClick={() => p.onLoad(named)}>Use</button>}
-      {removable && (
-        <button className="icon-button is-danger" onClick={() => p.onDelete(named.name)} aria-label={`Delete ${named.name}`} title="Delete">
-          <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
-        </button>
-      )}
-    </li>
-  );
+  useEffect(() => {
+    if (!p.open) return;
+    setError(undefined);
+    box.current?.querySelector<HTMLElement>(".preset-row.is-current, .preset-row")?.focus();
+    const outside = (e: PointerEvent) => box.current?.contains(e.target as Node) || trigger.current?.contains(e.target as Node) || close(false);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && close();
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", key);
+    };
+  }, [p.open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!p.target) {
+  const flat = p.current === "Flat";
+  const row = (named: NamedPreset, removable: boolean) => {
+    const current = p.current.replace(/ \(edited\)$/, "") === named.name;
     return (
-      <div className="page">
-        <p className="hint">Presets show up once the FreeSeries audio device is installed.</p>
-      </div>
+      <li key={named.name} className="preset-item">
+        <button
+          className={`preset-row${current ? " is-current" : ""}`}
+          aria-current={current || undefined}
+          onClick={() => {
+            p.onLoad(named);
+            close();
+          }}
+        >
+          <span className="row-title">{named.name}</span>
+          <span className="row-detail">
+            {current && p.current.endsWith(" (edited)") ? "edited" : `${named.preset.bands.length} ${named.preset.bands.length === 1 ? "band" : "bands"}`}
+          </span>
+        </button>
+        {removable && (
+          <button className="icon-button is-danger" onClick={() => p.onDelete(named.name)} aria-label={`Delete ${named.name}`} title="Delete">
+            <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+          </button>
+        )}
+      </li>
     );
-  }
+  };
 
   return (
-    <div className="page">
-      <h2>Sound for {p.target}</h2>
-      <p className="hint">
-        A sound is what you switch between games and moods. It sits on top of your headphones' correction, which belongs to the device and
-        lives in{" "}
-        <button className="link" onClick={p.onDevices}>
-          Devices
-        </button>
-        .
-      </p>
-      <ul className="group">{BUILTIN.map((named) => soundRow(named, false))}</ul>
-      <ul className="group group-below">
-        {p.library.map((named) => soundRow(named, true))}
-        <li className="row">
+    <div className="picker-anchor">
+      <button ref={trigger} className="button preset-trigger" aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.onOpen(!p.open)}>
+        <span className="preset-trigger-label">Preset</span>
+        <span className="preset-trigger-name">{p.current}</span>
+        <svg className="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
+      </button>
+      {p.open && (
+        <div ref={box} className="popover" role="dialog" aria-label="Presets">
+          <h3 className="cap">Built in</h3>
+          <ul className="preset-list">
+            <li className="preset-item">
+              <button
+                className={`preset-row${flat ? " is-current" : ""}`}
+                aria-current={flat || undefined}
+                onClick={() => {
+                  p.onFlat();
+                  close();
+                }}
+              >
+                <span className="row-title">Flat</span>
+                <span className="row-detail">no change</span>
+              </button>
+            </li>
+            {p.builtin.map((named) => row(named, false))}
+          </ul>
+          <h3 className="cap">Yours</h3>
+          {p.library.length > 0 ? <ul className="preset-list">{p.library.map((named) => row(named, true))}</ul> : <p className="hint">Nothing saved yet. Tune a curve, then name it below.</p>}
           <form
             className="row-form"
             onSubmit={(e) => {
@@ -322,40 +393,50 @@ export function Presets(p: {
               setName("");
             }}
           >
-            <input className="text" placeholder="Name the current sound to save it" value={name} onChange={(e) => setName(e.target.value)} aria-label="Preset name" />
+            <input className="text" placeholder="Name the current sound" value={name} onChange={(e) => setName(e.target.value)} aria-label="Preset name" />
             <button className="button" disabled={!name.trim()}>
-              Save preset
+              Save
             </button>
           </form>
-        </li>
-      </ul>
-      <div className="actions actions-tight">
-        <label className="button">
-          Import from file
-          <input
-            type="file"
-            accept=".txt,text/plain"
-            className="visually-hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = ""; // so picking the same file again still fires
-              if (!file) return;
-              setError(undefined);
-              file.text().then((text) => p.onImport(file.name.replace(/(\s*ParametricEQ)?\.txt$/i, ""), text)).catch((err) => setError(String(err.message ?? err)));
-            }}
-          />
-        </label>
-        <button
-          className="button"
-          disabled={!p.sound}
-          onClick={() => navigator.clipboard.writeText(formatPreset(p.sound!)).then(() => (setCopied(true), setTimeout(() => setCopied(false), 2000)), (err) => setError(String(err.message ?? err)))}
-        >
-          {copied ? "Copied" : "Copy current sound as text"}
-        </button>
-        <span className="hint">Equalizer APO format, the one Peace and AutoEq use.</span>
-      </div>
-      {error && <p className="notice">{error}</p>}
-
+          <div className="popover-actions">
+            <label className="button">
+              Import file
+              <input
+                type="file"
+                accept=".txt,text/plain"
+                className="visually-hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = ""; // so picking the same file again still fires
+                  if (!file) return;
+                  setError(undefined);
+                  file.text().then((text) => p.onImport(file.name.replace(/(\s*ParametricEQ)?\.txt$/i, ""), text)).then(() => close(), (err) => setError(String(err.message ?? err)));
+                }}
+              />
+            </label>
+            <button
+              className="button"
+              onClick={() => navigator.clipboard.writeText(formatPreset(p.sound)).then(() => (setCopied(true), setTimeout(() => setCopied(false), 2000)), (err) => setError(String(err.message ?? err)))}
+            >
+              {copied ? "Copied" : "Copy as text"}
+            </button>
+          </div>
+          {error && <p className="notice">{error}</p>}
+          <p className="hint">
+            Files and text in Equalizer APO format, the one Peace and AutoEq use. Your headphones' own correction lives in{" "}
+            <button
+              className="link"
+              onClick={() => {
+                close(false);
+                p.onDevices();
+              }}
+            >
+              Devices
+            </button>
+            .
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -798,7 +879,7 @@ export function Settings(p: {
       <p className="hint hint-below">
         Tell an agent what bothers you and it tunes the EQ with you: it reads your setup, measures what is playing, changes a channel's sound and
         looks up your headphones' correction. It can't install anything or touch other apps, and only programs on this PC with the token can
-        connect. What it replaces is kept in Presets as “(before agent)”.
+        connect. What it replaces is kept in your presets as “(before agent)”.
       </p>
       {p.agent.error && <p className="notice">{p.agent.error}</p>}
 
@@ -948,8 +1029,8 @@ export function Setup(p: { setup: SetupApi; detected: Device | undefined; hasOut
   );
 }
 
-const CHANNEL_COLORS: Record<string, string> = { main: "#0A84FF", chat: "#30D158", media: "#BF5AF2" };
-const channelColor = (key: string) => CHANNEL_COLORS[key] ?? "#FF9F0A";
+const CHANNEL_COLORS: Record<string, string> = { main: "#ff6a3d", media: "#3dd6ff", chat: "#c3ff3d", mic: "#b48cff" };
+export const channelColor = (key: string) => CHANNEL_COLORS[key] ?? "#f2f2f2";
 const METER_FLOOR_DB = -60;
 const THUMB_FREQS = frequencies(56);
 
@@ -1008,7 +1089,6 @@ export function Mixer(p: {
   apps: AppsApi;
   levels(): Promise<Record<string, number>>;
   channels: Strip[];
-  presets: NamedPreset[];
   output: { name: string; correction: NamedPreset | null; playing: boolean } | undefined;
   /** The headset the output belongs to, while it is switched on. */
   headset: HeadsetState | undefined;
@@ -1016,8 +1096,10 @@ export function Mixer(p: {
   setup: SetupApi;
   onBalance(balance: number): void;
   onChannel(key: string, next: SavedChannel): void;
-  /** Open that channel's sound in the Equalizer. */
+  /** Open that channel's page. */
   onEdit(key: string): void;
+  /** Open that channel's page with its preset list open: one picker for presets everywhere. */
+  onPick(key: string): void;
   /** Open the output's headphone correction in Devices. */
   onOutput(): void;
   /** The user moved an app: remembered, so it can be put back after FreeSeries was closed. */
@@ -1075,7 +1157,7 @@ export function Mixer(p: {
       <span className="meter-scale" aria-hidden="true">
         {[0, -12, -24, -36, -48].map((db) => (
           <span key={db} style={{ top: `${(db / METER_FLOOR_DB) * 100}%` }}>
-            {-db}
+            {db === 0 ? "0" : `−${-db}`}
           </span>
         ))}
       </span>
@@ -1144,25 +1226,19 @@ export function Mixer(p: {
                 setOver(null);
               }}
             >
+              <h2 className="strip-plate">
+                <i className="swatch" aria-hidden="true" />
+                {label}
+                <small>{device}</small>
+              </h2>
               <div className="strip-eq">
-                <button className="eq-thumb-button" onClick={() => p.onEdit(key)} title={`Edit the ${label} sound in the Equalizer`} aria-label={`Edit the ${label} sound`}>
+                <button className="eq-thumb-button" onClick={() => p.onEdit(key)} title={`Edit the ${label} EQ`} aria-label={`Edit the ${label} EQ`}>
                   <EqThumb preset={c.preset} />
                 </button>
-                <select
-                  value={c.presetName}
-                  onChange={(e) => {
-                    const named = p.presets.find((n) => n.name === e.target.value) ?? { name: "Flat", preset: FLAT };
-                    p.onChannel(key, { ...c, presetName: named.name, preset: named.preset });
-                  }}
-                  aria-label={`Sound for ${label}`}
-                >
-                  {/* A curve tuned by hand is in no list until it is saved. */}
-                  {c.presetName !== "Flat" && !p.presets.some((n) => n.name === c.presetName) && <option>{c.presetName}</option>}
-                  <option>Flat</option>
-                  {p.presets.map((n) => (
-                    <option key={n.name}>{n.name}</option>
-                  ))}
-                </select>
+                <button className="button preset-trigger" onClick={() => p.onPick(key)} aria-label={`Preset for ${label}: ${c.presetName}`}>
+                  <span className="preset-trigger-name">{c.presetName}</span>
+                  <svg className="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
+                </button>
               </div>
 
               <ul className="strip-apps">
@@ -1213,33 +1289,43 @@ export function Mixer(p: {
 
               <div className="strip-foot">
                 <output>{c.muted ? "Muted" : faderDb(c.volume)}</output>
-                <button className="mute" aria-pressed={c.muted} onClick={() => p.onChannel(key, { ...c, muted: !c.muted })} title={c.muted ? "Unmute" : "Mute"}>
-                  M
+                <button className="mute" aria-pressed={c.muted} onClick={() => p.onChannel(key, { ...c, muted: !c.muted })} aria-label={`Mute ${label}`}>
+                  Mute
                 </button>
               </div>
-              <h3 className="strip-plate">
-                {label}
-                <small>{device}</small>
-              </h3>
             </section>
           );
         })}
 
         {nextChannel && (
-          <button className="strip-col strip-add" onClick={addChannel} disabled={adding}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-            <strong>{adding ? "Waiting for Windows…" : `Add a ${nextChannel} channel`}</strong>
-            <span>
-              {nextChannel === "media"
-                ? "Its own volume and EQ for music and video, and a Game and media balance."
-                : "A third device, for voice chat."}{" "}
-              Windows asks for permission once.
-            </span>
-          </button>
+          <section className="strip-col strip-add" aria-label={`Add a ${nextChannel} channel`}>
+            <h2 className="strip-plate">
+              <i className="swatch swatch-empty" style={{ "--channel": channelColor(nextChannel) } as React.CSSProperties} aria-hidden="true" />
+              {nextChannel === "media" ? "Media" : "Chat"}
+              <small>Not set up</small>
+            </h2>
+            <p className="hint">
+              {nextChannel === "media" ? "Its own volume and EQ for music and video, and a Game and media balance." : "A third device for voice chat, so Discord gets its own fader."} Windows asks for permission once.
+            </p>
+            <button className="button" onClick={addChannel} disabled={adding}>
+              {adding ? "Waiting for Windows…" : `Add ${nextChannel === "media" ? "Media" : "Chat"} channel`}
+            </button>
+          </section>
         )}
 
         {p.output && (
           <section className="strip-col strip-out" aria-label="Output">
+            <h2 className="strip-plate">
+              {p.output.playing ? "Output" : "Stopped"}
+              <small>{p.output.name}</small>
+              {p.headset && (p.headset.battery !== null || p.headset.micMuted) && (
+                <small>
+                  {p.headset.battery !== null && `Battery ${Math.round(p.headset.battery * 100)} %`}
+                  {p.headset.battery !== null && p.headset.micMuted && ", "}
+                  {p.headset.micMuted && "mic muted"}
+                </small>
+              )}
+            </h2>
             <div className="strip-eq">
               <button className="eq-thumb-button" onClick={p.onOutput} title="The headphone correction for this output. Change it in Devices." aria-label="Headphone correction">
                 <EqThumb preset={p.output.correction?.preset} />
@@ -1247,17 +1333,9 @@ export function Mixer(p: {
               <span className="strip-correction">{p.output.correction ? p.output.correction.name : "No correction"}</span>
             </div>
             <div className="strip-fader">{meter("out")}</div>
-            <h3 className="strip-plate">
-              {p.output.playing ? "Output" : "Stopped"}
-              <small>{p.output.name}</small>
-              {p.headset && (p.headset.battery !== null || p.headset.micMuted) && (
-                <small>
-                  {p.headset.battery !== null && `Battery ${Math.round(p.headset.battery * 100)}%`}
-                  {p.headset.battery !== null && p.headset.micMuted && ", "}
-                  {p.headset.micMuted && "mic muted"}
-                </small>
-              )}
-            </h3>
+            <div className="strip-foot">
+              <span className="cap">Mix level</span>
+            </div>
           </section>
         )}
       </div>
@@ -1454,6 +1532,9 @@ export function Mic(p: {
   onMic(mic: SavedMic): void;
   onRefresh(): void;
   onCableSite(): void;
+  /** The outgoing voice, for the Mic EQ's analyser. */
+  spectrum(): Promise<number[] | null>;
+  onAnalysing(on: boolean): void;
 }) {
   const mics = p.mics.filter((d) => !isCable(d)); // the cable's own output is what apps listen to, not a mic to clean
   const missing = p.mic.device !== null && !mics.some((d) => d.id === p.mic.device);
@@ -1486,100 +1567,112 @@ export function Mic(p: {
       </div>
     );
   }
+  const broadcast = mics.find((d) => d.id === p.mic.device)?.name.includes("NVIDIA Broadcast");
   return (
     <div className="page">
-      <h2>Microphone</h2>
-      <ul className="group">
-        <li>
-          <label className="row">
-            <span className="row-title">Microphone</span>
-            <select
-              value={p.mic.device ?? ""}
-              onChange={(e) => {
-                const device = e.target.value || null;
-                // NVIDIA Broadcast has already removed the noise: RNNoise on top only adds its own artefacts.
-                const broadcast = mics.find((d) => d.id === device)?.name.includes("NVIDIA Broadcast");
-                p.onMic({ ...p.mic, device, ...(broadcast && { strength: 0 }) });
-              }}
-            >
-              <option value="">Choose a microphone</option>
-              {mics.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {shortName(d.name)}
-                </option>
-              ))}
-              {missing && <option value={p.mic.device ?? ""}>Not plugged in</option>}
-            </select>
-          </label>
-        </li>
-        <li>
-          <label className="row">
-            <span className="row-title">Remove background noise</span>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={p.mic.strength}
-              onChange={(e) => p.onMic({ ...p.mic, strength: e.target.valueAsNumber })}
-              onDoubleClick={() => p.onMic({ ...p.mic, strength: 1 })}
-              title="Double-click for all of it"
-            />
-            <output>{p.mic.strength === 0 ? "Off" : `${Math.round(p.mic.strength * 100)}%`}</output>
-          </label>
-        </li>
-        <li>
-          <label className="row">
-            <span className="row-title">Mic volume</span>
-            <input
-              type="range"
-              min={-12}
-              max={12}
-              step={0.5}
-              value={p.mic.volumeDb}
-              onChange={(e) => p.onMic({ ...p.mic, volumeDb: e.target.valueAsNumber })}
-              onDoubleClick={() => p.onMic({ ...p.mic, volumeDb: 0 })}
-              title="Double-click for 0 dB"
-            />
-            <output>{`${p.mic.volumeDb > 0 ? "+" : ""}${p.mic.volumeDb} dB`}</output>
-          </label>
-        </li>
-        <li>
-          <label className="row">
-            <span className="row-title">Mic on</span>
-            <input type="checkbox" role="switch" className="switch" checked={p.mic.on} disabled={!p.mic.device} onChange={(e) => p.onMic({ ...p.mic, on: e.target.checked })} />
-          </label>
-        </li>
-        <li>
-          <label className="row">
-            <span className="row-title">Hear yourself</span>
-            <input type="checkbox" role="switch" className="switch" checked={p.mic.monitor} onChange={(e) => p.onMic({ ...p.mic, monitor: e.target.checked })} />
-          </label>
-        </li>
-      </ul>
-      {mics.find((d) => d.id === p.mic.device)?.name.includes("NVIDIA Broadcast") && (
-        <p className="hint hint-below">NVIDIA Broadcast already removes the noise on your graphics card{p.mic.strength > 0 ? ": set Remove background noise to Off so the voice isn't cleaned twice." : ", so FreeSeries leaves it alone."}</p>
-      )}
-      {p.mic.monitor && <p className="hint hint-below">Your voice plays on your headphones about a tenth of a second late: for checking the settings, not for talking.</p>}
-      {p.mic.on && p.status.error && <p className="notice">{p.status.error}</p>}
-      <span className="meter meter-wide" role="meter" aria-label="Mic level" aria-valuemin={METER_FLOOR_DB} aria-valuemax={0} aria-valuenow={Math.round(db)}>
-        <span className="meter-bar" style={{ clipPath: `inset(0 ${(db / METER_FLOOR_DB) * 100}% 0 0)` }} />
-      </span>
-      <p className="hint hint-below">
-        {running ? (
-          <>
-            Running. Pick <strong>FreeSeries Mic</strong> as the microphone in Discord and in your games: what they hear is the cleaned-up voice. Never pick "FreeSeries Mic Feed".
-          </>
-        ) : (
-          "Switch the mic on, then pick FreeSeries Mic as the microphone in Discord and in your games."
-        )}
-      </p>
+      <div className="mic-top">
+        <ul className="group">
+          <li>
+            <label className="row">
+              <span className="row-title">
+                Microphone
+                <small>What FreeSeries listens to</small>
+              </span>
+              <select
+                value={p.mic.device ?? ""}
+                onChange={(e) => {
+                  const device = e.target.value || null;
+                  // NVIDIA Broadcast has already removed the noise: RNNoise on top only adds its own artefacts.
+                  const nvidia = mics.find((d) => d.id === device)?.name.includes("NVIDIA Broadcast");
+                  p.onMic({ ...p.mic, device, ...(nvidia && { strength: 0 }) });
+                }}
+              >
+                <option value="">Choose a microphone</option>
+                {mics.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {shortName(d.name)}
+                  </option>
+                ))}
+                {missing && <option value={p.mic.device ?? ""}>Not plugged in</option>}
+              </select>
+            </label>
+          </li>
+          <li>
+            <label className="row">
+              <span className="row-title">
+                Remove background noise
+                <small>{broadcast ? "NVIDIA Broadcast already does this" : "Fans, keys and room hum, gone between words"}</small>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={p.mic.strength}
+                onChange={(e) => p.onMic({ ...p.mic, strength: e.target.valueAsNumber })}
+                onDoubleClick={() => p.onMic({ ...p.mic, strength: 1 })}
+                title="Double-click for all of it"
+              />
+              <output>{p.mic.strength === 0 ? "Off" : `${Math.round(p.mic.strength * 100)} %`}</output>
+            </label>
+          </li>
+          <li>
+            <label className="row">
+              <span className="row-title">
+                Mic volume
+                <small>Use this, not Windows' slider</small>
+              </span>
+              <input
+                type="range"
+                min={-12}
+                max={12}
+                step={0.5}
+                value={p.mic.volumeDb}
+                onChange={(e) => p.onMic({ ...p.mic, volumeDb: e.target.valueAsNumber })}
+                onDoubleClick={() => p.onMic({ ...p.mic, volumeDb: 0 })}
+                title="Double-click for 0 dB"
+              />
+              <output>{formatDb(p.mic.volumeDb)}</output>
+            </label>
+          </li>
+          <li>
+            <label className="row">
+              <span className="row-title">
+                Hear yourself
+                <small>On your headphones, about 0.1 s late</small>
+              </span>
+              <input type="checkbox" role="switch" className="switch" checked={p.mic.monitor} onChange={(e) => p.onMic({ ...p.mic, monitor: e.target.checked })} />
+            </label>
+          </li>
+        </ul>
+
+        <section className="mic-level" aria-label="Your voice">
+          <div className="mic-level-head">
+            <span className="cap">Your voice, leaving</span>
+            <b>{running ? (db <= METER_FLOOR_DB ? "Silent" : `${Math.round(db)} dBFS`) : "Off"}</b>
+          </div>
+          <span className="meter meter-wide" role="meter" aria-label="Mic level" aria-valuemin={METER_FLOOR_DB} aria-valuemax={0} aria-valuenow={Math.round(db)}>
+            <span className="meter-bar" style={{ clipPath: `inset(0 ${(db / METER_FLOOR_DB) * 100}% 0 0)` }} />
+          </span>
+          <p className="hint">
+            {running ? (
+              <>
+                In Discord and your games, pick <strong>FreeSeries Mic</strong> as the microphone. Never pick “FreeSeries Mic Feed”.
+              </>
+            ) : p.mic.device ? (
+              "Switch the mic on at the top, then pick FreeSeries Mic as the microphone in Discord and your games."
+            ) : (
+              "Choose the microphone you talk into first."
+            )}
+          </p>
+          {broadcast && p.mic.strength > 0 && <p className="notice">NVIDIA Broadcast already removes the noise on your graphics card. Set Remove background noise to Off so the voice isn't cleaned twice.</p>}
+          {p.mic.on && p.status.error && <p className="notice">{p.status.error}</p>}
+        </section>
+      </div>
+
       <h2>Mic EQ</h2>
-      <Equalizer preset={p.mic.eq} correction={undefined} bypass={false} morphKey="mic" spectrum={noSpectrum} onAnalysing={noop} onPreset={(eq) => p.onMic({ ...p.mic, eq })} />
+      <Equalizer preset={p.mic.eq} correction={undefined} bypass={false} accent={channelColor("mic")} morphKey="mic" spectrum={p.spectrum} onAnalysing={p.onAnalysing} onPreset={(eq) => p.onMic({ ...p.mic, eq })} />
       <p className="hint">The virtual microphone is VB-CABLE by VB-Audio Software, www.vb-cable.com. VB-CABLE is donationware; all participations are welcome.</p>
     </div>
   );
 }
-
-const noop = () => {};
-const noSpectrum = async () => null;

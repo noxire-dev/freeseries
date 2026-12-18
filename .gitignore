@@ -1,2 +1,6 @@
 /target
 /mic-ab
+
+# impeccable session state
+.impeccable/hook.cache.json
+.impeccable/questions/

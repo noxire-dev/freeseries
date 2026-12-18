@@ -2,10 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Band, Preset } from "./api";
 import { DB_RANGE, F_MAX, F_MIN, bandGainDb, clamp, formatDb, formatHz, frequencies, totalGainDb } from "./eqmath";
 
-// One Apple system hue per band, low to high across the spectrum.
-export const BAND_COLORS = ["#FF453A", "#FF9F0A", "#FFD60A", "#30D158", "#64D2FF", "#0A84FF", "#BF5AF2", "#FF375F"];
-export const bandColor = (i: number) => BAND_COLORS[i % BAND_COLORS.length];
-
 // A log grid the way analysers draw it: every step of the leading digit, decades emphasised.
 const GRID_MINOR = [1, 2, 3, 4].flatMap((decade) => [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => n * 10 ** decade)).filter((hz) => hz > F_MIN && hz < F_MAX);
 const DECADES = new Set([100, 1000, 10000]);
@@ -21,6 +17,10 @@ const ANALYSER_TOP_DB = -12;
 const ANALYSER_BOTTOM_DB = -84;
 const FRAME_MS = 33;
 const RELEASE_DB = 0.9; // per frame: bars fall at ~27 dB/s, rise at once
+// The last few seconds stay on screen as fainter lines stepping down behind the live one.
+const HISTORY = 10;
+const HISTORY_EVERY = 9; // frames, so 10 lines cover about 3 s
+const HISTORY_STEP_PX = 9;
 
 interface Props {
   preset: Preset;
@@ -28,6 +28,8 @@ interface Props {
   base?: Preset;
   selected: number | null;
   bypass: boolean;
+  /** The channel's colour: the curve and the band in hand. */
+  accent: string;
   /** False while a preset change is animating: what's drawn isn't what an edit would change. */
   interactive: boolean;
   /** dBFS per log-spaced band of what is playing; null when there is nothing to show. */
@@ -38,7 +40,7 @@ interface Props {
   onRemove(index: number): void;
 }
 
-export default function EqGraph({ preset, base, selected, bypass, interactive, spectrum, onSelect, onChange, onAdd, onRemove }: Props) {
+export default function EqGraph({ preset, base, selected, bypass, accent, interactive, spectrum, onSelect, onChange, onAdd, onRemove }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 800, h: 360 });
   useEffect(() => {
@@ -58,7 +60,7 @@ export default function EqGraph({ preset, base, selected, bypass, interactive, s
   // The curve leaves the preamp out so every handle sits on it; the preamp has its own fader.
   const total = useMemo(() => line((hz) => totalGainDb({ ...preset, preampDb: 0 }, hz)), [preset.bands, size]);
   const baseLine = useMemo(() => (base?.bands.length ? line((hz) => totalGainDb({ ...base, preampDb: 0 }, hz)) : null), [base, size]);
-  const fills = useMemo(() => preset.bands.map((b) => line((hz) => bandGainDb(b, hz)) + toZero), [preset.bands, size]);
+  const fill = useMemo(() => (selected !== null && preset.bands[selected] ? line((hz) => bandGainDb(preset.bands[selected], hz)) + toZero : null), [preset.bands, selected, size]);
 
   const local = (e: { clientX: number; clientY: number }) => {
     const r = box.current!.getBoundingClientRect();
@@ -97,38 +99,45 @@ export default function EqGraph({ preset, base, selected, bypass, interactive, s
     el.height = Math.round(size.h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const bottom = PAD.top + plot.h;
-    const fill = ctx.createLinearGradient(0, PAD.top, 0, bottom);
-    fill.addColorStop(0, "rgb(100 210 255 / 0.34)");
-    fill.addColorStop(1, "rgb(100 210 255 / 0.04)");
 
     let held: number[] = [];
+    let history: Path2D[] = [];
+    let tick = 0;
     const draw = (levels: number[] | null) => {
       ctx.clearRect(0, 0, size.w, size.h);
-      if (!levels) return (held = []);
+      if (!levels) return (held = [], history = []);
       held = levels.map((db, i) => Math.max(db, (held[i] ?? ANALYSER_BOTTOM_DB) - RELEASE_DB));
       const points = held.map((db, i) => {
         const hz = F_MIN * (F_MAX / F_MIN) ** ((i + 0.5) / held.length);
         const shown = clamp(db + TILT_DB_PER_OCTAVE * Math.log2(hz / 1000), ANALYSER_BOTTOM_DB, ANALYSER_TOP_DB);
         return [x(hz), bottom - ((shown - ANALYSER_BOTTOM_DB) / (ANALYSER_TOP_DB - ANALYSER_BOTTOM_DB)) * plot.h];
       });
-      if (points.every(([, py]) => py >= bottom - 0.5)) return; // silence
-      // The top edge once, as a curve through the midpoints rather than a row of corners.
+      // A curve through the midpoints rather than a row of corners.
       const contour = new Path2D();
       contour.moveTo(PAD.left, points[0][1]);
       for (let i = 0; i < points.length - 1; i++) {
         contour.quadraticCurveTo(points[i][0], points[i][1], (points[i][0] + points[i + 1][0]) / 2, (points[i][1] + points[i + 1][1]) / 2);
       }
       contour.lineTo(PAD.left + plot.w, points[points.length - 1][1]);
-      // Filled down to the floor, but only the contour is outlined: no box around the display.
-      const body = new Path2D(contour);
-      body.lineTo(PAD.left + plot.w, bottom);
-      body.lineTo(PAD.left, bottom);
-      body.closePath();
-      ctx.fillStyle = fill;
-      ctx.fill(body);
-      ctx.strokeStyle = "rgb(160 225 255 / 0.5)";
+      if (tick++ % HISTORY_EVERY === 0) history = [contour, ...history].slice(0, HISTORY);
+      // Oldest first, each a step lower and fainter, clipped to the plot so nothing runs into the labels.
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(PAD.left, PAD.top, plot.w, plot.h);
+      ctx.clip();
       ctx.lineWidth = 1;
-      ctx.stroke(contour);
+      for (let age = history.length - 1; age >= 1; age--) {
+        ctx.save();
+        ctx.translate(0, age * HISTORY_STEP_PX);
+        ctx.strokeStyle = `rgb(242 242 242 / ${(0.3 * (1 - age / HISTORY)).toFixed(3)})`;
+        ctx.stroke(history[age]);
+        ctx.restore();
+      }
+      if (!points.every(([, py]) => py >= bottom - 0.5)) {
+        ctx.strokeStyle = "rgb(242 242 242 / 0.62)";
+        ctx.stroke(contour);
+      }
+      ctx.restore();
     };
 
     let frame = 0;
@@ -182,18 +191,16 @@ export default function EqGraph({ preset, base, selected, bypass, interactive, s
             </text>
           </g>
         ))}
-        {fills.map((d, i) => (
-          <path key={i} className="band-fill" d={d} fill={bandColor(i)} opacity={selected === i ? 0.34 : 0.13} />
-        ))}
+        {fill && <path className="band-fill" d={fill} fill={accent} />}
         {baseLine && <path className="curve-base" d={baseLine} />}
         <path className="curve-body" d={total + toZero} />
-        <path className="curve" d={total} />
+        <path className="curve" d={total} stroke={accent} />
         {preset.bands.map((b, i) => (
           <g
             key={i}
             className={`handle${selected === i ? " is-selected" : ""}`}
             transform={`translate(${x(b.fc)},${y(b.gainDb)})`}
-            style={{ color: bandColor(i) }}
+            style={{ color: accent }}
             tabIndex={0}
             role="slider"
             aria-label={`Band ${i + 1}`}
@@ -208,12 +215,9 @@ export default function EqGraph({ preset, base, selected, bypass, interactive, s
             onDoubleClick={() => onRemove(i)}
             onWheel={(e) => onChange(i, round({ ...b, q: clamp(b.q * (e.deltaY < 0 ? 1.1 : 1 / 1.1), 0.1, 10) }))}
           >
-            <circle className="handle-hit" r="16" />
-            <circle className="handle-ring" r="12.5" />
-            <circle className="handle-dot" r="8" />
-            <text className="handle-num" y="3.5" textAnchor="middle">
-              {i + 1}
-            </text>
+            <rect className="handle-hit" x="-16" y="-16" width="32" height="32" />
+            <rect className="handle-ring" x="-11" y="-11" width="22" height="22" />
+            <rect className="handle-dot" x="-6" y="-6" width="12" height="12" />
           </g>
         ))}
       </svg>
@@ -221,9 +225,10 @@ export default function EqGraph({ preset, base, selected, bypass, interactive, s
       {focused && interactive && (
         <output
           className={`readout${y(focused.gainDb) < 64 ? " is-below" : ""}`}
-          style={{ left: clamp(x(focused.fc), 86, size.w - 86), top: y(focused.gainDb), color: bandColor(selected!) }}
+          style={{ left: clamp(x(focused.fc), 86, size.w - 86), top: y(focused.gainDb) }}
         >
-          <b>{formatHz(focused.fc)}</b>
+          <b>{selected! + 1}</b>
+          <span>{formatHz(focused.fc)}</span>
           <span>{formatDb(focused.gainDb)}</span>
           <span>Q {focused.q.toFixed(2)}</span>
         </output>
