@@ -1077,6 +1077,27 @@ select.cell {
   font-size: 12px;
 }
 
+.device-rule {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 34px;
+  padding: 0 10px;
+}
+
+.device-rule .row-title {
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.device-rule.is-disabled .row-title {
+  color: var(--faint);
+}
+
+.popover .device-rule + .hint {
+  margin: -6px 10px 0;
+}
+
 /* Pages */
 
 .page {

@@ -1,6 +1,6 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
 import { bandGainDb, combine, formatPreset, totalGainDb } from "./eqmath.ts";
-import { FLAT, migrate } from "./store.ts";
+import { FLAT, followOutput, migrate } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
 import { adoptRenamed, sameDevice } from "./devices.ts";
 
@@ -38,19 +38,33 @@ if (old.channels!.main.preset !== curve || old.outputs![0].id !== "a") throw new
 const current = { outputs: [{ id: "a", name: "A" }], channels: { main: { volume: 1, muted: false, presetName: "Flat", preset: curve } } };
 if (migrate(current) !== current) throw new Error("current settings are left alone");
 
+// Presets that follow the output: a rule loads its preset, an unsaved edit is kept as a preset first,
+// a channel already on the rule's preset (even edited) and a rule naming a deleted preset change nothing.
+const footsteps = { preampDb: -3, bands: [] };
+const find = (name: string) => (name === "Footsteps" ? footsteps : null);
+const ch = (presetName: string) => ({ volume: 0.7, muted: false, presetName, preset: curve });
+const followed = followOutput({ main: ch("Music (edited)"), media: ch("Footsteps (edited)"), chat: ch("Flat") }, { main: "Footsteps", media: "Footsteps", chat: "Gone" }, find);
+if (!followed || followed.channels.main.preset !== footsteps || followed.channels.main.presetName !== "Footsteps" || followed.channels.main.volume !== 0.7) throw new Error(`a rule loads its preset: ${JSON.stringify(followed)}`);
+if (followed.backups.length !== 1 || followed.backups[0].name !== "Music (before switching output)" || followed.backups[0].preset !== curve) throw new Error(`an unsaved edit is kept: ${JSON.stringify(followed.backups)}`);
+if (followed.channels.media.presetName !== "Footsteps (edited)" || followed.channels.chat.presetName !== "Flat") throw new Error("a channel already on it, and a deleted preset, are left alone");
+if (followOutput({ main: ch("Flat") }, undefined, find) !== null || followOutput({ main: ch("Footsteps") }, { main: "Footsteps" }, find) !== null) throw new Error("nothing to do is null");
+if (followOutput({}, { main: "Footsteps" }, find)?.channels.main.presetName !== "Footsteps") throw new Error("a channel never touched still follows");
+
 // The agent's door: MCP handshake, tool listing, a checked and clamped set_eq with its automatic preamp.
 import { createAgent, toPreset } from "./agent.ts";
 import type { AgentHost } from "./agent.ts";
 const applied: { channel: string; name: string; preset: ReturnType<typeof toPreset> }[] = [];
 const saved: { name: string; preset: ReturnType<typeof toPreset> }[] = [];
 const listened: unknown[] = [];
+const rules: [string, string | null][] = [];
 let mic = { strength: 1, eq: { preampDb: 0, bands: [] } as ReturnType<typeof toPreset> };
 const host = {
-  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"] }),
+  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false, presets: {} }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"] }),
   preset: (name: string) => (name === "Footsteps" ? { preampDb: -3, bands: [{ kind: "peak", fc: 3000, gainDb: 3, q: 1.41 }] } : null),
   saveCurve: (name: string, preset: ReturnType<typeof toPreset>) => void saved.push({ name, preset }),
   setSound: (channel: string, name: string, preset: ReturnType<typeof toPreset>) => void applied.push({ channel, name, preset }),
   usePreset: () => false,
+  setDevicePreset: (channel: string, name: string | null) => void rules.push([channel, name]),
   mic: async () => ({ cable: true, on: true, running: true, error: null, device: "Arctis", devices: ["Arctis"], ...mic }),
   setMic: (change: Partial<typeof mic>) => void (mic = { ...mic, ...change }),
   spectrum: async (bands: number, channel?: { key: string; afterEq: boolean }) => (listened.push(channel), new Array(bands).fill(channel?.afterEq === false ? -30 : -20)),
@@ -63,7 +77,7 @@ const hello = await rpc("initialize", { protocolVersion: "2025-06-18", capabilit
 if (hello.result.protocolVersion !== "2025-06-18" || !hello.result.capabilities.tools) throw new Error(`initialize: ${JSON.stringify(hello)}`);
 if ((await rpc("initialize", { protocolVersion: "1999-01-01" })).result.protocolVersion !== "2025-11-25") throw new Error("an unknown version gets our latest");
 if ((await rpc("notifications/initialized", undefined, true)) !== null) throw new Error("notifications get no answer");
-if ((await rpc("tools/list")).result.tools.length !== 12) throw new Error("twelve tools");
+if ((await rpc("tools/list")).result.tools.length !== 13) throw new Error("thirteen tools");
 if ((await rpc("nope")).error.code !== -32601) throw new Error("unknown method");
 if ((await rpc("tools/call", { name: "nope" })).error.code !== -32602) throw new Error("unknown tool");
 
@@ -107,6 +121,9 @@ const read = await tool("get_preset", { name: "Footsteps" });
 if (read.error || read.bands[0].fc !== 3000 || !(await tool("get_preset", { name: "Nope" })).error) throw new Error(`get_preset: ${JSON.stringify(read)}`);
 const state = await tool("get_state", {});
 if (!state.freeseries_device.spatial_sound.startsWith("on") || state.output.spatial_sound !== "off" || state.headset.set_by_freeseries["Noise cancelling"] !== "On") throw new Error(`get_state: ${JSON.stringify(state)}`);
+// set_device_preset: a known preset or null reaches the host by channel key; an unknown one doesn't.
+if ((await tool("set_device_preset", { channel: "Game", name: "Footsteps" })).error || (await tool("set_device_preset", { channel: "main", name: null })).error) throw new Error("set_device_preset");
+if (!(await tool("set_device_preset", { channel: "main", name: "Nope" })).error || JSON.stringify(rules) !== '[["main","Footsteps"],["main",null]]') throw new Error(`set_device_preset rules: ${JSON.stringify(rules)}`);
 // listen: one channel before its EQ reaches the host as that channel; a stage without a channel is refused.
 const before = await tool("listen", { seconds: 1, channel: "Game", stage: "before_eq" });
 if (before.error || before.stage !== "before_eq" || before.bands[0].db !== -30 || JSON.stringify(listened[0]) !== '{"key":"main","afterEq":false}') throw new Error(`listen per channel: ${JSON.stringify(before)}`);

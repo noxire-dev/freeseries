@@ -11,7 +11,8 @@ export interface AgentHost {
     running: boolean;
     bypass: boolean;
     channels: { key: string; label: string; presetName: string; preset: Preset; volume: number; muted: boolean }[];
-    output: { name: string; correction: { name: string; preset: Preset } | null; spatial: boolean | null } | null;
+    /** `presets`: the preset each channel loads whenever this output starts playing, by channel key. */
+    output: { name: string; correction: { name: string; preset: Preset } | null; spatial: boolean | null; presets: Record<string, string> } | null;
     /** The FreeSeries device apps play into. `spatial`: Windows spatial sound is on for it; null: unknown. */
     device: { name: string; spatial: boolean | null } | null;
     /** A headset FreeSeries has a plugin for, while it is connected. */
@@ -22,6 +23,8 @@ export interface AgentHost {
   preset(name: string): Preset | null;
   /** Keeps a curve in the user's presets under that name. Touches no channel. */
   saveCurve(name: string, preset: Preset): void;
+  /** Makes the playing output load this preset into the channel whenever it starts playing. Null removes the rule. */
+  setDevicePreset(channel: string, name: string | null): void;
   /** Replaces a channel's sound. */
   setSound(channel: string, name: string, preset: Preset): void;
   /** Loads a saved or built-in preset. False: there is none by that name. */
@@ -119,6 +122,12 @@ export const TOOLS = [
     title: "Load a preset into a channel",
     description: 'Loads a built-in or saved preset by name (see get_state). "Flat" removes the EQ.',
     inputSchema: { type: "object", required: ["channel", "name"], properties: { channel: channelArg, name: { type: "string" } } },
+  },
+  {
+    name: "set_device_preset",
+    title: "Tie a preset to the output that is playing",
+    description: 'Optional rule: whenever the output that is playing now starts playing again (the person switches back to it), the channel loads this preset. Use it when the person has different gear with different sounds, e.g. a headset and speakers. Does not change what plays now; use use_preset for that. name null removes the rule. Channels without a rule keep whatever is loaded. get_state shows the rules under output.presets.',
+    inputSchema: { type: "object", required: ["channel", "name"], properties: { channel: channelArg, name: { type: ["string", "null"], description: 'A preset from get_state, "Flat", or null to remove the rule.' } } },
   },
   {
     name: "save_preset",
@@ -263,7 +272,7 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
           loudest_point_db: headroom(c.preset),
           volume_db: c.muted || c.volume <= 0 ? "muted" : tidy(round(40 * Math.log10(c.volume))),
         })),
-        output: state.output ? { device: state.output.name, headphone_correction: state.output.correction?.name ?? null, spatial_sound: spatial(state.output.spatial) } : null,
+        output: state.output ? { device: state.output.name, headphone_correction: state.output.correction?.name ?? null, spatial_sound: spatial(state.output.spatial), presets: state.output.presets } : null,
         freeseries_device: state.device ? { device: state.device.name, spatial_sound: spatial(state.device.spatial) } : null,
         headset: state.headset
           ? { model: state.headset.model, set_by_freeseries: state.headset.settings, own_eq: "unknown: FreeSeries can't read the headset's onboard EQ. Ask the person whether it is flat; with a correction on top it should be." }
@@ -320,6 +329,14 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
       host.setSound(channel().key, args.name === undefined ? "Agent" : text("name"), preset);
       const loudest = headroom(preset);
       return { applied: describe(preset), loudest_point_db: loudest, ...(loudest > 0.5 && { warning: `the loudest point is ${loudest} dB over full scale${state.output?.correction ? " together with the headphone correction" : ""}: the limiter will catch it, but lower preamp_db` }) };
+    }
+    case "set_device_preset": {
+      const key = channel().key;
+      if (!state.running || !state.output) throw new ToolError("audio is stopped: a rule belongs to the output that is playing. Ask the person to start audio first.");
+      const wanted = args.name === null ? null : text("name");
+      if (wanted !== null && wanted !== "Flat" && !host.preset(wanted)) throw new ToolError(`no preset "${wanted}". There are: Flat, ${state.presets.join(", ")}`);
+      host.setDevicePreset(key, wanted);
+      return wanted === null ? { removed: `${state.output.name} no longer changes ${channel().label}` } : { rule: `${channel().label} loads ${wanted} whenever ${state.output.name} starts playing`, note: "Nothing changed for now." };
     }
     case "use_preset":
       if (!host.usePreset(channel().key, text("name"))) throw new ToolError(`no preset "${args.name}". There are: Flat, ${state.presets.join(", ")}`);

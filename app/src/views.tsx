@@ -305,6 +305,9 @@ export function PresetPicker(p: {
   onSave(name: string): void;
   onDelete(name: string): void;
   onDevices(): void;
+  /** The output that is playing and the preset this channel loads whenever it plays. Null: audio is stopped. */
+  device: { name: string; rule: string | null } | null;
+  onRule(name: string | null): void;
 }) {
   const [name, setName] = useState("");
   const [error, setError] = useState<string>();
@@ -422,6 +425,33 @@ export function PresetPicker(p: {
             </button>
           </div>
           {error && <p className="notice">{error}</p>}
+          <h3 className="cap">On this device</h3>
+          {!p.device ? (
+            <p className="hint">Start audio to give the device it plays on a preset of its own.</p>
+          ) : (
+            (() => {
+              const base = p.current.replace(/ \(edited\)$/, "");
+              const saved = !p.current.endsWith(" (edited)") && (flat || [...p.builtin, ...p.library].some((n) => n.name === base));
+              const on = p.device.rule === base;
+              return (
+                <>
+                  <label className={`device-rule${!saved && !on ? " is-disabled" : ""}`}>
+                    <span className="row-title">
+                      Load {base} whenever {p.device.name} plays
+                    </span>
+                    <input type="checkbox" role="switch" className="switch" checked={on} disabled={!saved && !on} onChange={(e) => p.onRule(e.target.checked ? base : null)} />
+                  </label>
+                  <p className="hint">
+                    {p.device.rule && !on
+                      ? `${p.device.name} loads ${p.device.rule} now. Switching this on replaces it.`
+                      : !saved
+                        ? "Save the edit as a preset first: a device loads a saved preset."
+                        : "Other devices keep whatever is loaded when you switch to them, unless they have one too."}
+                  </p>
+                </>
+              );
+            })()
+          )}
           <p className="hint">
             Files and text in Equalizer APO format, the one Peace and AutoEq use. Your headphones' own correction lives in{" "}
             <button

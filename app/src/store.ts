@@ -11,6 +11,8 @@ export interface SavedOutput {
   name: string;
   /** Headphone correction (AutoEq). */
   correction?: NamedPreset | null;
+  /** Optional rules: a preset name per channel key, loaded whenever this output starts playing. */
+  presets?: Record<string, string>;
 }
 
 /** The microphone path: which mic, whether it runs, and whether its background noise is removed. */
@@ -105,6 +107,24 @@ export function migrate(stored: Record<string, any>): Partial<Saved> {
     channels[key] = { volume: c.volume ?? 1, muted: c.muted ?? false, presetName: sound.presetName, preset: sound.preset };
   }
   return { ...raw, channels, outputs: old.map((o) => ({ id: o.id, name: o.name, correction: o.correction })) };
+}
+
+/**
+ * The channels after an output with rules starts playing, and the unsaved edits that had to be kept
+ * as presets first. Null: nothing changes. A channel already on the rule's preset, edited or not,
+ * is left alone, and a rule naming a preset that is gone is skipped.
+ */
+export function followOutput(channels: Record<string, SavedChannel>, rules: Record<string, string> | undefined, find: (name: string) => Preset | null): { channels: Record<string, SavedChannel>; backups: NamedPreset[] } | null {
+  const next = { ...channels };
+  const backups: NamedPreset[] = [];
+  for (const [key, name] of Object.entries(rules ?? {})) {
+    const channel = channels[key] ?? DEFAULT_CHANNEL;
+    const preset = name === "Flat" ? FLAT : find(name);
+    if (!preset || channel.presetName.replace(/ \(edited\)$/, "") === name) continue;
+    if (channel.presetName.endsWith(" (edited)")) backups.push({ name: `${channel.presetName.replace(/ \(edited\)$/, "")} (before switching output)`, preset: channel.preset });
+    next[key] = { ...channel, presetName: name, preset };
+  }
+  return backups.length || Object.keys(next).some((k) => next[k] !== channels[k]) ? { channels: next, backups } : null;
 }
 
 export function localSettings(key = "freeseries"): SettingsStore {

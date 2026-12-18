@@ -6,7 +6,7 @@ import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
 import { useScreen } from "./screen";
 import type { AgentHost } from "./agent";
-import { DEFAULT_CHANNEL, FLAT } from "./store";
+import { DEFAULT_CHANNEL, FLAT, followOutput } from "./store";
 import type { SavedMic, SavedOutput, SettingsStore } from "./store";
 import { Devices, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
 
@@ -309,6 +309,28 @@ export default function App(p: {
   const analyserOff = useRef(0);
   const micAnalyserOff = useRef(0);
 
+  /** The preset a channel loads whenever this output starts playing. Null removes the rule. */
+  const setRule = (outputId: string, key: string, name: string | null) =>
+    setOutputs((old) =>
+      old.map((o) => {
+        if (o.id !== outputId) return o;
+        const { [key]: _, ...rest } = o.presets ?? {};
+        return { ...o, presets: name === null ? rest : { ...rest, [key]: name } };
+      }),
+    );
+
+  // Presets that follow the output: when another output starts playing, its rules load their presets.
+  // Only on a real change of output, so a reconnect to the same one doesn't undo an edit.
+  const followed = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!activeId || activeId === followed.current) return;
+    followed.current = activeId;
+    const result = followOutput(mixer, outputs.find((o) => o.id === activeId)?.presets, (name) => sounds.find((n) => n.name === name)?.preset ?? null);
+    if (!result) return;
+    setMixer(result.channels);
+    if (result.backups.length) setLibrary((old) => [...old.filter((n) => !result.backups.some((b) => b.name === n.name)), ...result.backups]);
+  }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const applyCorrection = (outputId: string, correction: SavedOutput["correction"]) => {
     setOutputs(outputs.map((o) => (o.id === outputId ? { ...o, correction } : o)));
     if (outputId === activeId) engine.setPreset(correction?.preset ?? FLAT);
@@ -369,7 +391,7 @@ export default function App(p: {
       running: activeId !== undefined,
       bypass,
       channels: channels.map((c) => ({ key: c.key, label: c.label, ...(mixer[c.key] ?? DEFAULT_CHANNEL) })),
-      output: editing ? { name: nameOf(editing.id), correction: editing.correction ?? null, spatial: devices.find((d) => d.id === editing.id)?.spatial ?? null } : null,
+      output: editing ? { name: nameOf(editing.id), correction: editing.correction ?? null, spatial: devices.find((d) => d.id === editing.id)?.spatial ?? null, presets: editing.presets ?? {} } : null,
       device: findVirtualDevice(devices) ? { name: findVirtualDevice(devices)!.name, spatial: findVirtualDevice(devices)!.spatial ?? null } : null,
       headset:
         features && headset?.online
@@ -386,6 +408,7 @@ export default function App(p: {
       presets: sounds.map((n) => n.name),
     }),
     preset: (name) => sounds.find((n) => n.name === name)?.preset ?? null,
+    setDevicePreset: (key, name) => activeId && setRule(activeId, key, name),
     saveCurve: (name, preset) => setLibrary((old) => [...old.filter((n) => n.name !== name), { name, preset }]),
     setSound: (key, name, preset) => replaceSound(key, name, preset),
     usePreset: (key, name) => {
@@ -544,6 +567,8 @@ export default function App(p: {
                 }}
                 onDelete={(name) => setLibrary(library.filter((n) => n.name !== name))}
                 onDevices={toDevices}
+                device={activeId ? { name: nameOf(activeId), rule: outputs.find((o) => o.id === activeId)?.presets?.[editingChannel.key] ?? null } : null}
+                onRule={(name) => activeId && setRule(activeId, editingChannel.key, name)}
               />
               <div className="segmented" role="radiogroup" aria-label="Compare">
                 {[false, true].map((off) => (
