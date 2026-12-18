@@ -399,11 +399,11 @@ export default function App(p: {
       setMixer({ ...mixer, [key]: { ...channel, presetName: name } });
     },
     // The analyser only runs while someone looks at it; a channel page keeps it on for itself.
-    spectrum: async (bands) => {
+    spectrum: async (bands, channel) => {
       engine.setAnalysing(true);
       clearTimeout(analyserOff.current);
       analyserOff.current = window.setTimeout(() => viewRef.current !== "channel" && engine.setAnalysing(false), 1500);
-      return engine.spectrum(bands);
+      return channel ? engine.channelSpectrum(channel.key, channel.afterEq, bands) : engine.spectrum(bands);
     },
     searchHeadphones: async (query) => {
       const words = query.toLowerCase().split(/\s+/).filter(Boolean);

@@ -169,11 +169,20 @@ pub struct ChannelDsp {
     pub eq: PresetCell,
     volume: AtomicU32,
     pub meter: PeakMeter,
+    /// What the channel captured, before its EQ, and the same after it (before its volume).
+    before: Mutex<Tap>,
+    after: Mutex<Tap>,
 }
 
 impl Default for ChannelDsp {
     fn default() -> Self {
-        ChannelDsp { eq: PresetCell::default(), volume: AtomicU32::new(1f32.to_bits()), meter: PeakMeter::default() }
+        ChannelDsp {
+            eq: PresetCell::default(),
+            volume: AtomicU32::new(1f32.to_bits()),
+            meter: PeakMeter::default(),
+            before: Mutex::default(),
+            after: Mutex::default(),
+        }
     }
 }
 
@@ -184,6 +193,13 @@ impl ChannelDsp {
 
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Relaxed))
+    }
+
+    /// For the audio callback, like `Dsp::tap`: `after_eq` picks which of the two taps.
+    pub fn tap(&self, after_eq: bool, interleaved: &[f32], channels: usize, sample_rate: f32) {
+        if let Ok(mut tap) = (if after_eq { &self.after } else { &self.before }).try_lock() {
+            tap.push(interleaved, channels, sample_rate);
+        }
     }
 }
 
@@ -236,6 +252,10 @@ impl Dsp {
         self.analysing.store(on, Relaxed);
     }
 
+    pub fn analysing(&self) -> bool {
+        self.analysing.load(Relaxed)
+    }
+
     /// For the audio callback: hands the processed audio to the analyser. Never blocks; a block
     /// that arrives while the UI is reading is simply skipped.
     pub fn tap(&self, interleaved: &[f32], channels: usize, sample_rate: f32) {
@@ -249,6 +269,18 @@ impl Dsp {
     /// dBFS per log-spaced band of what is playing, or `None` while the analyser is off.
     pub fn spectrum(&self, bands: usize) -> Option<Vec<f32>> {
         self.analysing.load(Relaxed).then(|| self.tap.lock().unwrap().spectrum(bands))
+    }
+
+    /// One channel's spectrum before or after its own EQ. `None` while the analyser is off or the
+    /// channel has never been set up.
+    pub fn channel_spectrum(&self, id: &str, after_eq: bool, bands: usize) -> Option<Vec<f32>> {
+        if !self.analysing.load(Relaxed) {
+            return None;
+        }
+        let channel = self.channels.lock().unwrap().get(id)?.clone();
+        let tap = if after_eq { &channel.after } else { &channel.before };
+        let spectrum = tap.lock().unwrap().spectrum(bands);
+        Some(spectrum)
     }
 }
 

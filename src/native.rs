@@ -291,7 +291,7 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
 /// Drains everything the device has for this channel into its queue.
 /// `master` is Main's Windows volume. Main is the Windows default, so it is what the volume keys,
 /// the taskbar slider and mute move, and they are expected to move everything you hear.
-unsafe fn drain(c: &mut Capture, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap_ms: f64, max_queued: usize, master: f32) -> windows::core::Result<()> {
+unsafe fn drain(c: &mut Capture, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap_ms: f64, max_queued: usize, master: f32, rate: f32) -> windows::core::Result<()> {
     let own = c.windows_volume.as_ref().map_or(1.0, |v| windows_gain(v));
     let windows = if c.channel == MAIN { own } else { own * master };
     loop {
@@ -321,11 +321,18 @@ unsafe fn drain(c: &mut Capture, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap
             // Channel mismatch keeps front L/R; a spatial endpoint always hands us stereo.
             c.scratch.extend((0..out_ch).map(|ch| if silent { 0.0 } else { frame[ch.min(c.in_ch - 1)] }));
         }
+        let analysing = dsp.analysing();
+        if analysing {
+            c.dsp.tap(false, &c.scratch, out_ch, rate);
+        }
         if !dsp.bypassed() {
             if c.eq.is_loud() != dsp.loud() {
                 c.eq.set_loud(dsp.loud());
             }
             c.eq.process(&mut c.scratch);
+        }
+        if analysing {
+            c.dsp.tap(true, &c.scratch, out_ch, rate);
         }
         let volume = c.dsp.volume();
         if volume != 1.0 || windows != 1.0 || c.heard != windows {
@@ -376,7 +383,7 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
         }
         // ponytail: Main is assumed to be the Windows default (FreeSeries makes it so); follow the actual default if users move it.
         let master = s.captures.iter().find(|c| c.channel == MAIN).and_then(|c| c.windows_volume.as_ref()).map_or(1.0, |v| windows_gain(v));
-        if let Some(e) = s.captures.iter_mut().find_map(|c| drain(c, dsp, s.out_ch, now_ms, gap_ms, max_queued, master).err().map(|e| format!("{} capture: {e}", c.channel))) {
+        if let Some(e) = s.captures.iter_mut().find_map(|c| drain(c, dsp, s.out_ch, now_ms, gap_ms, max_queued, master, s.rate as f32).err().map(|e| format!("{} capture: {e}", c.channel))) {
             break Err(e);
         }
 

@@ -28,8 +28,8 @@ export interface AgentHost {
   usePreset(channel: string, name: string): boolean;
   /** Keeps the channel's current sound in the library under that name. */
   savePreset(channel: string, name: string): void;
-  /** dBFS per log-spaced band (20 Hz to 20 kHz) of the mix right now. Null: silence. */
-  spectrum(bands: number): Promise<number[] | null>;
+  /** dBFS per log-spaced band (20 Hz to 20 kHz) of the mix right now, or of one channel before or after its own EQ. Null: silence. */
+  spectrum(bands: number, channel?: { key: string; afterEq: boolean }): Promise<number[] | null>;
   searchHeadphones(query: string): Promise<string[]>;
   /** Null removes the correction. False: no measurement by that name. */
   useCorrection(name: string | null): Promise<boolean>;
@@ -77,8 +77,15 @@ export const TOOLS = [
   {
     name: "listen",
     title: "Measure what is playing",
-    description: `Averages the spectrum of everything that is playing (the mix, after EQ) for a few seconds and returns dBFS in ${LISTEN_BANDS} bands from 20 Hz to 20 kHz. It shows what the content is doing, not how the headphones sound. Returns an error when nothing is playing.`,
-    inputSchema: { type: "object", properties: { seconds: { type: "number", minimum: 1, maximum: 10, description: "How long to listen. Default 4." } } },
+    description: `Averages the spectrum of what is playing for a few seconds and returns dBFS in ${LISTEN_BANDS} bands from 20 Hz to 20 kHz. Without channel: the whole mix, after every EQ and the headphone correction. With channel: that channel alone, before or after its own EQ (stage), so you can see what the EQ did to it. It shows what the content is doing, not how the headphones sound. Returns an error when nothing is playing.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        seconds: { type: "number", minimum: 1, maximum: 10, description: "How long to listen. Default 4." },
+        channel: channelArg,
+        stage: { type: "string", enum: ["before_eq", "after_eq"], description: "With channel. Default after_eq." },
+      },
+    },
   },
   {
     name: "set_eq",
@@ -265,9 +272,15 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
       };
     case "listen": {
       if (!state.running) throw new ToolError("audio is stopped, there is nothing to measure");
-      const averaged = await average(host.spectrum, seconds(args));
-      if (!averaged) throw new ToolError("nothing is playing. Ask the person to start their game or music, then listen again.");
-      return { seconds: seconds(args), note: "dBFS of the whole mix after EQ. Shows the content, not the headphones.", bands: averaged.bands };
+      if (args.stage !== undefined && args.stage !== "before_eq" && args.stage !== "after_eq") throw new ToolError('stage must be "before_eq" or "after_eq"');
+      if (args.stage !== undefined && args.channel === undefined) throw new ToolError("stage needs a channel; without one, listen measures the whole mix");
+      const one = args.channel === undefined ? undefined : { key: channel().key, label: channel().label, afterEq: args.stage !== "before_eq" };
+      const averaged = await average((bands) => host.spectrum(bands, one && { key: one.key, afterEq: one.afterEq }), seconds(args));
+      if (!averaged) throw new ToolError(`nothing is playing${one ? ` on ${one.label}` : ""}. Ask the person to start their game or music, then listen again.`);
+      const note = one
+        ? `dBFS of ${one.label} alone, ${one.afterEq ? "after its EQ" : "before its EQ"}, before its volume, the headphone correction and the limiter.`
+        : "dBFS of the whole mix after EQ. Shows the content, not the headphones.";
+      return { seconds: seconds(args), ...(one && { channel: one.key, stage: one.afterEq ? "after_eq" : "before_eq" }), note, bands: averaged.bands };
     }
     case "get_mic": {
       const mic = await host.mic();

@@ -43,6 +43,7 @@ import { createAgent, toPreset } from "./agent.ts";
 import type { AgentHost } from "./agent.ts";
 const applied: { channel: string; name: string; preset: ReturnType<typeof toPreset> }[] = [];
 const saved: { name: string; preset: ReturnType<typeof toPreset> }[] = [];
+const listened: unknown[] = [];
 let mic = { strength: 1, eq: { preampDb: 0, bands: [] } as ReturnType<typeof toPreset> };
 const host = {
   state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"] }),
@@ -52,6 +53,7 @@ const host = {
   usePreset: () => false,
   mic: async () => ({ cable: true, on: true, running: true, error: null, device: "Arctis", devices: ["Arctis"], ...mic }),
   setMic: (change: Partial<typeof mic>) => void (mic = { ...mic, ...change }),
+  spectrum: async (bands: number, channel?: { key: string; afterEq: boolean }) => (listened.push(channel), new Array(bands).fill(channel?.afterEq === false ? -30 : -20)),
   micSpectrum: async (bands: number) => Array.from({ length: bands }, (_, i) => (i === 10 || i === 11 ? -20 : -80)),
 } as unknown as AgentHost;
 const agent = createAgent(host, "0.0.0");
@@ -105,6 +107,10 @@ const read = await tool("get_preset", { name: "Footsteps" });
 if (read.error || read.bands[0].fc !== 3000 || !(await tool("get_preset", { name: "Nope" })).error) throw new Error(`get_preset: ${JSON.stringify(read)}`);
 const state = await tool("get_state", {});
 if (!state.freeseries_device.spatial_sound.startsWith("on") || state.output.spatial_sound !== "off" || state.headset.set_by_freeseries["Noise cancelling"] !== "On") throw new Error(`get_state: ${JSON.stringify(state)}`);
+// listen: one channel before its EQ reaches the host as that channel; a stage without a channel is refused.
+const before = await tool("listen", { seconds: 1, channel: "Game", stage: "before_eq" });
+if (before.error || before.stage !== "before_eq" || before.bands[0].db !== -30 || JSON.stringify(listened[0]) !== '{"key":"main","afterEq":false}') throw new Error(`listen per channel: ${JSON.stringify(before)}`);
+if (!(await tool("listen", { stage: "after_eq" })).error || !(await tool("listen", { channel: "main", stage: "raw" })).error) throw new Error("listen refuses a stage without a channel, and an unknown stage");
 console.log("agent ok");
 
 // The tray menu: the output in use is ticked, an edited preset still ticks the one it came from,

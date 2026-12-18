@@ -31,6 +31,8 @@ export interface EngineApi {
   setAnalysing(on: boolean): Promise<void>;
   /** dBFS per log-spaced band from 20 Hz to 20 kHz of what is playing, or null while the analyser is off. */
   spectrum(bands: number): Promise<number[] | null>;
+  /** The same for one channel, before its own EQ or after it. Null while the analyser is off or the channel isn't playing through FreeSeries. */
+  channelSpectrum(channel: string, afterEq: boolean, bands: number): Promise<number[] | null>;
   /** Peak level per channel key, and "out" for the mix, since the last call. Linear: 1 is full scale. */
   levels(): Promise<Record<string, number>>;
   parsePreset(text: string): Promise<Preset>;
@@ -228,6 +230,7 @@ export async function tauriEngine(): Promise<EngineApi> {
     setLoud: (loud) => invoke("set_loud", { loud }),
     setAnalysing: (on) => invoke("set_analysing", { on }),
     spectrum: (bands) => invoke("spectrum", { bands }),
+    channelSpectrum: (channel, afterEq, bands) => invoke("channel_spectrum", { channel, afterEq, bands }),
     levels: () => invoke("levels"),
     parsePreset: (text) => invoke("parse_preset", { text }),
   };
@@ -375,6 +378,11 @@ export function mockEngine(): EngineApi {
         const presence = 9 * Math.exp(-((octave - 6.5 - Math.sin(t * 0.7)) ** 2) / 1.5);
         return -34 - octave * 3.2 + bass + presence + 4 * Math.sin(i * 1.7 + t * 9);
       });
+    },
+    channelSpectrum: async (channel, afterEq, bands) => {
+      if (state.status.state !== "running" || !["main", "media", "chat"].includes(channel)) return null;
+      const t = performance.now() / 1000;
+      return Array.from({ length: bands }, (_, i) => -40 - (i / bands) * 30 + (afterEq ? 3 : 0) + 4 * Math.sin(i * 1.3 + t * 7));
     },
     parsePreset: async (text) => {
       const preset: Preset = { preampDb: 0, bands: [] };

@@ -337,8 +337,15 @@ fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Resul
                     // spatial-sound endpoint, which always hands us binaural stereo.
                     scratch.extend((0..out_ch).map(|c| frame[c.min(in_ch - 1)]));
                 }
+                let analysing = shared.analysing();
+                if analysing {
+                    channel.tap(false, &scratch, out_ch, rate as f32);
+                }
                 if !shared.bypassed() {
                     eq.process(&mut scratch);
+                }
+                if analysing {
+                    channel.tap(true, &scratch, out_ch, rate as f32);
                 }
                 let volume = channel.volume();
                 if volume != 1.0 {

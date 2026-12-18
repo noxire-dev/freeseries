@@ -137,6 +137,12 @@ fn spectrum(app: State<App>, bands: usize) -> Option<Vec<f32>> {
     app.engine.dsp.spectrum(bands.clamp(8, 256))
 }
 
+/// The same for one channel, before its own EQ or after it (before its volume).
+#[tauri::command]
+fn channel_spectrum(app: State<App>, channel: String, after_eq: bool, bands: usize) -> Option<Vec<f32>> {
+    app.engine.dsp.channel_spectrum(&channel, after_eq, bands.clamp(8, 256))
+}
+
 /// Parses AutoEq / Equalizer APO `ParametricEQ.txt` text into a preset for the editor.
 #[tauri::command]
 fn parse_preset(text: String) -> Preset {
@@ -748,6 +754,7 @@ pub fn run() {
             set_bypass,
             set_analysing,
             spectrum,
+            channel_spectrum,
             parse_preset,
             open_log_folder,
             starts_with_windows,
