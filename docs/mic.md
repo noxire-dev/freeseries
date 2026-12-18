@@ -363,3 +363,11 @@ Instead, RNNoise's own voice probability now drives a gate (`Gate`): 15 dB down 
 once nothing has sounded like voice for 250 ms. On the same recording the pauses went from about
 -65 to -80 dBFS and no voiced 100 ms changed. Keyboard clicks in pauses are the case it is for; no
 recording of those yet.
+
+## The virtual mic held at 0 dB (2026-12-18)
+
+The voice sounded quieter through FreeSeries than the raw mic. Windows had "FreeSeries Mic" (the
+cable's recording end) at 40 %, -14 dB, after every bit of our processing; Discord's automatic gain
+control moves that slider. The mic path now finds the cable's recording end (same driver as the
+cable input) and puts it back to 100 % when the mic starts and whenever it drops, logging the first
+time. Set the level on the real microphone instead.

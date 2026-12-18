@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::core::{Interface, PCWSTR};
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_FriendlyName};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
@@ -185,6 +186,29 @@ struct Running {
     out_ch: usize,
     rate: u32,
     monitor: Option<Monitor>,
+    /// The cable's other end, the microphone apps record from.
+    virtual_mic: Option<IAudioEndpointVolume>,
+}
+
+/// The recording end of the cable `into` plays into: the capture endpoint of the same driver.
+unsafe fn virtual_mic(into: &IMMDevice) -> Option<IAudioEndpointVolume> {
+    let driver = |d: &IMMDevice| d.OpenPropertyStore(STGM_READ).and_then(|s| s.GetValue(&PKEY_DeviceInterface_FriendlyName)).map(|v| v.to_string()).ok();
+    let ours = driver(into)?;
+    let all = enumerator().ok()?.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).ok()?;
+    let d = (0..all.GetCount().ok()?).filter_map(|i| all.Item(i).ok()).find(|d| driver(d).as_deref() == Some(ours.as_str()))?;
+    d.Activate(CLSCTX_ALL, None).ok()
+}
+
+/// Windows' level on the virtual mic cuts the voice after all our processing: Discord's automatic
+/// gain control left it at 40 %, -14 dB (2026-12-18). The level belongs on the real mic, so the
+/// virtual one is held at 0 dB. Says whether it had to be put back.
+unsafe fn hold_at_unity(v: &IAudioEndpointVolume) -> bool {
+    let low = v.GetMasterVolumeLevelScalar().is_ok_and(|s| s < 0.999) || v.GetMute().is_ok_and(|m| m.as_bool());
+    if low {
+        let _ = v.SetMasterVolumeLevelScalar(1.0, std::ptr::null());
+        let _ = v.SetMute(false, std::ptr::null());
+    }
+    low
 }
 
 /// The user's own output, playing the voice back ("hear yourself").
@@ -199,7 +223,9 @@ unsafe fn open(from: &str, into: &str, monitor: Option<&str>) -> Result<Running,
     let source = device(from)?;
     let capture: IAudioClient = source.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
     let (input, in_format) = format_of(&capture)?;
-    let render: IAudioClient = device(into)?.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+    let cable = device(into)?;
+    let render: IAudioClient = cable.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+    let virtual_mic = virtual_mic(&cable);
     let (output, out_format) = format_of(&render)?;
     // RNNoise wants 48 kHz: Windows converts a mic or cable that runs at another rate.
     let (convert_in, convert_out) = (at_rate(in_format, RNNOISE_RATE), at_rate(out_format, RNNOISE_RATE));
@@ -225,7 +251,7 @@ unsafe fn open(from: &str, into: &str, monitor: Option<&str>) -> Result<Running,
     capture.Start().map_err(|e| e.to_string())?;
     render.Start().map_err(|e| e.to_string())?;
     log::info!("mic: {} ch at {} Hz -> cable {} ch, {} ms of mic room, {} ms of cable room{}", input.channels, input.rate, output.channels, capture.GetBufferSize().map_or(0, |f| f * 1000 / RNNOISE_RATE), out_size * 1000 / RNNOISE_RATE, if monitor.is_some() { ", played back" } else { "" });
-    Ok(Running { capture, reader, in_ch: input.channels, render, writer, event, out_size, out_ch: output.channels, rate: RNNOISE_RATE, monitor })
+    Ok(Running { capture, reader, in_ch: input.channels, render, writer, event, out_size, out_ch: output.channels, rate: RNNOISE_RATE, monitor, virtual_mic })
 }
 
 unsafe fn open_monitor(id: &str) -> Result<Monitor, String> {
@@ -276,6 +302,7 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
     // Evidence for a voice that sounds wrong, once a second: packets the mic reported losing, and
     // wakes that found the cable's buffer empty (it played silence to Discord until this write).
     let (mut skipped, mut ran_dry) = (0u32, 0u32);
+    let mut said_level = false;
     // A capture error is the microphone gone: the headset's base station dropping off USB for a
     // moment does it (2026-11-01). The session ends and the app starts it again every two seconds
     // until the mic is back; swallowed, Discord would hear silence until the user toggled the mic.
@@ -400,6 +427,10 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
                 Steer::Hold => {}
             }
             least_lead = usize::MAX;
+            if s.virtual_mic.as_ref().is_some_and(|v| hold_at_unity(v)) && !said_level {
+                log::warn!("mic: something turned the virtual mic down in Windows (Discord's automatic gain control does); put back to 100 %, said once");
+                said_level = true;
+            }
             if skipped > 0 || ran_dry > 0 {
                 log::warn!("mic: in the last second the microphone skipped {skipped} packet(s) and the cable had nothing in hand at {ran_dry} wake(s): a late wake there is a gap in the voice");
                 (skipped, ran_dry) = (0, 0);
