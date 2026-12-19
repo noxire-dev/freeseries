@@ -23,8 +23,14 @@ const MAIN = /^freeseries \(/i;
 export const findVirtualDevice = (devices: Device[]): Device | undefined =>
   devices.find((d) => MAIN.test(d.name)) ?? devices.find((d) => VIRTUAL.test(d.name) && !/^freeseries /i.test(d.name));
 
-/** "Headphones (8- Arctis Nova Pro Wireless)" -> "Arctis Nova Pro Wireless": the bracketed part tells devices apart. */
-export const shortName = (name: string): string => name.match(/\((?:\d+- )?(.+)\)$/)?.[1] ?? name;
+/**
+ * "Headphones (8- Arctis Nova Pro Wireless)" -> "Arctis Nova Pro Wireless": the bracketed part tells devices apart.
+ * Except over HDMI and DisplayPort, where it is the graphics driver and the part before it is the monitor.
+ */
+export const shortName = (name: string): string => {
+  const [, before, inside] = name.match(/^(.*?) ?\((?:\d+- )?(.+)\)$/) ?? [];
+  return !inside ? name : before && /high definition audio|display audio/i.test(inside) ? before : inside;
+};
 
 export interface VirtualChannel {
   /** Stable key settings are stored under: "main", "media", "chat". */

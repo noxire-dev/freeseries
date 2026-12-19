@@ -147,6 +147,10 @@ export function EarTest(p: {
   onDone(points: EarPoint[]): void;
   onSave(name: string, preset: Preset): void;
   onBack(): void;
+  /** The channel a saved result would go on, and what it has now. */
+  channel: { label: string; preset: string } | null;
+  /** Open that channel's preset menu. */
+  onPresets(): void;
 }) {
   const [test, setTest] = useState<ReturnType<typeof startEar> | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -176,6 +180,11 @@ export function EarTest(p: {
 
   const points = test && !running ? test.points : p.last?.points;
   const name = `Ear test, ${p.device}`;
+  const fix = earPreset(points ?? []);
+  const start = () => {
+    setSaved(null);
+    setTest(startEar());
+  };
   return (
     <div className="page ear">
       {running ? (
@@ -191,7 +200,7 @@ export function EarTest(p: {
           <p className="ear-question">Was the second sound quieter, the same, or louder than the first?</p>
           <div className="ear-answers">
             {(["quieter", "same", "louder"] as const).map((heard, i) => (
-              <button key={heard} className={`button${heard === "same" ? " button-primary" : ""}`} onClick={() => reply.current(heard)}>
+              <button key={heard} className="button" onClick={() => reply.current(heard)}>
                 {heard === "same" ? "About the same" : `Second was ${heard}`}
                 <kbd>{i + 1}</kbd>
               </button>
@@ -206,6 +215,45 @@ export function EarTest(p: {
         </section>
       ) : (
         <>
+          {points && (
+            <>
+              <h2>{test ? "What it found" : `Last run, ${p.last?.date}`}</h2>
+              <p className="hint">
+                {!fix.bands.length
+                  ? "Nothing stands out: the headset sounds even on your ears, so there is nothing to fix."
+                  : saved
+                    ? `Saved as "${saved}". It plays once you pick it on a channel${p.channel ? `, where it replaces ${p.channel.label}'s ${p.channel.preset}` : ""}.`
+                    : "Weak means you needed more of that band than a typical ear does. A preset made from this fills the dips and tames the peaks, at most 6 dB each."}
+              </p>
+              <div className="actions actions-tight">
+                {fix.bands.length > 0 &&
+                  (saved && p.channel ? (
+                    <button className="button button-primary" onClick={p.onPresets}>
+                      Open {p.channel.label} presets
+                    </button>
+                  ) : (
+                    <button className="button button-primary" disabled={!!saved} onClick={() => (p.onSave(name, fix), setSaved(name))}>
+                      Save as a preset
+                    </button>
+                  ))}
+                <button className="button" disabled={!p.playing} onClick={start}>
+                  Run again
+                </button>
+                <button className="button button-quiet" onClick={p.onBack}>
+                  Back to Devices
+                </button>
+              </div>
+              <ul className="group group-below">
+                {points.map((point) => (
+                  <li key={point.hz} className="row row-short">
+                    <span className="row-title">{formatHz(point.hz)}</span>
+                    <span className={`row-detail${Math.abs(point.deviationDb) >= 3 || point.limited ? " is-strong" : ""}`}>{earWords(point)}</span>
+                  </li>
+                ))}
+              </ul>
+              <h2>About the test</h2>
+            </>
+          )}
           <p className="hint">
             The headset plays two bursts of noise: a reference, then a higher or lower band. You say whether the second was quieter, the same or
             louder, until they match. Eight bands, two or three minutes. It measures your headset on your ears, pads and all, against how a typical
@@ -219,33 +267,15 @@ export function EarTest(p: {
               barely hear it. {p.correction ? `${p.correction} stays on, so this measures what is left after it.` : "No headphone correction is on."}
             </p>
           )}
-          <div className="actions">
-            <button className="button button-primary" disabled={!p.playing} onClick={() => (setSaved(null), setTest(startEar()))}>
-              {points ? "Run again" : "Start the test"}
-            </button>
-            <button className="button" onClick={p.onBack}>
-              Back to Devices
-            </button>
-          </div>
-          {points && (
-            <>
-              <h2>{test ? "What it found" : `Last run, ${p.last?.date}`}</h2>
-              <ul className="group">
-                {points.map((point) => (
-                  <li key={point.hz} className="row">
-                    <span className="row-title">{formatHz(point.hz)}</span>
-                    <span className={`row-detail${Math.abs(point.deviationDb) >= 3 || point.limited ? " is-strong" : ""}`}>{earWords(point)}</span>
-                  </li>
-                ))}
-              </ul>
-              <p className="hint hint-below">Weak: you needed more of that band than a typical ear does. A preset made from this fills the dips and tames the peaks, at most 6 dB each.</p>
-              <div className="actions">
-                <button className="button" onClick={() => (p.onSave(name, earPreset(points)), setSaved(name))} disabled={saved === name}>
-                  {saved === name ? "Saved" : "Save as a preset"}
-                </button>
-                {saved === name && <span className="hint">Saved as "{name}". Load it into a channel from its preset menu.</span>}
-              </div>
-            </>
+          {!points && (
+            <div className="actions">
+              <button className="button button-primary" disabled={!p.playing} onClick={start}>
+                Start the test
+              </button>
+              <button className="button button-quiet" onClick={p.onBack}>
+                Back to Devices
+              </button>
+            </div>
           )}
         </>
       )}
@@ -270,9 +300,10 @@ export function BlindTest(p: {
   const swap = useRef(() => {});
   swap.current = () => p.onPlay(p.playing ? 0 : 1);
   useEffect(() => {
-    // Space swaps from anywhere on the page; on a focused button Space already clicks it.
+    // Space swaps from anywhere on the page, the two cards included. On any other button it clicks that button.
     const key = (e: KeyboardEvent) => {
-      if (e.key !== " " || (e.target as HTMLElement).closest("button, input, select, textarea")) return;
+      const at = (e.target as HTMLElement).closest("button, input, select, textarea");
+      if (e.key !== " " || (at && !at.matches(".blind-choice"))) return;
       e.preventDefault();
       swap.current();
     };
@@ -302,30 +333,22 @@ export function BlindTest(p: {
             : "Audio is stopped, so neither one can be heard. Start it in Devices."}
         </p>
         <div className="actions">
-          {p.revealed ? (
-            <>
-              <button className="button" onClick={() => p.onEnd(0)}>
-                Keep 1
-              </button>
-              <button className="button" onClick={() => p.onEnd(1)}>
-                Keep 2
-              </button>
-              <button className="button" onClick={() => p.onEnd(null)}>
-                Keep neither
-              </button>
-            </>
-          ) : (
-            <>
-              <button className="button" onClick={p.onReveal}>
-                Reveal
-              </button>
-              <button className="button" onClick={() => p.onEnd(null)}>
-                End
-              </button>
-            </>
+          <button className="button" onClick={() => p.onEnd(0)}>
+            Keep 1
+          </button>
+          <button className="button" onClick={() => p.onEnd(1)}>
+            Keep 2
+          </button>
+          <button className="button" onClick={() => p.onEnd(null)}>
+            Keep neither
+          </button>
+          {!p.revealed && (
+            <button className="button button-quiet" onClick={p.onReveal}>
+              Show names
+            </button>
           )}
         </div>
-        <p className="hint">{p.revealed ? "Keeping one loads it at its own level: the match only lasts for the test." : "Ending puts your sound back."}</p>
+        <p className="hint">Keeping one loads it at its own level and shows you which it was. Keeping neither puts your sound back.</p>
       </section>
     </div>
   );
@@ -344,6 +367,10 @@ export function Equalizer(p: {
   onPreset(preset: Preset): void;
   /** Without it (the mic EQ) there is nothing to browse. */
   onBrowsePresets?(): void;
+  /** Loud plays presets without their negative preamp. Left out for the mic, which has no such switch. */
+  loud?: boolean;
+  onLoud?(): void;
+  onEqOn?(): void;
 }) {
   const { preset, onPreset } = p;
   // The engine only taps the audio for the analyser while this page is up.
@@ -409,7 +436,22 @@ export function Equalizer(p: {
 
       {/* Always takes its row, so the graph doesn't resize under the pointer mid-drag. */}
       <div className="eq-notice">
-        {peak > 0.05 && (
+        {p.bypass ? (
+          <p className="notice">
+            The EQ is off for every channel, headphone correction included.
+            <button className="link" onClick={p.onEqOn}>
+              Turn it on
+            </button>
+          </p>
+        ) : p.onLoud && !p.loud && preset.preampDb <= -1 && peak <= 0.05 ? (
+          <p className="hint eq-level">
+            Plays {formatDb(-preset.preampDb).replace(/^\+/, "")} quieter to make room for the boosts. Turn your volume up, or{" "}
+            <button className="link" onClick={p.onLoud}>
+              switch to Loud
+            </button>
+            .
+          </p>
+        ) : peak > 0.05 && (
           <p className="notice">
             Loudest point is {formatDb(peak)} above full scale. The limiter catches it, but loud passages will sound squashed.
             <button className="link" onClick={() => onPreset({ ...preset, preampDb: Math.round((preset.preampDb - peak) * 10) / 10 })}>
@@ -420,6 +462,7 @@ export function Equalizer(p: {
       </div>
 
       <div className="bands">
+        <div className="bands-scroll" hidden={empty}>
         <table>
           <thead>
             <tr>
@@ -437,16 +480,10 @@ export function Equalizer(p: {
                 </th>
               ))}
               <th className="bands-spacer" aria-hidden="true" />
-              <th scope="col" className="band-add">
-                <button className="button" onClick={() => add({ kind: "peak", fc: emptiestFrequency(preset.bands), gainDb: 0, q: 1.41 })}>
-                  Add band
-                </button>
-              </th>
-              <th scope="col" className="cap band-preamp">Preamp</th>
             </tr>
           </thead>
           <tbody>
-            <tr hidden={empty}>
+            <tr>
               <th scope="row" className="cap">Type</th>
               {preset.bands.map((b, i) => (
                 <td key={i} className={col(i)}>
@@ -460,34 +497,35 @@ export function Equalizer(p: {
                 </td>
               ))}
               <td className="bands-spacer" />
-              <td />
-              <td />
             </tr>
-            <tr hidden={empty}>
+            <tr>
               <th scope="row" className="cap">Freq</th>
               {preset.bands.map((b, i) => cell(i, "frequency", b.fc, F_MIN, F_MAX, 1, formatHz, (fc) => setBand(i, { ...b, fc })))}
               <td className="bands-spacer" />
-              <td />
-              <td />
             </tr>
             <tr>
               <th scope="row" className="cap">Gain</th>
               {preset.bands.map((b, i) => cell(i, "gain", b.gainDb, -DB_RANGE, DB_RANGE, 0.1, formatDb, (gainDb) => setBand(i, { ...b, gainDb })))}
               <td className="bands-spacer" />
-              <td />
-              <td className="band-preamp">
-                <NumberCell label="Preamp" title="Turns everything down (or up) before the bands" value={preset.preampDb} min={-DB_RANGE} max={DB_RANGE} step={0.1} format={formatDb} onChange={(preampDb) => onPreset({ ...preset, preampDb })} />
-              </td>
             </tr>
-            <tr hidden={empty}>
+            <tr>
               <th scope="row" className="cap">Q</th>
               {preset.bands.map((b, i) => cell(i, "width (Q)", b.q, 0.1, 10, 0.01, (q) => q.toFixed(2), (q) => setBand(i, { ...b, q })))}
               <td className="bands-spacer" />
-              <td />
-              <td />
             </tr>
           </tbody>
         </table>
+        </div>
+        {/* Outside the scrolling columns: these are about the whole curve and stay in reach with ten bands. */}
+        <div className="bands-side">
+          <button className="button" onClick={() => add({ kind: "peak", fc: emptiestFrequency(preset.bands), gainDb: 0, q: 1.41 })}>
+            Add band
+          </button>
+          <div className="bands-preamp">
+            <span className="cap">Preamp</span>
+            <NumberCell label="Preamp" title="Turns everything down (or up) before the bands" value={preset.preampDb} min={-DB_RANGE} max={DB_RANGE} step={0.1} format={formatDb} onChange={(preampDb) => onPreset({ ...preset, preampDb })} />
+          </div>
+        </div>
       </div>
       {!empty && <p className="hint eq-help">Drag a point to move a band, scroll over it to change its width, double-click it to remove it. Double-click empty space to add one there.</p>}
     </div>
@@ -558,7 +596,7 @@ export function PresetPicker(p: {
         >
           <span className="row-title">{named.name}</span>
           <span className="row-detail">
-            {current && p.current.endsWith(" (edited)") ? "edited" : `${named.preset.bands.length} ${named.preset.bands.length === 1 ? "band" : "bands"}`}
+            {current && p.current.endsWith(" (edited)") ? "edited" : named.about ?? `${named.preset.bands.length} ${named.preset.bands.length === 1 ? "band" : "bands"}`}
           </span>
         </button>
         {removable && (
@@ -611,6 +649,68 @@ export function PresetPicker(p: {
               Save
             </button>
           </form>
+          <h3 className="cap">On this device</h3>
+          {!p.device ? (
+            <p className="hint">Start audio to give the device it plays on a preset of its own.</p>
+          ) : (
+            (() => {
+              const base = p.current.replace(/ \(edited\)$/, "");
+              const saved = !p.current.endsWith(" (edited)") && (flat || [...p.builtin, ...p.library].some((n) => n.name === base));
+              const on = p.device.rule === base;
+              return (
+                <>
+                  <label className={`device-rule${!saved && !on ? " is-disabled" : ""}`}>
+                    <span className="row-title">
+                      Load {base} whenever {p.device.name} plays
+                    </span>
+                    <input type="checkbox" role="switch" className="switch" checked={on} disabled={!saved && !on} onChange={(e) => p.onRule(e.target.checked ? base : null)} />
+                  </label>
+                  <p className="hint">
+                    {p.device.rule && !on ? (
+                      <>
+                        {p.device.name} loads {p.device.rule} now. Switching this on replaces it, or{" "}
+                        <button className="link" onClick={() => p.onRule(null)}>
+                          stop loading it
+                        </button>
+                        .
+                      </>
+                    ) : on && !saved ? (
+                      `It loads ${base} as saved, without this edit.`
+                    ) : saved ? (
+                      "Other devices keep whatever is loaded when you switch to them, unless they have one too."
+                    ) : (
+                      "Save the edit as a preset first: a device loads a saved preset."
+                    )}
+                  </p>
+                </>
+              );
+            })()
+          )}
+          <details className="fold">
+            <summary>Compare two presets blind</summary>
+          <form
+            className="compare-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const [a, b] = pair.map((n) => all.find((x) => x.name === n));
+              if (a && b && a !== b) p.onCompare(a, b);
+            }}
+          >
+            {[0, 1].map((i) => (
+              <select key={i} aria-label={i ? "Second preset" : "First preset"} value={pair[i]} onChange={(e) => setPair(i ? [pair[0], e.target.value] : [e.target.value, pair[1]])}>
+                {all.map((n) => (
+                  <option key={n.name}>{n.name}</option>
+                ))}
+              </select>
+            ))}
+            <button className="button" disabled={pair[0] === pair[1]}>
+              Start
+            </button>
+          </form>
+          <p className="hint">Plays the two as 1 and 2 in a random order, at the same loudness, so the louder one can't win by being louder.</p>
+          </details>
+          <details className="fold">
+            <summary>Import or copy</summary>
           <div className="popover-actions">
             <label className="button">
               Import file
@@ -634,55 +734,6 @@ export function PresetPicker(p: {
               {copied ? "Copied" : "Copy as text"}
             </button>
           </div>
-          {error && <p className="notice">{error}</p>}
-          <h3 className="cap">Compare blind</h3>
-          <form
-            className="compare-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const [a, b] = pair.map((n) => all.find((x) => x.name === n));
-              if (a && b && a !== b) p.onCompare(a, b);
-            }}
-          >
-            {[0, 1].map((i) => (
-              <select key={i} aria-label={i ? "Second preset" : "First preset"} value={pair[i]} onChange={(e) => setPair(i ? [pair[0], e.target.value] : [e.target.value, pair[1]])}>
-                {all.map((n) => (
-                  <option key={n.name}>{n.name}</option>
-                ))}
-              </select>
-            ))}
-            <button className="button" disabled={pair[0] === pair[1]}>
-              Start
-            </button>
-          </form>
-          <p className="hint">Plays the two as 1 and 2 in a random order, at the same loudness, so the louder one can't win by being louder.</p>
-          <h3 className="cap">On this device</h3>
-          {!p.device ? (
-            <p className="hint">Start audio to give the device it plays on a preset of its own.</p>
-          ) : (
-            (() => {
-              const base = p.current.replace(/ \(edited\)$/, "");
-              const saved = !p.current.endsWith(" (edited)") && (flat || [...p.builtin, ...p.library].some((n) => n.name === base));
-              const on = p.device.rule === base;
-              return (
-                <>
-                  <label className={`device-rule${!saved && !on ? " is-disabled" : ""}`}>
-                    <span className="row-title">
-                      Load {base} whenever {p.device.name} plays
-                    </span>
-                    <input type="checkbox" role="switch" className="switch" checked={on} disabled={!saved && !on} onChange={(e) => p.onRule(e.target.checked ? base : null)} />
-                  </label>
-                  <p className="hint">
-                    {p.device.rule && !on
-                      ? `${p.device.name} loads ${p.device.rule} now. Switching this on replaces it.`
-                      : !saved
-                        ? "Save the edit as a preset first: a device loads a saved preset."
-                        : "Other devices keep whatever is loaded when you switch to them, unless they have one too."}
-                  </p>
-                </>
-              );
-            })()
-          )}
           <p className="hint">
             Files and text in Equalizer APO format, the one Peace and AutoEq use. Your headphones' own correction lives in{" "}
             <button
@@ -696,6 +747,8 @@ export function PresetPicker(p: {
             </button>
             .
           </p>
+          </details>
+          {error && <p className="notice">{error}</p>}
         </div>
       )}
     </div>
@@ -782,6 +835,8 @@ export function Devices(p: {
   onLoadAutoEq(outputId: string, entry: AutoEqEntry): Promise<void>;
   /** Open the correction picker for this output on arrival (the Mixer's output strip sends people here). */
   openCorrection?: string;
+  /** Stop loading a preset into this channel when the output starts playing. */
+  onRule(outputId: string, channel: string): void;
   onEarTest(): void;
 }) {
   const virtual = p.detected?.id ?? p.source;
@@ -900,15 +955,32 @@ export function Devices(p: {
                 </svg>
                 <span className="row-order">{i + 1}</span>
                 <span className={`status-dot is-${state === "playing" ? "running" : state}`} role="img" aria-label={state} title={state === "offline" ? "Offline" : "Online"} />
-                <span className="row-title">{nameOf(o)}</span>
+                <span className="row-title">
+                  {nameOf(o)}
+                  {Object.entries(o.presets ?? {}).map(([key, name]) => (
+                    <small key={key}>
+                      Loads {name} on {key === "main" ? "Game" : key[0].toUpperCase() + key.slice(1)}{" "}
+                      <button className="link" onClick={() => p.onRule(o.id, key)}>
+                        Remove
+                      </button>
+                    </small>
+                  ))}
+                </span>
                 {state === "playing" && <span className="badge">Playing</span>}
                 {o.id === p.chosen ? (
                   <button className="link" onClick={() => p.onChoose(null)} title="Go back to the order of this list">
                     Unpin
                   </button>
                 ) : (
-                  state === "online" && (
-                    <button className="link" onClick={() => p.onChoose(o.id)} title="Play on this one now, whatever the order says">
+                  state === "online" && (p.running || virtual) && (
+                    <button
+                      className="link"
+                      onClick={() => {
+                        if (p.outputs.length > 1) p.onChoose(o.id); // with one output there is no order to overrule
+                        if (!p.running) p.onRunning(true);
+                      }}
+                      title="Play on this one now, whatever the order says"
+                    >
                       Play here
                     </button>
                   )
@@ -934,6 +1006,21 @@ export function Devices(p: {
             ? "In your order of preference: audio plays on the highest one that is online and moves when that changes."
             : "Only the first one plays."}
       </p>
+      <div className="actions actions-tight">
+        {p.running ? (
+          <button className="button" onClick={() => p.onRunning(false)}>
+            Stop
+          </button>
+        ) : (
+          <button className="button button-primary" disabled={!virtual || p.outputs.length === 0} onClick={() => p.onRunning(true)}>
+            Start
+          </button>
+        )}
+        <button className="button button-quiet" onClick={p.onRefresh}>
+          Refresh devices
+        </button>
+        {p.status.state === "reconnecting" && <span className="hint">{p.status.error}</span>}
+      </div>
       {doubled.length > 0 && (
         <p className="notice">
           Spatial sound is also switched on for {doubled.join(" and ")}. Sound that was already made spatial on the FreeSeries device goes
@@ -1005,21 +1092,6 @@ export function Devices(p: {
         </>
       )}
 
-      <div className="actions">
-        {p.running ? (
-          <button className="button" onClick={() => p.onRunning(false)}>
-            Stop
-          </button>
-        ) : (
-          <button className="button button-primary" disabled={!virtual || p.outputs.length === 0} onClick={() => p.onRunning(true)}>
-            Start
-          </button>
-        )}
-        <button className="button button-quiet" onClick={p.onRefresh}>
-          Refresh devices
-        </button>
-        {p.status.state === "reconnecting" && <span className="hint">{p.status.error}</span>}
-      </div>
     </div>
   );
 }
@@ -1366,6 +1438,9 @@ export function Mixer(p: {
   /** The headset the output belongs to, while it is switched on. */
   headset: HeadsetState | undefined;
   balance: number;
+  /** The EQ is off everywhere. */
+  bypass: boolean;
+  onEqOn(): void;
   setup: SetupApi;
   onBalance(balance: number): void;
   onChannel(key: string, next: SavedChannel): void;
@@ -1475,7 +1550,15 @@ export function Mixer(p: {
   const nextChannel = ["media", "chat"].find((key) => !p.channels.some((c) => c.key === key)) ?? null;
 
   return (
-    <div className="console">
+    <div className={`console${p.bypass ? " is-bypassed" : ""}`}>
+      {p.bypass && (
+        <p className="notice">
+          The EQ is off for every channel, headphone correction included.
+          <button className="link" onClick={p.onEqOn}>
+            Turn it on
+          </button>
+        </p>
+      )}
       <div className="strips">
         {p.channels.map((strip) => {
           const { key, label, device, deviceId: _, ...c } = strip;
@@ -1538,7 +1621,12 @@ export function Mixer(p: {
                     }}
                   >
                     <AppIcon apps={p.apps} name={name} path={apps.find((a) => a.name === name)!.path} />
-                    <span className="app-name">{name}</span>
+                    <span className="app-name" title={name}>{name}</span>
+                    {p.channels.length > 1 && (
+                      <svg className="grip" viewBox="0 0 10 16" aria-hidden="true">
+                        <path d="M3 3h.01M7 3h.01M3 8h.01M7 8h.01M3 13h.01M7 13h.01" />
+                      </svg>
+                    )}
                   </li>
                 ))}
                 {mine.length === 0 && <li className="strip-apps-empty">{p.channels.length > 1 ? "Drop apps here" : "Apps playing sound show up here"}</li>}
@@ -1614,6 +1702,7 @@ export function Mixer(p: {
       </div>
 
       {second && (
+        <div className="console-foot">
         <label className="crossfade">
           <span style={{ color: channelColor("main") }}>Game</span>
           <input
@@ -1629,6 +1718,8 @@ export function Mixer(p: {
           />
           <span style={{ color: channelColor(second.key) }}>{second.label}</span>
         </label>
+        <p className="hint">Drag an app onto another channel to give it that volume and EQ.</p>
+        </div>
       )}
       {error && <p className="notice">{error}</p>}
     </div>

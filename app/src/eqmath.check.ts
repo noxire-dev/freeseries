@@ -2,7 +2,7 @@
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb } from "./eqmath.ts";
 import { FLAT, followOutput, migrate } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
-import { adoptRenamed, sameDevice } from "./devices.ts";
+import { adoptRenamed, sameDevice, shortName } from "./devices.ts";
 
 const near = (actual: number, expected: number, what: string) => {
   if (Math.abs(actual - expected) >= 0.1) throw new Error(`${what}: got ${actual.toFixed(2)}, expected ${expected}`);
@@ -180,6 +180,15 @@ if (!sameDevice("Microphone (7- Arctis Nova Pro Wireless)", "Microphone (8- Arct
 if (sameDevice("Microphone (8- Arctis Nova Pro Wireless)", "Headphones (8- Arctis Nova Pro Wireless)")) throw new Error("mic is not headphones");
 const counted = adoptRenamed([{ id: "wasapi:{7}", name: "Headphones (7- Arctis Nova Pro Wireless)" }], [{ id: "wasapi:{8}", name: "Headphones (8- Arctis Nova Pro Wireless)", channels: 2, sampleRate: 48000 }]);
 if (counted[0].id !== "wasapi:{8}" || counted[0].name !== "Headphones (8- Arctis Nova Pro Wireless)") throw new Error(`counter adoption: ${JSON.stringify(counted)}`);
+// A monitor goes by its own name, not its graphics driver's; everything else by the bracketed part,
+// because Windows translates the part before it ("Speakers", "Hoparlör").
+for (const [full, short] of [
+  ["Odyssey G65B (NVIDIA High Definition Audio)", "Odyssey G65B"],
+  ["DELL U2720Q (2- AMD High Definition Audio Device)", "DELL U2720Q"],
+  ["LG TV (Intel(R) Display Audio)", "LG TV"],
+  ["Headphones (8- Arctis Nova Pro Wireless)", "Arctis Nova Pro Wireless"],
+  ["Hoparlör (Realtek(R) Audio)", "Realtek(R) Audio"],
+]) if (shortName(full) !== short) throw new Error(`shortName("${full}") = "${shortName(full)}"`);
 console.log("devices ok");
 
 // Ear test: ISO 226 says a typical ear needs more level in the bass at 60 phon; the staircase closes in

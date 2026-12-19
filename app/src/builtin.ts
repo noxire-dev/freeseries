@@ -17,12 +17,12 @@ const hs = (fc: number, gainDb: number): Band => ({ kind: "highShelf", fc, gainD
  */
 const STARTERS: NamedPreset[] = [
   // Less rumble to mask them, more of the 2-5 kHz range where footsteps and reloads live.
-  { name: "Footsteps", preset: { preampDb: -4.7, bands: [ls(110, -4), pk(250, -2, 1), pk(2500, 4, 1.2), pk(4500, 3, 1.5), hs(9000, 1.5)] } },
-  { name: "Bass boost", preset: { preampDb: -6, bands: [ls(90, 6), pk(250, -1.5, 1)] } },
+  { name: "Footsteps", about: "less rumble, clearer steps", preset: { preampDb: -4.7, bands: [ls(110, -4), pk(250, -2, 1), pk(2500, 4, 1.2), pk(4500, 3, 1.5), hs(9000, 1.5)] } },
+  { name: "Bass boost", about: "more low end", preset: { preampDb: -6, bands: [ls(90, 6), pk(250, -1.5, 1)] } },
   // Thins out the boxy low mids and lifts consonants, for calls, streams and dialogue.
-  { name: "Voice clarity", preset: { preampDb: -3.5, bands: [ls(120, -3), pk(300, -2, 1), pk(3000, 3.5, 1), hs(8000, 1)] } },
+  { name: "Voice clarity", about: "clearer speech", preset: { preampDb: -3.5, bands: [ls(120, -3), pk(300, -2, 1), pk(3000, 3.5, 1), hs(8000, 1)] } },
   // Ears lose bass and treble first at low volume; this puts some back.
-  { name: "Late night", preset: { preampDb: -4, bands: [ls(80, 4), pk(1000, -1, 0.8), hs(8000, 3)] } },
+  { name: "Late night", about: "fuller at low volume", preset: { preampDb: -4, bands: [ls(80, 4), pk(1000, -1, 0.8), hs(8000, 3)] } },
 ];
 
 /**
@@ -37,6 +37,6 @@ const STARTERS: NamedPreset[] = [
  */
 export const BUILTIN: NamedPreset[] = [
   ...STARTERS,
-  { name: "PSense Game", preset: { preampDb: -4.5, bands: graphic([2.2, 4.5, -2, -2.2, -0.6, -0.3, 2.5, 0.1, 3.3, 1.3]) } },
-  { name: "PSense Media", preset: { preampDb: -6.1, bands: graphic([5, 5.5, -2.4, -1.6, -1.1, -0.6, 2.1, -0.3, 2.9, 1.8]) } },
+  { name: "PSense Game", about: "Arctis Nova Pro, games", preset: { preampDb: -4.5, bands: graphic([2.2, 4.5, -2, -2.2, -0.6, -0.3, 2.5, 0.1, 3.3, 1.3]) } },
+  { name: "PSense Media", about: "Arctis Nova Pro, music", preset: { preampDb: -6.1, bands: graphic([5, 5.5, -2.4, -1.6, -1.1, -0.6, 2.1, -0.3, 2.9, 1.8]) } },
 ];

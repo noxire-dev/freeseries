@@ -4,7 +4,12 @@ import type { EarPoint } from "./eartest.ts";
 import { DEFAULT_SCREEN } from "./screen.ts";
 import type { ScreenSettings } from "./screen.ts";
 
-export interface NamedPreset { name: string; preset: Preset }
+export interface NamedPreset {
+  name: string;
+  preset: Preset;
+  /** What a built-in one does, in a few words. */
+  about?: string;
+}
 
 /** One of the user's real outputs. The only EQ that belongs to it is the one that fixes the device itself. */
 export interface SavedOutput {
