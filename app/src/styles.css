@@ -216,6 +216,18 @@ a,
   background: var(--raise);
 }
 
+.nav-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0 -3px; /* centred over the 10px colour squares of the channels */
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .nav-label {
   flex: none;
 }

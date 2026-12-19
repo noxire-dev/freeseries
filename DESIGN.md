@@ -242,7 +242,7 @@ A hue appears on: the 10px swatch beside the channel's name (rail, toolbar title
 
 A fixed window frame: a 208px rail on the left (Rail tone, 1px Line on its right edge) and a main column with a 56px toolbar (1px Line below) over the work area. The window has its own title bar; the toolbar is the drag region and ends in three 46px window controls.
 
-The rail, top to bottom: the wordmark (14px/650) with an amber "dev" tag when applicable, and one 18x5px rounded colour code per set-up channel; Mixer (home); one entry per channel with its swatch and current preset name right-aligned in Faint; Mic with its swatch and on/off state; a 1px rule; Devices and Plugins. Settings sits at the rail bottom. Under a top hairline, the Playing-on status block: a label with an 8px round status dot, then the output name in 13px/500.
+The rail, top to bottom: the wordmark (14px/650) with an amber "dev" tag when applicable, and one 18x5px rounded colour code per set-up channel; Mixer (home). Pages without a hue (Mixer, Devices, Plugins, Settings) carry a 16px line icon in currentColor where the swatch would be, so every row starts with a mark; one entry per channel with its swatch and current preset name right-aligned in Faint; Mic with its swatch and the microphone in use, or off; a 1px rule; Devices and Plugins. Settings sits at the rail bottom. Under a top hairline, the Playing-on status block: a label with an 8px round status dot, then the output name in 13px/500.
 
 Presets are not a page. They live in the channel page's toolbar preset picker; each Mixer strip's preset button opens the same picker.
 

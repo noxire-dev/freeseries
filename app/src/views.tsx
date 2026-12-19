@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
 import EqGraph from "./EqGraph";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, totalGainDb } from "./eqmath";
-import { isCable, isCableInput, isVirtualDevice, shortName } from "./devices";
+import { isBroadcast, isCable, isCableInput, isVirtualDevice, shortName } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
 import type { EarAnswer, EarPoint } from "./eartest";
 import { freeName, reservedName } from "./store";
@@ -848,6 +848,100 @@ function CorrectionPicker(p: { autoEq: AutoEqApi; current: NamedPreset | null; o
   );
 }
 
+/**
+ * Devices in order of preference, for what you listen on and what you talk into: drag a row or use its
+ * arrows, pin one to use it whatever the order says, remove it.
+ */
+function DeviceOrder<T extends { id: string; name: string }>(p: {
+  items: T[];
+  nameOf(item: T): string;
+  stateOf(item: T): "active" | "online" | "offline";
+  onItems(items: T[]): void;
+  chosen: string | null;
+  /** Greyed: it won't be used, because switching is off. */
+  unused(item: T): boolean;
+  /** The badge on the one in use, and the button that pins another. */
+  active: string;
+  use: string;
+  useTitle: string;
+  canUse: boolean;
+  onUse(item: T): void;
+  onUnpin(): void;
+  detail?(item: T): React.ReactNode;
+}) {
+  const [drag, setDrag] = useState<number | null>(null);
+  const [over, setOver] = useState<number | null>(null);
+  const move = (from: number, to: number) => {
+    const next = [...p.items];
+    next.splice(to, 0, ...next.splice(from, 1));
+    p.onItems(next);
+  };
+  return (
+    <ol className="group" onDragLeave={(e) => e.currentTarget.contains(e.relatedTarget as Node) || setOver(null)}>
+      {p.items.map((o, i) => {
+        const state = p.stateOf(o);
+        const name = p.nameOf(o);
+        return (
+          <li
+            key={o.id}
+            className={`row row-draggable${drag === i ? " is-dragging" : ""}${over === i && drag !== null && drag !== i ? (drag < i ? " is-over-below" : " is-over-above") : ""}${p.unused(o) ? " is-unused" : ""}`}
+            draggable
+            onDragStart={(e) => {
+              setDrag(i);
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", o.id);
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              setOver(i);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (drag !== null && drag !== i) move(drag, i);
+            }}
+            onDragEnd={() => {
+              setDrag(null);
+              setOver(null);
+            }}
+          >
+            <svg className="grip" viewBox="0 0 10 16" aria-hidden="true">
+              <path d="M3 3h.01M7 3h.01M3 8h.01M7 8h.01M3 13h.01M7 13h.01" />
+            </svg>
+            <span className="row-order">{i + 1}</span>
+            <span className={`status-dot is-${state === "active" ? "running" : state}`} role="img" aria-label={state === "active" ? p.active : state} title={state === "offline" ? "Offline" : "Online"} />
+            <span className="row-title">
+              {name}
+              {p.detail?.(o)}
+            </span>
+            {state === "active" && <span className="badge">{p.active}</span>}
+            {o.id === p.chosen ? (
+              <button className="link" onClick={p.onUnpin} title="Go back to the order of this list">
+                Unpin
+              </button>
+            ) : (
+              state === "online" && p.canUse && (
+                <button className="link" onClick={() => p.onUse(o)} title={p.useTitle}>
+                  {p.use}
+                </button>
+              )
+            )}
+            <button className="icon-button" onClick={() => move(i, i - 1)} disabled={i === 0} aria-label={`Move ${name} up`} title="Prefer this one more">
+              <svg viewBox="0 0 12 12"><path d="M2.5 7.5 6 4l3.5 3.5" /></svg>
+            </button>
+            <button className="icon-button" onClick={() => move(i, i + 1)} disabled={i === p.items.length - 1} aria-label={`Move ${name} down`} title="Prefer this one less">
+              <svg viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
+            </button>
+            <button className="icon-button is-danger" onClick={() => p.onItems(p.items.filter((x) => x.id !== o.id))} aria-label={`Remove ${name}`} title="Remove">
+              <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+            </button>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export function Devices(p: {
   devices: Device[];
   detected: Device | undefined;
@@ -901,14 +995,6 @@ export function Devices(p: {
   const first = pinned ?? p.outputs[0]?.id;
   // The correction belongs to what you listen on: the output playing, else the one that would.
   const corrected = p.outputs.find((o) => o.id === (picking ?? p.activeId ?? first));
-  // Reordering: drag a row, or use its arrow buttons (keyboard and screen readers).
-  const [drag, setDrag] = useState<number | null>(null);
-  const [over, setOver] = useState<number | null>(null);
-  const move = (from: number, to: number) => {
-    const next = [...p.outputs];
-    next.splice(to, 0, ...next.splice(from, 1));
-    p.onOutputs(next);
-  };
 
   return (
     <div className="page">
@@ -962,81 +1048,33 @@ export function Devices(p: {
 
       <h2>You listen on</h2>
       {p.outputs.length > 0 && (
-        <ol className="group" onDragLeave={(e) => e.currentTarget.contains(e.relatedTarget as Node) || setOver(null)}>
-          {p.outputs.map((o, i) => {
-            const state = o.id === p.activeId ? "playing" : online(o) ? "online" : "offline";
-            return (
-              <li
-                key={o.id}
-                className={`row row-draggable${drag === i ? " is-dragging" : ""}${over === i && drag !== null && drag !== i ? (drag < i ? " is-over-below" : " is-over-above") : ""}${!p.autoSwitch && o.id !== first ? " is-unused" : ""}`}
-                draggable
-                onDragStart={(e) => {
-                  setDrag(i);
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", o.id);
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  setOver(i);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (drag !== null && drag !== i) move(drag, i);
-                }}
-                onDragEnd={() => {
-                  setDrag(null);
-                  setOver(null);
-                }}
-              >
-                <svg className="grip" viewBox="0 0 10 16" aria-hidden="true">
-                  <path d="M3 3h.01M7 3h.01M3 8h.01M7 8h.01M3 13h.01M7 13h.01" />
-                </svg>
-                <span className="row-order">{i + 1}</span>
-                <span className={`status-dot is-${state === "playing" ? "running" : state}`} role="img" aria-label={state} title={state === "offline" ? "Offline" : "Online"} />
-                <span className="row-title">
-                  {nameOf(o)}
-                  {Object.entries(o.presets ?? {}).map(([key, name]) => (
-                    <small key={key}>
-                      Loads {name} on {key === "main" ? "Game" : key[0].toUpperCase() + key.slice(1)}{" "}
-                      <button className="link" onClick={() => p.onRule(o.id, key)}>
-                        Remove
-                      </button>
-                    </small>
-                  ))}
-                </span>
-                {state === "playing" && <span className="badge">Playing</span>}
-                {o.id === p.chosen ? (
-                  <button className="link" onClick={() => p.onChoose(null)} title="Go back to the order of this list">
-                    Unpin
-                  </button>
-                ) : (
-                  state === "online" && (p.running || virtual) && (
-                    <button
-                      className="link"
-                      onClick={() => {
-                        if (p.outputs.length > 1) p.onChoose(o.id); // with one output there is no order to overrule
-                        if (!p.running) p.onRunning(true);
-                      }}
-                      title="Play on this one now, whatever the order says"
-                    >
-                      Play here
-                    </button>
-                  )
-                )}
-                <button className="icon-button" onClick={() => move(i, i - 1)} disabled={i === 0} aria-label={`Move ${o.name} up`} title="Prefer this one more">
-                  <svg viewBox="0 0 12 12"><path d="M2.5 7.5 6 4l3.5 3.5" /></svg>
+        <DeviceOrder
+          items={p.outputs}
+          nameOf={nameOf}
+          stateOf={(o) => (o.id === p.activeId ? "active" : online(o) ? "online" : "offline")}
+          onItems={p.onOutputs}
+          chosen={p.chosen}
+          unused={(o) => !p.autoSwitch && o.id !== first}
+          active="Playing"
+          use="Play here"
+          useTitle="Play on this one now, whatever the order says"
+          canUse={p.running || !!virtual}
+          onUse={(o) => {
+            if (p.outputs.length > 1) p.onChoose(o.id); // with one output there is no order to overrule
+            if (!p.running) p.onRunning(true);
+          }}
+          onUnpin={() => p.onChoose(null)}
+          detail={(o) =>
+            Object.entries(o.presets ?? {}).map(([key, name]) => (
+              <small key={key}>
+                Loads {name} on {key === "main" ? "Game" : key[0].toUpperCase() + key.slice(1)}{" "}
+                <button className="link" onClick={() => p.onRule(o.id, key)}>
+                  Remove
                 </button>
-                <button className="icon-button" onClick={() => move(i, i + 1)} disabled={i === p.outputs.length - 1} aria-label={`Move ${o.name} down`} title="Prefer this one less">
-                  <svg viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
-                </button>
-                <button className="icon-button is-danger" onClick={() => p.onOutputs(p.outputs.filter((x) => x.id !== o.id))} aria-label={`Remove ${o.name}`} title="Remove">
-                  <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
+              </small>
+            ))
+          }
+        />
       )}
       <p className="hint hint-below">
         {p.outputs.length === 0
@@ -1930,6 +1968,10 @@ export function Mic(p: {
   /** VB-CABLE's input, when the cable is installed. */
   cable: Device | undefined;
   mic: SavedMic;
+  /** The one the mic path uses, or would: first in the list that is there. */
+  inUse: string | null;
+  /** The headset's model name while it is switched off: Windows still lists its mic. */
+  headsetAway: string | null;
   status: MicSnapshot;
   level(): Promise<number>;
   onMic(mic: SavedMic): void;
@@ -1940,7 +1982,9 @@ export function Mic(p: {
   onAnalysing(on: boolean): void;
 }) {
   const mics = p.mics.filter((d) => !isCable(d)); // the cable's own output is what apps listen to, not a mic to clean
-  const missing = p.mic.device !== null && !mics.some((d) => d.id === p.mic.device);
+  const nameOf = (m: { id: string; name: string }) => mics.find((d) => d.id === m.id)?.name ?? m.name;
+  const online = (m: { id: string; name: string }) => mics.some((d) => d.id === m.id) && !(p.headsetAway && nameOf(m).includes(p.headsetAway));
+  const available = mics.filter((d) => !p.mic.list.some((m) => m.id === d.id));
   const running = p.mic.on && p.status.running && !p.status.error;
   const [peak, setPeak] = useState(0);
   useEffect(() => {
@@ -1970,36 +2014,61 @@ export function Mic(p: {
       </div>
     );
   }
-  const broadcast = mics.find((d) => d.id === p.mic.device)?.name.includes("NVIDIA Broadcast");
+  const broadcast = isBroadcast(mics.find((d) => d.id === p.inUse)?.name);
   return (
-    <div className="page">
-      <div className="mic-top">
-        <ul className="group">
+    <div className="page page-wide">
+      <h2>You talk into</h2>
+      {p.mic.list.length > 0 && (
+        <DeviceOrder
+          items={p.mic.list}
+          nameOf={(m) => shortName(nameOf(m)) || "Unknown microphone"}
+          stateOf={(m) => (m.id === p.inUse && running ? "active" : online(m) ? "online" : "offline")}
+          onItems={(list) => p.onMic({ ...p.mic, list, chosen: list.some((m) => m.id === p.mic.chosen) ? p.mic.chosen : null, on: p.mic.on && list.length > 0 })}
+          chosen={p.mic.chosen}
+          unused={(m) => !p.mic.autoSwitch && m.id !== p.inUse}
+          active="In use"
+          use="Use this"
+          useTitle="Talk into this one now, whatever the order says"
+          canUse={p.mic.list.length > 1}
+          onUse={(m) => p.onMic({ ...p.mic, chosen: m.id })}
+          onUnpin={() => p.onMic({ ...p.mic, chosen: null })}
+        />
+      )}
+      <p className="hint hint-below">
+        {p.mic.list.length === 0
+          ? "Add the microphone you talk into."
+          : p.mic.list.length === 1
+            ? available.length > 0 && "Add a second one to fall back on when this one is off or unplugged."
+            : p.mic.autoSwitch
+              ? "In your order of preference. When one is switched off or unplugged, the next one goes live by itself."
+              : "Only the first one is used."}
+      </p>
+      {p.mic.list.length > 1 && (
+        <ul className="group group-below">
           <li>
             <label className="row">
-              <span className="row-title">
-                Microphone
-                <small>What FreeSeries listens to</small>
-              </span>
-              <select
-                value={p.mic.device ?? ""}
-                onChange={(e) => {
-                  const device = e.target.value || null;
-                  // NVIDIA Broadcast has already removed the noise: RNNoise on top only adds its own artefacts.
-                  const nvidia = mics.find((d) => d.id === device)?.name.includes("NVIDIA Broadcast");
-                  p.onMic({ ...p.mic, device, ...(nvidia && { strength: 0 }) });
-                }}
-              >
-                <option value="">Choose a microphone</option>
-                {mics.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {shortName(d.name)}
-                  </option>
-                ))}
-                {missing && <option value={p.mic.device ?? ""}>Not plugged in</option>}
-              </select>
+              <span className="row-title">Switch microphones automatically</span>
+              <input type="checkbox" role="switch" className="switch" checked={p.mic.autoSwitch} onChange={(e) => p.onMic({ ...p.mic, autoSwitch: e.target.checked })} />
             </label>
           </li>
+        </ul>
+      )}
+      {available.length > 0 && (
+        <ul className="group group-below">
+          {available.map((d) => (
+            <li key={d.id} className="row">
+              <span className="row-title">{shortName(d.name)}</span>
+              <button className="link" onClick={() => p.onMic({ ...p.mic, list: [...p.mic.list, { id: d.id, name: d.name }] })}>
+                Add
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h2>Your voice</h2>
+      <div className="mic-top">
+        <ul className="group">
           <li>
             <label className="row">
               <span className="row-title">
@@ -2011,12 +2080,13 @@ export function Mic(p: {
                 min={0}
                 max={1}
                 step={0.05}
-                value={p.mic.strength}
+                disabled={broadcast}
+                value={broadcast ? 0 : p.mic.strength}
                 onChange={(e) => p.onMic({ ...p.mic, strength: e.target.valueAsNumber })}
                 onDoubleClick={() => p.onMic({ ...p.mic, strength: 1 })}
                 title="Double-click for all of it"
               />
-              <output>{p.mic.strength === 0 ? "Off" : `${Math.round(p.mic.strength * 100)} %`}</output>
+              <output>{broadcast || p.mic.strength === 0 ? "Off" : `${Math.round(p.mic.strength * 100)} %`}</output>
             </label>
           </li>
           <li>
@@ -2051,7 +2121,7 @@ export function Mic(p: {
 
         <section className="mic-level" aria-label="Your voice">
           <div className="mic-level-head">
-            <span className="cap">Your voice, leaving</span>
+            <span className="cap">Level</span>
             <b>{running ? (db <= METER_FLOOR_DB ? "Silent" : `${Math.round(db)} dBFS`) : "Off"}</b>
           </div>
           <span className="meter meter-wide" role="meter" aria-label="Mic level" aria-valuemin={METER_FLOOR_DB} aria-valuemax={0} aria-valuenow={Math.round(db)}>
@@ -2062,13 +2132,12 @@ export function Mic(p: {
               <>
                 In Discord and your games, pick <strong>FreeSeries Mic</strong> as the microphone. Never pick “FreeSeries Mic Feed”.
               </>
-            ) : p.mic.device ? (
+            ) : p.inUse ? (
               "Switch the mic on at the top, then pick FreeSeries Mic as the microphone in Discord and your games."
             ) : (
-              "Choose the microphone you talk into first."
+              "Add the microphone you talk into first."
             )}
           </p>
-          {broadcast && p.mic.strength > 0 && <p className="notice">NVIDIA Broadcast already removes the noise on your graphics card. Set Remove background noise to Off so the voice isn't cleaned twice.</p>}
           {p.mic.on && p.status.error && <p className="notice">{p.status.error}</p>}
         </section>
       </div>

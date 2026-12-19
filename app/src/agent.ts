@@ -3,6 +3,7 @@
 // edit goes down the same path as a click in the UI.
 
 import type { Band, Kind, Preset } from "./api";
+import { isBroadcast } from "./devices.ts";
 import { reservedName } from "./store.ts";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, frequencies, totalGainDb } from "./eqmath.ts";
 
@@ -361,6 +362,7 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
       if (!Object.keys(change).length) throw new ToolError("nothing to change: give strength and/or bands");
       host.setMic(change);
       const eq = change.eq ?? mic.eq;
+      if (change.strength && isBroadcast(mic.device ?? undefined)) return { noise_removal_strength: 0, note: "Saved for the other mics. NVIDIA Broadcast already removes the noise, so FreeSeries leaves this one alone.", eq: describe(eq), loudest_point_db: tidy(round(peakDb(eq))) };
       return { noise_removal_strength: change.strength ?? mic.strength, eq: describe(eq), loudest_point_db: tidy(round(peakDb(eq))) };
     }
     case "set_eq": {

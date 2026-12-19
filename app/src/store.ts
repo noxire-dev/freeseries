@@ -1,5 +1,6 @@
 import type { Preset } from "./api";
 import { BUILTIN } from "./builtin.ts";
+import { isBroadcast } from "./devices.ts";
 import type { EarPoint } from "./eartest.ts";
 import { DEFAULT_SCREEN } from "./screen.ts";
 import type { ScreenSettings } from "./screen.ts";
@@ -25,9 +26,12 @@ export interface SavedOutput {
 
 /** The microphone path: which mic, whether it runs, and whether its background noise is removed. */
 export interface SavedMic {
-  device: string | null;
-  /** The mic's name when it was last listed, so a re-detected headset (new id, "8-" for "7-") is found again. */
-  deviceName?: string;
+  /** The mics to use, most preferred first. Names as last listed, so a re-detected headset (new id, "8-" for "7-") is found again. */
+  list: { id: string; name: string }[];
+  /** One pinned by hand, ahead of the order, until it is unpinned. */
+  chosen: string | null;
+  /** Move to the next mic when one goes away. Off: only the first is ever used. */
+  autoSwitch: boolean;
   on: boolean;
   /** How much background noise is removed, 0 to 1. */
   strength: number;
@@ -92,7 +96,7 @@ export interface SettingsStore {
   save(saved: Saved): void;
 }
 
-const EMPTY: Saved = { source: null, outputs: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, bypass: false, loud: false, library: [], assignments: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { device: null, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
+const EMPTY: Saved = { source: null, outputs: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, bypass: false, loud: false, library: [], assignments: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {
@@ -176,14 +180,21 @@ export function followOutput(channels: Record<string, SavedChannel>, rules: Reco
   return Object.keys(next).some((k) => next[k] !== channels[k]) ? { channels: next, library } : null;
 }
 
+/** Mic settings from older versions. 0.3.x had a switch for the noise, and until 2026-12-20 there was one mic, not a list. */
+export function migrateMic(raw: Record<string, any>): Partial<SavedMic> {
+  const { suppress, device, deviceName, ...mic } = raw;
+  if (suppress !== undefined) mic.strength = suppress ? 1 : 0;
+  if (mic.list) return mic;
+  if (isBroadcast(deviceName) && mic.strength === 0) mic.strength = 1; // set by us for that mic, not by the person
+  return { ...mic, list: device ? [{ id: device, name: deviceName ?? "" }] : [] };
+}
+
 export function localSettings(key = "freeseries"): SettingsStore {
   return {
     load() {
       try {
         const raw = migrate(JSON.parse(localStorage.getItem(key) ?? "{}"));
-        const mic = { ...EMPTY.mic, ...raw.mic };
-        const old = raw.mic as { suppress?: boolean } | undefined;
-        if (old && "suppress" in old) mic.strength = old.suppress ? 1 : 0; // 0.3.x had a switch
+        const mic = { ...EMPTY.mic, ...migrateMic(raw.mic ?? {}) };
         return { ...EMPTY, ...raw, mic, channels: nameCustomFlat(raw.channels ?? {}), library: ownNames(raw.library ?? []) };
       } catch {
         return EMPTY; // unreadable settings start fresh rather than block the app

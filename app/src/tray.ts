@@ -17,6 +17,9 @@ export interface TrayState {
   sound: string;
   bypass: boolean;
   running: boolean;
+  /** The mics to choose from, in order, and the one in use. */
+  mics: { id: string; name: string }[];
+  micInUse?: string | null;
   /** null when there is no cable or no microphone picked: nothing to switch on. */
   micOn: boolean | null;
 }
@@ -27,6 +30,7 @@ export function trayMenu(s: TrayState): TrayItem[] {
   if (s.outputs.length) items.push({ id: "outputs", label: "Play on", items: s.outputs.map((o) => ({ id: `output:${o.id}`, label: o.name, checked: o.id === s.listening })) });
   if (s.sounds.length) items.push({ id: "sounds", label: "Game preset", items: s.sounds.map((n) => ({ id: `sound:${n}`, label: n, checked: n === s.sound.replace(/ \(edited\)$/, "") })) });
   items.push({ id: "bypass", label: "EQ on", checked: !s.bypass });
+  if (s.micOn !== null && s.mics.length > 1) items.push({ id: "mics", label: "Talk into", items: s.mics.map((m) => ({ id: `usemic:${m.id}`, label: m.name, checked: m.id === s.micInUse })) });
   if (s.micOn !== null) items.push({ id: "mic", label: "Mic on", checked: s.micOn });
   items.push({ id: "running", label: "Audio processing", checked: s.running });
   return items;

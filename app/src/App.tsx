@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentApi, HeadsetApi, HeadsetFeatures, HeadsetState, AppsApi, AutoEqApi, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
 import { trayMenu, trayPick } from "./tray";
-import { adoptRenamed, findVirtualDevice, sameDevice, isCable, isCableInput, isCableUnnamed, shortName, virtualChannels } from "./devices";
+import { adoptRenamed, findVirtualDevice, isBroadcast, isCable, isCableInput, isCableUnnamed, pickMic, shortName, virtualChannels } from "./devices";
 import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
 import { useScreen } from "./screen";
@@ -13,6 +13,14 @@ import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, Prese
 
 /** "channel" is the EQ page of the channel in `editingKey`: its sound, its presets, its switches. */
 type View = "mixer" | "channel" | "devices" | "ear" | "mic" | "plugins" | "settings" | "log" | "setup";
+
+/** The pages without a channel colour get a drawing in its place, so every row in the rail starts with something to find it by. */
+const NAV_ICONS = {
+  mixer: "M3.5 2v5M3.5 10v4M8 2v2M8 7v7M12.5 2v7M12.5 12v2M1.75 8.5h3.5M6.25 5.5h3.5M10.75 10.5h3.5",
+  devices: "M2.5 11V8a5.5 5.5 0 0 1 11 0v3M2.5 9.5h2v4h-2zM11.5 9.5h2v4h-2z",
+  plugins: "M5.5 2v3.5M10.5 2v3.5M3.5 5.5h9V8a4.5 4.5 0 0 1-9 0zM8 12.5V15",
+  settings: "M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4",
+};
 
 const TITLES: Partial<Record<View, string>> = { mixer: "Mixer", devices: "Devices", ear: "Ear test", mic: "Mic", plugins: "Plugins", settings: "Settings", log: "Log", setup: "Set up FreeSeries" };
 /** Pages reached from Settings keep it lit in the sidebar. */
@@ -130,27 +138,31 @@ export default function App(p: {
   // "Hear yourself" plays on the output in use, or the first one when the engine is not running.
   const listening = status.state === "running" ? status.output : (outputs.find((o) => o.id === chosenOutput) ?? outputs[0])?.id;
   const monitor = mic.monitor ? listening ?? null : null;
+  const headsetAway = headset?.online === false && headset.model ? headset.model.replace(/ Wireless$/, "") : null;
+  const micInUse = pickMic(mic, mics, headsetAway);
+  const micName = mics.find((d) => d.id === micInUse)?.name ?? mic.list.find((m) => m.id === micInUse)?.name;
+  const strength = isBroadcast(micName) ? 0 : mic.strength;
   useEffect(() => {
-    const route = mic.on && mic.device && cable ? { from: mic.device, into: cable.id, monitor } : null;
+    const route = mic.on && micInUse && cable ? { from: micInUse, into: cable.id, monitor } : null;
     p.mic.setMic(route).catch((e) => setMicStatus({ running: false, error: String(e) }));
-  }, [p.mic, mic.on, mic.device, cable?.id, monitor]);
+  }, [p.mic, mic.on, micInUse, cable?.id, monitor]);
   // The headset re-detected over USB comes back as a new mic ("8-" for "7-"); the old id stays
   // listed by Windows as unplugged and fails to open for ever. Follow it by name, and re-list the
   // mics whenever the path reports an error so that happens without a restart.
   useEffect(() => {
-    const listed = mics.find((d) => d.id === mic.device);
-    if (listed) {
-      if (listed.name !== mic.deviceName) setMicSettings((m) => ({ ...m, deviceName: listed.name }));
-      return;
-    }
-    const was = mic.deviceName;
-    const same = mic.device && was ? mics.find((d) => !isCable(d) && sameDevice(d.name, was)) : undefined;
-    if (same) setMicSettings((m) => ({ ...m, device: same.id, deviceName: same.name }));
+    const found = mics.filter((d) => !isCable(d));
+    const list = adoptRenamed(mic.list, found).map((m) => {
+      const name = found.find((d) => d.id === m.id)?.name;
+      return name && name !== m.name ? { ...m, name } : m;
+    });
+    if (list.every((m, i) => m === mic.list[i])) return;
+    const was = mic.list.findIndex((m) => m.id === mic.chosen);
+    setMicSettings((m) => ({ ...m, list, chosen: was < 0 ? m.chosen : list[was].id }));
   }, [mics]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (micStatus.error) p.mic.listMics().then(setMics, () => {});
   }, [p.mic, micStatus.error]);
-  useEffect(() => void p.mic.setStrength(mic.strength).catch(() => {}), [p.mic, mic.strength]);
+  useEffect(() => void p.mic.setStrength(strength).catch(() => {}), [p.mic, strength]);
   useEffect(() => void p.mic.setVolume(mic.volumeDb).catch(() => {}), [p.mic, mic.volumeDb]);
   useEffect(() => void p.mic.setEq(mic.eq).catch(() => {}), [p.mic, mic.eq]);
   useEffect(() => {
@@ -160,9 +172,10 @@ export default function App(p: {
     const poll = setInterval(check, 1000);
     return () => clearInterval(poll);
   }, [p.mic, mic.on]);
+  // At the start too: which mics are there decides which one is used.
   useEffect(() => {
-    if (view === "mic") p.mic.listMics().then(setMics, () => {});
-  }, [p.mic, view]);
+    if (view === "mic" || mic.on) p.mic.listMics().then(setMics, () => {});
+  }, [p.mic, view, mic.on]);
   useEffect(() => void p.hotkeys.setEnabled(hotkeysOn).then(setRefused, () => {}), [p.hotkeys, hotkeysOn]);
 
   // The virtual device is found by name; `source` only matters when that fails and the user picked one.
@@ -201,10 +214,10 @@ export default function App(p: {
   const latest = useRef({ planned, plannedChannels });
   latest.current = { planned, plannedChannels };
   const activeNow = status.state === "running" ? status.output : undefined;
-  // Off the first output, or the mic failing: Windows may have re-detected the device under a new
+  // Off the first output or the first mic, or the mic failing: Windows may have re-detected the device under a new
   // id, which only a fresh list shows. Looked for every 5 s until it is back, not only on a change
   // of error (2026-11-16 council: the first error came before the new id was listed, then none).
-  const searching = (running && !!ordered[0] && activeNow !== ordered[0].id) || (mic.on && !!micStatus.error);
+  const searching = (running && !!ordered[0] && activeNow !== ordered[0].id) || (mic.on && (!!micStatus.error || (mic.autoSwitch && micInUse !== (mic.chosen ?? mic.list[0]?.id))));
   useEffect(() => {
     if (!searching) return;
     const look = setInterval(() => {
@@ -388,7 +401,9 @@ export default function App(p: {
     sound: mainSound.presetName,
     bypass,
     running,
-    micOn: cable && mic.device ? mic.on : null,
+    mics: mic.list.map((m) => ({ id: m.id, name: shortName(m.name) })),
+    micInUse,
+    micOn: cable && micInUse ? mic.on : null,
   });
   const trayKey = JSON.stringify(trayItems);
   useEffect(() => void p.tray.setMenu(JSON.parse(trayKey)).catch(() => {}), [p.tray, trayKey]);
@@ -400,6 +415,7 @@ export default function App(p: {
       const named = loadable.find((n) => n.name === value);
       if (named && channels[0] && !testing) loadPreset(channels[0].key, named);
     } else if (kind === "bypass") toggleBypass();
+    else if (kind === "usemic") setMicSettings((m) => ({ ...m, chosen: value }));
     else if (kind === "mic") setMicSettings((m) => ({ ...m, on: !m.on }));
     else if (kind === "running") setRunning(!running);
   };
@@ -469,7 +485,7 @@ export default function App(p: {
     },
     mic: async () => {
       const list = (await p.mic.listMics().catch(() => [])).filter((d) => !isCable(d));
-      return { cable: !!cable, on: mic.on, running: micStatus.running, error: micStatus.error, device: list.find((d) => d.id === mic.device)?.name ?? null, devices: list.map((d) => d.name), strength: mic.strength, eq: mic.eq };
+      return { cable: !!cable, on: mic.on, running: micStatus.running, error: micStatus.error, device: list.find((d) => d.id === micInUse)?.name ?? null, devices: list.map((d) => d.name), strength, eq: mic.eq };
     },
     setMic: (change) => setMicSettings((m) => ({ ...m, ...change })),
     micSpectrum: async (bands) => {
@@ -503,13 +519,18 @@ export default function App(p: {
     setOpenCorrection(editing?.id);
     setView("devices");
   };
-  const navButton = (to: View, label: React.ReactNode, extra?: { current?: boolean; detail?: string; color?: string; onClick?(): void }) => (
+  const navButton = (to: View, label: React.ReactNode, extra?: { current?: boolean; detail?: string; color?: string; icon?: keyof typeof NAV_ICONS; onClick?(): void }) => (
     <button
       key={typeof label === "string" ? label : to}
       className="nav"
       aria-current={(extra?.current ?? view === to) ? "page" : undefined}
       onClick={extra?.onClick ?? (() => setView(to))}
     >
+      {extra?.icon && (
+        <svg className="nav-icon" viewBox="0 0 16 16" aria-hidden="true">
+          <path d={NAV_ICONS[extra.icon]} />
+        </svg>
+      )}
       {extra?.color && <i className="swatch" style={{ background: extra.color }} aria-hidden="true" />}
       <span className="nav-label">{label}</span>
       {extra?.detail && <small>{extra.detail}</small>}
@@ -529,7 +550,7 @@ export default function App(p: {
           ))}
         </div>
         <nav className="nav-primary" aria-label="Pages">
-          {navButton("mixer", "Mixer")}
+          {navButton("mixer", "Mixer", { icon: "mixer" })}
           {channels.map((c) =>
             navButton("channel", c.label, {
               current: view === "channel" && c === editingChannel,
@@ -538,13 +559,13 @@ export default function App(p: {
               onClick: () => openChannel(c.key),
             }),
           )}
-          {navButton("mic", "Mic", { detail: !cable ? undefined : micState === "on" && !micStatus.running ? "starting" : micState, color: channelColor("mic") })}
+          {navButton("mic", "Mic", { detail: !cable ? undefined : micState !== "on" ? micState : micStatus.running ? shortName(micName ?? "on") : "starting", color: channelColor("mic") })}
           <span className="nav-rule" aria-hidden="true" />
-          {navButton("devices", "Devices", { current: view === "devices" || view === "ear" })}
-          {features && navButton("plugins", "Plugins")}
+          {navButton("devices", "Devices", { icon: "devices", current: view === "devices" || view === "ear" })}
+          {features && navButton("plugins", "Plugins", { icon: "plugins" })}
         </nav>
         <nav className="nav-secondary" aria-label="App">
-          {navButton("settings", "Settings", { current: view === "settings" || UNDER_SETTINGS.has(view) })}
+          {navButton("settings", "Settings", { icon: "settings", current: view === "settings" || UNDER_SETTINGS.has(view) })}
         </nav>
         <button className="status" onClick={() => setView(virtual ? "devices" : "setup")} title={statusLine}>
           <span className="cap">
@@ -642,7 +663,7 @@ export default function App(p: {
                 {micState === "on" && micStatus.running && <i className="swatch" style={{ background: channelColor("mic") }} aria-hidden="true" />}
                 {micState === "on" && micStatus.running ? "Live in FreeSeries Mic" : micState === "error" ? "Mic failed" : micState === "on" ? "Starting" : "Mic off"}
               </span>
-              <input type="checkbox" role="switch" className="switch" aria-label="Mic on" checked={mic.on} disabled={!mic.device} onChange={(e) => setMicSettings((m) => ({ ...m, on: e.target.checked }))} />
+              <input type="checkbox" role="switch" className="switch" aria-label="Mic on" checked={mic.on} disabled={!micInUse} onChange={(e) => setMicSettings((m) => ({ ...m, on: e.target.checked }))} />
             </label>
           )}
           <div className="window-controls">
@@ -776,6 +797,8 @@ export default function App(p: {
             mics={mics}
             cable={cable}
             mic={mic}
+            inUse={micInUse}
+            headsetAway={headsetAway}
             status={micStatus}
             level={p.mic.level}
             onMic={setMicSettings}
@@ -800,7 +823,7 @@ export default function App(p: {
             onAutoSwitch={setAutoSwitch}
             chosen={chosenOutput}
             onChoose={setChosenOutput}
-            headsetAway={headset?.online === false && headset.model ? headset.model.replace(/ Wireless$/, "") : null}
+            headsetAway={headsetAway}
             status={status}
             onSource={setSource}
             onOutputs={setOutputs}

@@ -32,6 +32,20 @@ export const shortName = (name: string): string => {
   return !inside ? name : before && /high definition audio|display audio/i.test(inside) ? before : inside;
 };
 
+/** NVIDIA Broadcast has already removed the noise: RNNoise on top only adds its own artefacts. */
+export const isBroadcast = (name: string | undefined): boolean => !!name?.includes("NVIDIA Broadcast");
+
+/**
+ * The microphone to use: the pinned one, then the list in order, the first that is there. `away`: the
+ * model of a headset that is switched off, whose mic Windows lists all the same. With none there it is
+ * the preferred one, which the mic path keeps trying and reports on.
+ */
+export function pickMic(mic: { list: { id: string; name: string }[]; chosen: string | null; autoSwitch: boolean }, listed: Device[], away: string | null): string | null {
+  const ordered = [...mic.list.filter((m) => m.id === mic.chosen), ...mic.list.filter((m) => m.id !== mic.chosen)];
+  const here = (id: string) => listed.some((d) => d.id === id && !(away && d.name.includes(away)));
+  return ((mic.autoSwitch && ordered.find((m) => here(m.id))) || ordered[0])?.id ?? null;
+}
+
 export interface VirtualChannel {
   /** Stable key settings are stored under: "main", "media", "chat". */
   key: string;

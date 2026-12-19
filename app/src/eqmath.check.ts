@@ -2,7 +2,8 @@
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb } from "./eqmath.ts";
 import { FLAT, editedName, followOutput, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
-import { adoptRenamed, sameDevice, shortName } from "./devices.ts";
+import { adoptRenamed, pickMic, sameDevice, shortName } from "./devices.ts";
+import { migrateMic } from "./store.ts";
 
 const near = (actual: number, expected: number, what: string) => {
   if (Math.abs(actual - expected) >= 0.1) throw new Error(`${what}: got ${actual.toFixed(2)}, expected ${expected}`);
@@ -180,13 +181,15 @@ console.log("agent ok");
 
 // The tray menu: the output in use is ticked, an edited preset still ticks the one it came from,
 // no mic item without a cable, and a device id with colons in it survives the round trip.
-const tray = trayMenu({ outputs: [{ id: "wasapi:{a}", name: "Arctis" }, { id: "wasapi:{b}", name: "Odyssey" }], listening: "wasapi:{b}", sounds: ["Flat", "PSense Game"], sound: "PSense Game (edited)", bypass: false, running: true, micOn: null });
+const tray = trayMenu({ outputs: [{ id: "wasapi:{a}", name: "Arctis" }, { id: "wasapi:{b}", name: "Odyssey" }], listening: "wasapi:{b}", sounds: ["Flat", "PSense Game"], sound: "PSense Game (edited)", bypass: false, running: true, mics: [], micOn: null });
 const plays = tray.find((i) => i.id === "outputs")!.items!;
 if (plays[0].checked || !plays[1].checked) throw new Error(`the output in use is ticked: ${JSON.stringify(plays)}`);
 if (trayPick(plays[0].id).join("|") !== "output|wasapi:{a}") throw new Error(`device id round trip: ${trayPick(plays[0].id)}`);
 if (!tray.find((i) => i.id === "sounds")!.items![1].checked) throw new Error("an edited preset ticks the one it came from");
 if (tray.some((i) => i.id === "mic")) throw new Error("no mic item without a cable");
 if (!tray.find((i) => i.id === "bypass")!.checked) throw new Error("EQ on is ticked while not bypassed");
+const micTray = trayMenu({ outputs: [], sounds: [], sound: "Flat", bypass: false, running: true, mics: [{ id: "a:1", name: "Arctis" }, { id: "r", name: "Array" }], micInUse: "a:1", micOn: true }).find((i) => i.id === "mics");
+if (!micTray?.items![0].checked || micTray.items![1].checked || trayPick(micTray.items![0].id).join("|") !== "usemic|a:1") throw new Error(`mics in the tray: ${JSON.stringify(micTray)}`);
 console.log("tray ok");
 
 // A monitor back under a new endpoint id is adopted by its saved entry (correction and all); a
@@ -211,6 +214,27 @@ for (const [full, short] of [
   ["Headphones (8- Arctis Nova Pro Wireless)", "Arctis Nova Pro Wireless"],
   ["Hoparlör (Realtek(R) Audio)", "Realtek(R) Audio"],
 ]) if (shortName(full) !== short) throw new Error(`shortName("${full}") = "${shortName(full)}"`);
+// The mic in use: the first one that is there, the pinned one before the order, a switched-off headset's
+// mic skipped although Windows still lists it, and the preferred one (so it is retried) when none is there.
+const arctisMic = { id: "a", name: "Microphone (7- Arctis Nova Pro Wireless)" };
+const laptopMic = { id: "r", name: "Microphone Array (Realtek(R) Audio)" };
+const there = (...d: { id: string; name: string }[]) => d.map((x) => ({ ...x, channels: 1, sampleRate: 48000 }));
+const set2 = { list: [arctisMic, laptopMic], chosen: null as string | null, autoSwitch: true };
+for (const [what, got, want] of [
+  ["first in the order", pickMic(set2, there(arctisMic, laptopMic), null), "a"],
+  ["next when unplugged", pickMic(set2, there(laptopMic), null), "r"],
+  ["next when the headset is off", pickMic(set2, there(arctisMic, laptopMic), "Arctis Nova Pro"), "r"],
+  ["pinned beats the order", pickMic({ ...set2, chosen: "r" }, there(arctisMic, laptopMic), null), "r"],
+  ["pinned and gone falls back", pickMic({ ...set2, chosen: "r" }, there(arctisMic), null), "a"],
+  ["no switching: only the first", pickMic({ ...set2, autoSwitch: false }, there(laptopMic), null), "a"],
+  ["none there: the preferred one", pickMic(set2, [], null), "a"],
+  ["a pin on a removed mic is ignored", pickMic({ ...set2, chosen: "x" }, there(arctisMic), null), "a"],
+  ["no mics", pickMic({ ...set2, list: [] }, there(arctisMic), null), null],
+] as const) if (got !== want) throw new Error(`pickMic, ${what}: ${got}`);
+// Settings from before the list had one mic. Strength 0 was forced by NVIDIA Broadcast, it wasn't a choice.
+const oneMic = migrateMic({ device: "a", deviceName: arctisMic.name, on: true, strength: 0.4 });
+if (JSON.stringify(oneMic.list) !== JSON.stringify([arctisMic]) || oneMic.strength !== 0.4 || !oneMic.on || "device" in oneMic) throw new Error(`migrateMic: ${JSON.stringify(oneMic)}`);
+if (migrateMic({ device: "n", deviceName: "Microphone (NVIDIA Broadcast)", strength: 0 }).strength !== 1 || migrateMic({ device: null }).list!.length) throw new Error("migrateMic: Broadcast, and no mic picked");
 console.log("devices ok");
 
 // Ear test: ISO 226 says a typical ear needs more level in the bass at 60 phon; the staircase closes in
