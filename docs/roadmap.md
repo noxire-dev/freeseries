@@ -189,6 +189,6 @@ Three rounds, Claude Opus and GPT Sol, looks / usability out of 10. Opus: 7 / 6,
 - Flat is in the tray and the hotkey cycle. A blind test on a muted channel says so. EQ and level are marked as applying to all channels.
 - Left alone: a label on the analyser line, wider pages at 1600 px, a stronger scrollbar.
 
-## Microphone list (2026-12-20)
+## Microphone list (2026-12-19)
 
 The Mic page has the same ordered list as the outputs (`DeviceOrder` in views.tsx, one component for both): order of preference, pin with "Use this", switch automatically or stay on the first. `pickMic` (devices.ts, checked) decides; the Rust mic path is unchanged and still gets one route. A headset that is switched off is skipped although Windows still lists its mic. The mic list is asked for again every 5 s while the preferred one is not in use. The rail names the mic in use, because a fallback goes live by itself; the tray has "Talk into" once there are two. Noise removal, volume and the mic EQ are shared by all mics, except that NVIDIA Broadcast always gets no noise removal. Settings with a single mic migrate.

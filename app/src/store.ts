@@ -180,7 +180,7 @@ export function followOutput(channels: Record<string, SavedChannel>, rules: Reco
   return Object.keys(next).some((k) => next[k] !== channels[k]) ? { channels: next, library } : null;
 }
 
-/** Mic settings from older versions. 0.3.x had a switch for the noise, and until 2026-12-20 there was one mic, not a list. */
+/** Mic settings from older versions. 0.3.x had a switch for the noise, and until 2026-12-19 there was one mic, not a list. */
 export function migrateMic(raw: Record<string, any>): Partial<SavedMic> {
   const { suppress, device, deviceName, ...mic } = raw;
   if (suppress !== undefined) mic.strength = suppress ? 1 : 0;
