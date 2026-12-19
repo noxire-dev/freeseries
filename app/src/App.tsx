@@ -6,7 +6,7 @@ import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
 import { useScreen } from "./screen";
 import type { AgentHost } from "./agent";
-import { DEFAULT_CHANNEL, FLAT, followOutput } from "./store";
+import { DEFAULT_CHANNEL, FLAT, editedName, followOutput, keepUnsaved } from "./store";
 import type { NamedPreset, SavedMic, SavedOutput, SettingsStore } from "./store";
 import { levelMatch } from "./eqmath";
 import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
@@ -68,6 +68,7 @@ export default function App(p: {
   // A blind test always plays through the EQ: bypassed, its two presets would sound the same.
   const testing = comparison !== null;
   useEffect(() => void engine.setBypass(bypass && !testing), [engine, bypass, testing]);
+  const eqOff = bypass && !testing;
   const toggleBypass = () => !testing && setBypass(!bypass);
   const [library, setLibrary] = useState(saved.library);
   const [assignments, setAssignments] = useState(saved.assignments);
@@ -297,25 +298,19 @@ export default function App(p: {
   // The output whose correction is shown and changed: the one that is playing, or the preferred one while stopped.
   const activeId = status.state === "running" ? status.output : undefined;
   const editing = outputs.find((o) => o.id === activeId) ?? outputs[0];
-  // The channel whose page is open, and what the hotkeys and the tray switch.
+  // The channel whose page is open.
   const editingChannel = channels.find((c) => c.key === editingKey) ?? channels[0];
   const sound = (editingChannel && mixer[editingChannel.key]) ?? DEFAULT_CHANNEL;
+  // The hotkeys and the tray work without a window, so they always mean the game's preset, whatever page was open last.
+  const mainSound = (channels[0] && mixer[channels[0].key]) ?? DEFAULT_CHANNEL;
 
-  const applyPreset = (next: Preset, name?: string) => {
-    if (!editingChannel) return;
-    const was = sound.presetName;
-    const presetName = !next.bands.length && !next.preampDb ? "Flat" : (name ?? (was.endsWith(" (edited)") || was === "Flat" ? was : `${was} (edited)`));
-    setMixer({ ...mixer, [editingChannel.key]: { ...sound, preset: next, presetName } });
-  };
+  /** An edit to the curve on the page. */
+  const applyPreset = (next: Preset) => editingChannel && setMixer({ ...mixer, [editingChannel.key]: { ...sound, preset: next, presetName: editedName(sound.presetName, next) } });
 
-  /** An agent's write. A curve tuned by hand that was never saved goes into the presets first, so it can't be lost. */
-  const replaceSound = (key: string, name: string, preset: Preset) => {
-    const channel = mixer[key] ?? DEFAULT_CHANNEL;
-    if (channel.presetName.endsWith(" (edited)")) {
-      const backup = `${channel.presetName.replace(/ \(edited\)$/, "")} (before agent)`;
-      setLibrary([...library.filter((n) => n.name !== backup), { name: backup, preset: channel.preset }]);
-    }
-    setMixer({ ...mixer, [key]: { ...channel, presetName: name, preset } });
+  /** Loads a whole preset over a channel's sound, from anywhere. A curve tuned by hand and never saved goes into the presets first. */
+  const loadPreset = (key: string, { name, preset }: NamedPreset, why = "unsaved") => {
+    setLibrary((old) => keepUnsaved(old, mixer[key] ?? DEFAULT_CHANNEL, why));
+    setMixer((old) => ({ ...old, [key]: { ...(old[key] ?? DEFAULT_CHANNEL), presetName: name, preset } }));
   };
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -334,8 +329,8 @@ export default function App(p: {
     if (!comparison) return null;
     const result = { one: comparison.presets[0].name, two: comparison.presets[1].name, kept: keep === null ? null : comparison.presets[keep].name };
     if (keep !== null) {
-      const named = comparison.presets[keep];
-      setMixer((old) => ({ ...old, [comparison.channel]: { ...(old[comparison.channel] ?? DEFAULT_CHANNEL), presetName: named.name, preset: named.preset } }));
+      loadPreset(comparison.channel, comparison.presets[keep]);
+      setBypass(false); // the sound they chose is the sound they get, even if the EQ was off before the test
     }
     setComparison(null);
     return result;
@@ -373,10 +368,10 @@ export default function App(p: {
   const onHotkey = useRef<(action: string) => void>(() => {});
   onHotkey.current = (action) => {
     if (action === "bypass") toggleBypass();
-    else if (editingChannel) {
-      const at = sounds.findIndex((n) => n.name === sound.presetName.replace(/ \(edited\)$/, ""));
+    else if (channels[0] && !testing) {
+      const at = sounds.findIndex((n) => n.name === mainSound.presetName.replace(/ \(edited\)$/, ""));
       const next = sounds[(at + (action === "next-sound" ? 1 : sounds.length - 1)) % sounds.length];
-      applyPreset(next.preset, next.name);
+      loadPreset(channels[0].key, next);
     }
   };
   useEffect(() => {
@@ -389,7 +384,7 @@ export default function App(p: {
     outputs: outputs.map((o) => ({ id: o.id, name: shortName(o.name) })),
     listening,
     sounds: sounds.map((n) => n.name),
-    sound: sound.presetName,
+    sound: mainSound.presetName,
     bypass,
     running,
     micOn: cable && mic.device ? mic.on : null,
@@ -402,7 +397,7 @@ export default function App(p: {
     if (kind === "output") setChosenOutput(value);
     else if (kind === "sound") {
       const named = sounds.find((n) => n.name === value);
-      if (named) applyPreset(named.preset, named.name);
+      if (named && channels[0] && !testing) loadPreset(channels[0].key, named);
     } else if (kind === "bypass") toggleBypass();
     else if (kind === "mic") setMicSettings((m) => ({ ...m, on: !m.on }));
     else if (kind === "running") setRunning(!running);
@@ -442,10 +437,10 @@ export default function App(p: {
     endComparison: (keep) => endComparison(keep === null ? null : keep === 1 ? 0 : 1),
     setDevicePreset: (key, name) => activeId && setRule(activeId, key, name),
     saveCurve: (name, preset) => setLibrary((old) => [...old.filter((n) => n.name !== name), { name, preset }]),
-    setSound: (key, name, preset) => replaceSound(key, name, preset),
+    setSound: (key, name, preset) => loadPreset(key, { name, preset }, "before agent"),
     usePreset: (key, name) => {
       const named = name === "Flat" ? { name, preset: FLAT } : sounds.find((n) => n.name === name);
-      if (named) replaceSound(key, named.name, named.preset);
+      if (named) loadPreset(key, named, "before agent");
       return !!named;
     },
     savePreset: (key, name) => {
@@ -495,7 +490,7 @@ export default function App(p: {
   }, [p.agent, agentOn, agentToken]);
 
   const nameOf = (id: string) => shortName(devices.find((d) => d.id === id)?.name ?? outputs.find((o) => o.id === id)?.name ?? "Unknown device");
-  const statusHead = status.state === "running" ? (bypass ? "Playing, EQ off" : "Playing on") : status.state === "reconnecting" ? "Reconnecting" : "Stopped";
+  const statusHead = status.state === "running" ? (eqOff ? "Playing, EQ off" : "Playing on") : status.state === "reconnecting" ? "Reconnecting" : "Stopped";
   const statusLine = status.state === "running" ? nameOf(status.output) : status.state === "reconnecting" ? status.error : !virtual ? "Finish setup" : outputs.length ? "Press Start in Devices" : "Pick your outputs to start";
   const battery = status.state === "running" && headset?.online && headset.battery !== null && headset.model && nameOf(status.output).includes(headset.model.replace(/ Wireless$/, "")) ? `Battery ${Math.round(headset.battery * 100)} %` : null;
   const micState = !mic.on ? "off" : micStatus.error ? "error" : "on";
@@ -537,12 +532,12 @@ export default function App(p: {
           {channels.map((c) =>
             navButton("channel", c.label, {
               current: view === "channel" && c === editingChannel,
-              detail: bypass ? "EQ off" : (mixer[c.key] ?? DEFAULT_CHANNEL).presetName.replace(/ \(edited\)$/, "*"),
+              detail: eqOff ? "EQ off" : (mixer[c.key] ?? DEFAULT_CHANNEL).presetName.replace(/ \(edited\)$/, "*"),
               color: channelColor(c.key),
               onClick: () => openChannel(c.key),
             }),
           )}
-          {navButton("mic", "Mic", { detail: cable ? micState : undefined, color: channelColor("mic") })}
+          {navButton("mic", "Mic", { detail: !cable ? undefined : micState === "on" && !micStatus.running ? "starting" : micState, color: channelColor("mic") })}
           <span className="nav-rule" aria-hidden="true" />
           {navButton("devices", "Devices", { current: view === "devices" || view === "ear" })}
           {features && navButton("plugins", "Plugins")}
@@ -552,7 +547,7 @@ export default function App(p: {
         </nav>
         <button className="status" onClick={() => setView(virtual ? "devices" : "setup")} title={statusLine}>
           <span className="cap">
-            <span className={`status-dot is-${status.state === "running" && bypass ? "bypassed" : status.state}`} />
+            <span className={`status-dot is-${status.state === "running" && eqOff ? "bypassed" : status.state}`} />
             {statusHead}
           </span>
           <b>{statusLine}</b>
@@ -591,9 +586,9 @@ export default function App(p: {
                 library={library}
                 current={sound.presetName}
                 sound={sound.preset}
-                onLoad={(named) => applyPreset(named.preset, named.name)}
-                onFlat={() => applyPreset(FLAT)}
-                onImport={async (name, text) => applyPreset(await engine.parsePreset(text), name)}
+                onLoad={(named) => loadPreset(editingChannel.key, named)}
+                onFlat={() => loadPreset(editingChannel.key, { name: "Flat", preset: FLAT })}
+                onImport={async (name, text) => loadPreset(editingChannel.key, { name, preset: await engine.parsePreset(text) })}
                 onSave={(name) => {
                   setLibrary([...library.filter((n) => n.name !== name), { name, preset: sound.preset }]);
                   setMixer({ ...mixer, [editingChannel.key]: { ...sound, presetName: name } });
@@ -604,7 +599,7 @@ export default function App(p: {
                 onRule={(name) => activeId && setRule(activeId, editingChannel.key, name)}
                 onCompare={(a, b) => startComparison(editingChannel.key, a, b)}
               />
-              <div className="segmented" role="radiogroup" aria-label="EQ, every channel" title="Switches the EQ of every channel, and the headphone correction">
+              <div className="segmented" role="radiogroup" aria-label="EQ, every channel" title="Every channel: the EQ and the headphone correction">
                 {[false, true].map((off) => (
                   <button
                     key={String(off)}
@@ -612,17 +607,17 @@ export default function App(p: {
                     aria-checked={bypass === off}
                     onClick={() => setBypass(off)}
                   >
-                    {off ? "Bypass" : "EQ on"}
+                    {off ? "EQ off" : "EQ on"}
                   </button>
                 ))}
               </div>
-              <div className="segmented" role="radiogroup" aria-label="Level">
+              <div className="segmented" role="radiogroup" aria-label="Level, every channel">
                 {[false, true].map((on) => (
                   <button
                     key={String(on)}
                     role="radio"
                     aria-checked={loud === on}
-                    title={on ? "Full level: a limiter turns the loudest moments down" : "Everything turned down by the preamp to make room for the boosts"}
+                    title={on ? "Every channel: full level, a limiter turns the loudest moments down" : "Every channel: turned down by its preamp to make room for the boosts"}
                     onClick={() => {
                       setLoud(on);
                       engine.setLoud(on);
@@ -638,7 +633,7 @@ export default function App(p: {
             <label className="toolbar-switch">
               <span className={`cap${micState === "on" && micStatus.running ? " is-live" : ""}`}>
                 {micState === "on" && micStatus.running && <i className="swatch" style={{ background: channelColor("mic") }} aria-hidden="true" />}
-                {micState === "on" && micStatus.running ? "Live in FreeSeries Mic" : micState === "error" ? "Mic failed" : "Mic off"}
+                {micState === "on" && micStatus.running ? "Live in FreeSeries Mic" : micState === "error" ? "Mic failed" : micState === "on" ? "Starting" : "Mic off"}
               </span>
               <input type="checkbox" role="switch" className="switch" aria-label="Mic on" checked={mic.on} disabled={!mic.device} onChange={(e) => setMicSettings((m) => ({ ...m, on: e.target.checked }))} />
             </label>
@@ -817,6 +812,7 @@ export default function App(p: {
         )}
         {view === "ear" && editing && (
           <EarTest
+            key={editing.id} // another output took over: its test starts from scratch
             device={nameOf(editing.id)}
             playing={activeId === editing.id}
             correction={bypass ? null : (editing.correction?.name ?? null)}

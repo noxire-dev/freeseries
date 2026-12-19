@@ -165,6 +165,8 @@ export function EarTest(p: {
   // Whatever ends the test (an answer, Stop, leaving the page) gives the audio back.
   useEffect(() => void (!running && onTone.current(null)), [running]);
   useEffect(() => () => onTone.current(null), []);
+  // The output stopped halfway: the rest would be answered in silence.
+  useEffect(() => void (!p.playing && setTest((t) => (t && t.band < EAR_BANDS.length ? null : t))), [p.playing]);
   const reply = useRef((_: EarAnswer) => {});
   reply.current = (heard) => {
     if (!test || !running) return;
@@ -398,6 +400,17 @@ export function Equalizer(p: {
     return Math.max(...PEAK_FREQS.map((hz) => totalGainDb(all, hz)));
   }, [preset, p.correction]);
 
+  // With more bands than fit, the one picked on the graph comes into view. Sideways only: the page stays put.
+  const columns = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const at = columns.current;
+    const th = at?.querySelector<HTMLElement>("th.is-selected");
+    if (!at || !th) return;
+    const [left, right] = [th.offsetLeft - 14, th.offsetLeft + th.offsetWidth + 14];
+    if (left < at.scrollLeft) at.scrollLeft = left;
+    else if (right > at.scrollLeft + at.clientWidth) at.scrollLeft = right - at.clientWidth;
+  }, [selected]);
+
   const col = (i: number) => (selected === i ? "is-selected" : undefined);
   const cell = (i: number, what: string, value: number, min: number, max: number, step: number, format: (v: number) => string, set: (v: number) => void) => (
     <td key={i} className={col(i)}>
@@ -462,7 +475,7 @@ export function Equalizer(p: {
       </div>
 
       <div className="bands">
-        <div className="bands-scroll" hidden={empty}>
+        <div className="bands-scroll" hidden={empty} ref={columns}>
         <table>
           <thead>
             <tr>
@@ -509,7 +522,7 @@ export function Equalizer(p: {
               <td className="bands-spacer" />
             </tr>
             <tr>
-              <th scope="row" className="cap">Q</th>
+              <th scope="row" className="cap" title="How narrow the band is: higher touches less around it">Q</th>
               {preset.bands.map((b, i) => cell(i, "width (Q)", b.q, 0.1, 10, 0.01, (q) => q.toFixed(2), (q) => setBand(i, { ...b, q })))}
               <td className="bands-spacer" />
             </tr>
@@ -522,7 +535,7 @@ export function Equalizer(p: {
             Add band
           </button>
           <div className="bands-preamp">
-            <span className="cap">Preamp</span>
+            <span className="cap" title="Turns everything down (or up) before the bands">Preamp</span>
             <NumberCell label="Preamp" title="Turns everything down (or up) before the bands" value={preset.preampDb} min={-DB_RANGE} max={DB_RANGE} step={0.1} format={formatDb} onChange={(preampDb) => onPreset({ ...preset, preampDb })} />
           </div>
         </div>
@@ -570,7 +583,7 @@ export function PresetPicker(p: {
   useEffect(() => {
     if (!p.open) return;
     setError(undefined);
-    box.current?.querySelector<HTMLElement>(".preset-row.is-current, .preset-row")?.focus();
+    (box.current?.querySelector<HTMLElement>(".preset-row.is-current") ?? box.current?.querySelector<HTMLElement>(".preset-row"))?.focus();
     const outside = (e: PointerEvent) => box.current?.contains(e.target as Node) || trigger.current?.contains(e.target as Node) || close(false);
     const key = (e: KeyboardEvent) => e.key === "Escape" && close();
     document.addEventListener("pointerdown", outside);
@@ -582,6 +595,7 @@ export function PresetPicker(p: {
   }, [p.open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const flat = p.current === "Flat";
+  const onFlat = p.current.replace(/ \(edited\)$/, "") === "Flat";
   const row = (named: NamedPreset, removable: boolean) => {
     const current = p.current.replace(/ \(edited\)$/, "") === named.name;
     return (
@@ -621,15 +635,15 @@ export function PresetPicker(p: {
           <ul className="preset-list">
             <li className="preset-item">
               <button
-                className={`preset-row${flat ? " is-current" : ""}`}
-                aria-current={flat || undefined}
+                className={`preset-row${onFlat ? " is-current" : ""}`}
+                aria-current={onFlat || undefined}
                 onClick={() => {
                   p.onFlat();
                   close();
                 }}
               >
                 <span className="row-title">Flat</span>
-                <span className="row-detail">no change</span>
+                <span className="row-detail">{onFlat && !flat ? "edited" : "no change"}</span>
               </button>
             </li>
             {p.builtin.map((named) => row(named, false))}
@@ -677,7 +691,7 @@ export function PresetPicker(p: {
                     ) : on && !saved ? (
                       `It loads ${base} as saved, without this edit.`
                     ) : saved ? (
-                      "Other devices keep whatever is loaded when you switch to them, unless they have one too."
+                      "To give another device its own preset, press Play here on it in Devices, then come back."
                     ) : (
                       "Save the edit as a preset first: a device loads a saved preset."
                     )}
@@ -1187,8 +1201,8 @@ export function Settings(p: {
           </label>
         </li>
         {[
-          ["Next sound preset", "Ctrl+Shift+F10"],
-          ["Previous sound preset", "Ctrl+Shift+F9"],
+          ["Next Game preset", "Ctrl+Shift+F10"],
+          ["Previous Game preset", "Ctrl+Shift+F9"],
           ["EQ on / bypass", "Ctrl+Shift+F11"],
         ].map(([what, keys]) => (
           <li key={keys} className={`row${p.hotkeys ? "" : " is-unused"}`}>
@@ -1241,7 +1255,7 @@ export function Settings(p: {
       <h2>Closing the window</h2>
       <p className="hint">
         Closing FreeSeries hides it in the tray next to the clock and your audio keeps running. Right-click the tray icon to switch the output,
-        the sound preset, the EQ or the mic without opening the window. To stop it completely, choose Quit there.
+        the Game preset, the EQ or the mic without opening the window. To stop it completely, choose Quit there.
       </p>
 
       <h2>Log</h2>
@@ -1345,7 +1359,7 @@ export function Setup(p: { setup: SetupApi; detected: Device | undefined; hasOut
           isDefault,
           "Make it your default output",
           <>
-            <p className="hint">In Sound settings, under Output, choose the FreeSeries device. This page notices when you've done it.</p>
+            <p className="hint">In Sound settings, under Output, choose the FreeSeries device. This page notices when you've done it. Sound pauses until you press Start in step 3.</p>
             {isDefault ? (
               <p className="step-state">Windows is playing into FreeSeries</p>
             ) : (
@@ -1357,10 +1371,10 @@ export function Setup(p: { setup: SetupApi; detected: Device | undefined; hasOut
         )}
         {step(
           p.hasOutputs,
-          "Choose what you listen on",
+          "Choose what you listen on and press Start",
           <>
             <p className="hint">
-              Pick your headphones and anything else you listen on. For surround in games, turn spatial sound on for the FreeSeries device
+              Add your headphones in Devices, then press Start there. For surround in games, turn spatial sound on for the FreeSeries device
               and off for your headphones, so it's only applied once. Dolby Atmos and DTS Headphone:X work if you own them; Windows Sonic
               for Headphones is built in and free.
             </p>

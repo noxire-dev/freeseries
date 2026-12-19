@@ -167,7 +167,7 @@ components:
 
 **Creative North Star: "The Sleeve, Softened"**
 
-A dark audio tool where the sound itself is the picture. The EQ curve in its channel's colour, with the last seconds of audio drawn as stacked white contours receding behind it, is the hero of every channel page. Around it, everything is a control that looks like a control: panels with a soft radius, filled buttons, fields sunk into wells, rounded switches. It sits between the strict record-sleeve look it started from and classic grey utility software, keeping the first one's colour discipline and the second one's legibility.
+A dark audio tool where the sound itself is the picture. The EQ curve in its channel's colour, with the live spectrum as one quiet white line behind it, is the hero of every channel page. Around it, everything is a control that looks like a control: panels with a soft radius, filled buttons, fields sunk into wells, rounded switches. It sits between the strict record-sleeve look it started from and classic grey utility software, keeping the first one's colour discipline and the second one's legibility.
 
 It is an Operate surface, opened for a minute between games or calls. Density is moderate: 34-50px rows, one 208px rail on a darker tone and a 56px toolbar framing a single work area of rounded panels. Colour is rationed by meaning. Ink and greys do the work; each channel owns exactly one hue and that hue appears only where that channel is (its swatch, its curve, its meter, its selected band). Amber means "act on this", red means "failed or clipping", green means "running".
 
@@ -179,14 +179,14 @@ Depth is tonal: rail below ground, ground below surface, surface below raise. Th
 - One hue per channel, used wherever that channel appears and nowhere else.
 - Segoe UI Variable with tabular figures throughout; labels in sentence case at 12px.
 - Round status dots, round slider thumbs, rounded switches; EQ handles are rounded squares.
-- Signature: the live spectrum as stacked receding contours behind the channel-coloured curve.
+- Signature: the live spectrum as a single line behind the channel-coloured curve. No trails: the owner found them tiring.
 
 ## Colors
 
 A cool-grey dark system with four channel hues and three signal colours.
 
 ### Primary
-- **Ink** (#ededee): primary text, the primary button fill, focus outlines (at 0.7 alpha), slider thumbs and fader caps, the checked switch track, the Output strip's meter, and the analyser contours. White is the working colour; the hues are identity.
+- **Ink** (#ededee): primary text, the primary button fill, focus outlines (at 0.7 alpha), slider thumbs and fader caps, the checked switch track, the Output strip's meter, and the analyser line. White is the working colour; the hues are identity.
 
 ### Secondary (channel hues)
 - **Game Ember** (#ff6a3d): the Game channel.
@@ -278,7 +278,7 @@ Soft and consistent. Panels are 10px, controls (buttons, inputs, selects, segmen
 - **Icon button:** 28px, 6px radius, 12px stroke icon in Dim; Raise fill and Ink stroke on hover, Red stroke for delete.
 
 ### Segmented control
-Toolbar toggles (EQ on / Bypass, Headroom / Loud). A Well tray with a 1px Line border, 8px radius and 2px padding; options are 28px, 6px radius, 12px/500 in Dim. The checked option is a lighter fill (Line 2) with Ink text, not an inverted one.
+Toolbar toggles (EQ on / EQ off, Headroom / Loud). A Well tray with a 1px Line border, 8px radius and 2px padding; options are 28px, 6px radius, 12px/500 in Dim. The checked option is a lighter fill (Line 2) with Ink text, not an inverted one.
 
 ### Inputs / Fields
 - **Text:** 32px, Well fill, Line 2 border, 6px radius, Faint placeholder; focus lifts the border to Line 3 with a 2px Ink outline at 0.5 alpha.
@@ -303,7 +303,7 @@ Something to act on: an amber-tinted box (0.07 amber fill, 0.3 amber border, 8px
 A panel: plate (swatch + 15px/600 name, device in 12px Dim), a 44px EQ thumbnail in a Well with a 6px radius that takes the channel hue as its border on hover, the preset trigger, a list of 32px Raise app rows with 18px rounded letter icons, then the fader block: a Faint scale (0, −12, −24, −36, −48), a 4px meter whose fixed gradient runs channel hue to 72%, Amber at 88%, Red at the top (revealed from the bottom), and a 4px Well fader track with the Ink cap. The foot, under a Line rule, shows the level at 22px and a Mute button that fills Amber when on. Muted strips drop their body to 0.4 opacity. Dragging an app over a strip tints it 6% with the hue and borders it in the hue. A channel not set up is a dashed, unfilled panel with its outlined swatch, one hint and a real "Add … channel" button.
 
 ### EQ graph (signature)
-A Surface panel holding a log-frequency plot over a hairline grid (minor 0.035, decade 0.08, zero line 0.22 alpha of Ink), Faint 11px ticks. Behind the curve, the analyser draws the last seconds as stacked Ink contours, each older one a step lower and fainter. The curve is 2.5px in the channel hue over an 8% body fill; band handles are 12px rounded squares (Surface fill, Ink border; hover strokes the hue; selected fills the hue with a ring). Dragging shows a readout (Raise, Line 2 border, 6px radius, 12px, band number in the hue). Bypass turns the curve into a dashed Faint line and fades the rest. A flat curve shows one state line in the top-right corner instead of an empty-state panel.
+A Surface panel holding a log-frequency plot over a hairline grid (minor 0.035, decade 0.08, zero line 0.22 alpha of Ink), Faint 11px ticks. Behind the curve, the analyser draws the current spectrum as one thin, faint Ink line over a light fill, with no trails. The curve is 2.5px in the channel hue over an 8% body fill; band handles are 12px rounded squares (Surface fill, Ink border; hover strokes the hue; selected fills the hue with a ring). Dragging shows a readout (Raise, Line 2 border, 6px radius, 12px, band number in the hue). EQ off turns the curve into a dashed Faint line and fades the rest. A flat curve shows one state line in the top-right corner instead of an empty-state panel.
 
 ### Band table
 A panel: label row heads (Band, Type, Freq, Gain, Q) at 56px, 38px rows divided by Line, every value a well-filled cell, the selected band's number and cells in the hue, "Add band" as a default button, and Preamp split off by a vertical Line rule.

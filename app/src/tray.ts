@@ -25,7 +25,7 @@ export interface TrayState {
 export function trayMenu(s: TrayState): TrayItem[] {
   const items: TrayItem[] = [];
   if (s.outputs.length) items.push({ id: "outputs", label: "Play on", items: s.outputs.map((o) => ({ id: `output:${o.id}`, label: o.name, checked: o.id === s.listening })) });
-  if (s.sounds.length) items.push({ id: "sounds", label: "Sound", items: s.sounds.map((n) => ({ id: `sound:${n}`, label: n, checked: n === s.sound.replace(/ \(edited\)$/, "") })) });
+  if (s.sounds.length) items.push({ id: "sounds", label: "Game preset", items: s.sounds.map((n) => ({ id: `sound:${n}`, label: n, checked: n === s.sound.replace(/ \(edited\)$/, "") })) });
   items.push({ id: "bypass", label: "EQ on", checked: !s.bypass });
   if (s.micOn !== null) items.push({ id: "mic", label: "Mic on", checked: s.micOn });
   items.push({ id: "running", label: "Audio processing", checked: s.running });

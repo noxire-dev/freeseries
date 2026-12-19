@@ -1,6 +1,6 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb } from "./eqmath.ts";
-import { FLAT, followOutput, migrate } from "./store.ts";
+import { FLAT, editedName, followOutput, keepUnsaved, migrate, nameCustomFlat } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
 import { adoptRenamed, sameDevice, shortName } from "./devices.ts";
 
@@ -49,6 +49,19 @@ const old = migrate({ route: { to: "a" }, presetName: "Bass boost", preset: curv
 if (old.channels!.main.preset !== curve || old.outputs![0].id !== "a") throw new Error(`0.1.x settings come through: ${JSON.stringify(old)}`);
 const current = { outputs: [{ id: "a", name: "A" }], channels: { main: { volume: 1, muted: false, presetName: "Flat", preset: curve } } };
 if (migrate(current) !== current) throw new Error("current settings are left alone");
+
+// A curve drawn by hand says so, from Flat too, and loading another preset keeps it under a free name.
+const band = { preampDb: 0, bands: [{ kind: "peak" as const, fc: 1000, gainDb: 3, q: 1 }] };
+if (editedName("Flat", band) !== "Flat (edited)" || editedName("Footsteps (edited)", band) !== "Footsteps (edited)" || editedName("Footsteps", FLAT) !== "Flat") throw new Error("editedName");
+const tuned = { volume: 1, muted: false, presetName: "Flat (edited)", preset: band };
+const once = keepUnsaved([], tuned, "unsaved");
+if (once.length !== 1 || once[0].name !== "Flat (unsaved)" || once[0].preset !== band) throw new Error(`keeps the curve: ${JSON.stringify(once)}`);
+if (keepUnsaved(once, tuned, "unsaved") !== once || keepUnsaved(once, { ...tuned, presetName: "Footsteps" }, "unsaved") !== once) throw new Error("a kept curve and a saved preset aren't kept again");
+const other = { ...band, preampDb: -1 };
+if (keepUnsaved(once, { ...tuned, preset: other }, "unsaved").map((n) => n.name).join() !== "Flat (unsaved),Flat (unsaved 2)") throw new Error("a second curve doesn't overwrite the first");
+if (keepUnsaved(once, { ...tuned, presetName: "Flat (unsaved) (edited)", preset: other }, "unsaved")[1].name !== "Flat (unsaved 2)") throw new Error("suffixes don't pile up");
+const renamed = nameCustomFlat({ main: { ...tuned, presetName: "Flat" }, chat: { ...tuned, presetName: "Flat", preset: FLAT } });
+if (renamed.main.presetName !== "Flat (edited)" || renamed.chat.presetName !== "Flat") throw new Error("a curve stored as Flat by older versions is marked");
 
 // Presets that follow the output: a rule loads its preset, an unsaved edit is kept as a preset first,
 // a channel already on the rule's preset (even edited) and a rule naming a deleted preset change nothing.

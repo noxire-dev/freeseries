@@ -117,6 +117,26 @@ export function migrate(stored: Record<string, any>): Partial<Saved> {
   return { ...raw, channels, outputs: old.map((o) => ({ id: o.id, name: o.name, correction: o.correction })) };
 }
 
+/** What a channel's preset is called once its curve is `next`: a hand-made change shows, from Flat too. */
+export const editedName = (was: string, next: Preset) => (!next.bands.length && !next.preampDb ? "Flat" : was.endsWith(" (edited)") ? was : `${was} (edited)`);
+
+/** Before 2026-12-19 a curve drawn on Flat was still called Flat, so nothing knew there was something to lose. */
+export const nameCustomFlat = (channels: Record<string, SavedChannel>) =>
+  Object.fromEntries(Object.entries(channels).map(([key, c]) => [key, c.presetName === "Flat" ? { ...c, presetName: editedName("Flat", c.preset) } : c]));
+
+/**
+ * The library with a channel's unsaved curve added, for when something else is about to load over it.
+ * Takes a free name, so it never overwrites. The same library when there is nothing to keep.
+ */
+export function keepUnsaved(library: NamedPreset[], channel: SavedChannel, why: string): NamedPreset[] {
+  const same = JSON.stringify(channel.preset);
+  if (!channel.presetName.endsWith(" (edited)") || library.some((n) => JSON.stringify(n.preset) === same)) return library;
+  const base = channel.presetName.replace(/ \(edited\)$/, "").replace(new RegExp(` \\(${why}( \\d+)?\\)$`), "");
+  let name = `${base} (${why})`;
+  for (let i = 2; library.some((n) => n.name === name); i++) name = `${base} (${why} ${i})`;
+  return [...library, { name, preset: channel.preset }];
+}
+
 /**
  * The channels after an output with rules starts playing, and the unsaved edits that had to be kept
  * as presets first. Null: nothing changes. A channel already on the rule's preset, edited or not,
@@ -143,7 +163,7 @@ export function localSettings(key = "freeseries"): SettingsStore {
         const mic = { ...EMPTY.mic, ...raw.mic };
         const old = raw.mic as { suppress?: boolean } | undefined;
         if (old && "suppress" in old) mic.strength = old.suppress ? 1 : 0; // 0.3.x had a switch
-        return { ...EMPTY, ...raw, mic };
+        return { ...EMPTY, ...raw, mic, channels: nameCustomFlat(raw.channels ?? {}) };
       } catch {
         return EMPTY; // unreadable settings start fresh rather than block the app
       }

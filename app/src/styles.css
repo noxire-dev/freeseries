@@ -874,6 +874,7 @@ kbd {
 }
 
 .bands-scroll {
+  position: relative; /* the columns' offsets are measured from here */
   flex: 1;
   min-width: 0;
   padding: 2px 14px;
@@ -1269,6 +1270,10 @@ select.cell {
   padding: 0 16px;
 }
 
+.page > .eq + .hint {
+  margin-top: 14px;
+}
+
 .ear-answers kbd,
 .blind-swap kbd {
   padding: 1px 6px;
@@ -1277,6 +1282,10 @@ select.cell {
   font: inherit;
   font-size: 11px;
   opacity: 0.55;
+}
+
+.blind-swap kbd {
+  opacity: 0.85;
 }
 
 .ear-run .hint {
@@ -1673,6 +1682,7 @@ select.cell {
 }
 
 .eq-thumb-button {
+  padding: 0;
   display: block;
   border-radius: var(--r-control);
 }
@@ -2070,6 +2080,13 @@ select.cell {
   color: #ff9a92;
 }
 
+/* Tall windows give the faders the room, short ones the app list: the game has to be in it. */
+@media (min-height: 800px) {
+  .strip-col {
+    grid-template-rows: auto auto minmax(66px, 1fr) minmax(120px, 2fr) auto;
+  }
+}
+
 /* The smallest window (860 px) shows every control the default one does. */
 @media (max-width: 980px) {
   .window {
@@ -2159,6 +2176,23 @@ select.cell {
 
   .mic-top .row input[type="range"] {
     width: 96px;
+  }
+}
+
+@media (max-height: 660px) {
+  .strip-col {
+    grid-template-rows: auto auto minmax(68px, 1.6fr) minmax(76px, 1fr) auto;
+    gap: 8px;
+    padding-block: 12px;
+  }
+
+  .strip-col .eq-thumb {
+    height: 28px;
+  }
+
+  /* -12 and -36: a short meter has no room for every label. */
+  .meter-scale span:nth-child(even) {
+    display: none;
   }
 }
 
