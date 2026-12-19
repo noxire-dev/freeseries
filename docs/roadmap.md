@@ -179,3 +179,12 @@ Not done: the installed app still runs the old build. `npm run upgrade` puts thi
 Route A built: real mic -> RNNoise -> VB-CABLE's input; apps pick CABLE Output. CLI (`mics`, `mic`),
 `examples/miclatency.rs`, Tauri commands and a Mic page. Numbers, the cable's registry surprise and
 what is left to trim: `docs/mic.md`, "Step 2 results".
+
+## UI council (2026-12-19)
+
+Three rounds, Claude Opus and GPT Sol, looks / usability out of 10. Opus: 7 / 6, 8 / 7, 8 / 7.5 ("not yet", until the two preset faults below were fixed; they are, with checks, but no fourth round was run). Sol: 7.5 / 6, 8 / 7, 8.5 / 8 ("ship"). Both said to stop restyling.
+
+- **Unsaved curves are kept** under a free name whenever something loads over them, an output's rule included (it used to overwrite the previous backup). An agent's curve is kept when a person loads over it, not when the agent retunes it. Imports go straight into Yours.
+- **A preset can't take a built-in's name** (UI and agent): lookups by name found the built-in. Presets stored that way before are renamed on load ("Footsteps 2").
+- Flat is in the tray and the hotkey cycle. A blind test on a muted channel says so. EQ and level are marked as applying to all channels.
+- Left alone: a label on the analyser line, wider pages at 1600 px, a stronger scrollbar.

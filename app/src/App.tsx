@@ -6,7 +6,7 @@ import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
 import { useScreen } from "./screen";
 import type { AgentHost } from "./agent";
-import { DEFAULT_CHANNEL, FLAT, editedName, followOutput, keepUnsaved } from "./store";
+import { DEFAULT_CHANNEL, FLAT, editedName, followOutput, freeName, keepUnsaved } from "./store";
 import type { NamedPreset, SavedMic, SavedOutput, SettingsStore } from "./store";
 import { levelMatch } from "./eqmath";
 import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
@@ -181,6 +181,8 @@ export default function App(p: {
     return c.muted ? 0 : (c.volume * (1 + pull)) ** 2;
   };
   const sounds = [...BUILTIN, ...library];
+  // What the tray, the hotkeys and the rules choose from.
+  const loadable: NamedPreset[] = [{ name: "Flat", preset: FLAT }, ...sounds];
   const matchDb = comparison ? levelMatch(comparison.presets[0].preset, comparison.presets[1].preset, loud) : null;
   const plannedChannels = channels.map((c) => {
     const testing = comparison?.channel === c.key ? comparison : null;
@@ -308,9 +310,9 @@ export default function App(p: {
   const applyPreset = (next: Preset) => editingChannel && setMixer({ ...mixer, [editingChannel.key]: { ...sound, preset: next, presetName: editedName(sound.presetName, next) } });
 
   /** Loads a whole preset over a channel's sound, from anywhere. A curve tuned by hand and never saved goes into the presets first. */
-  const loadPreset = (key: string, { name, preset }: NamedPreset, why = "unsaved") => {
+  const loadPreset = (key: string, { name, preset }: NamedPreset, why = "unsaved", agent?: true) => {
     setLibrary((old) => keepUnsaved(old, mixer[key] ?? DEFAULT_CHANNEL, why));
-    setMixer((old) => ({ ...old, [key]: { ...(old[key] ?? DEFAULT_CHANNEL), presetName: name, preset } }));
+    setMixer((old) => ({ ...old, [key]: { ...(old[key] ?? DEFAULT_CHANNEL), presetName: name, preset, agent } }));
   };
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -352,10 +354,10 @@ export default function App(p: {
   useEffect(() => {
     if (!activeId || activeId === followed.current) return;
     followed.current = activeId;
-    const result = followOutput(mixer, outputs.find((o) => o.id === activeId)?.presets, (name) => sounds.find((n) => n.name === name)?.preset ?? null);
+    const result = followOutput(mixer, outputs.find((o) => o.id === activeId)?.presets, (name) => sounds.find((n) => n.name === name)?.preset ?? null, library);
     if (!result) return;
     setMixer(result.channels);
-    if (result.backups.length) setLibrary((old) => [...old.filter((n) => !result.backups.some((b) => b.name === n.name)), ...result.backups]);
+    setLibrary(result.library);
   }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const applyCorrection = (outputId: string, correction: SavedOutput["correction"]) => {
@@ -369,9 +371,8 @@ export default function App(p: {
   onHotkey.current = (action) => {
     if (action === "bypass") toggleBypass();
     else if (channels[0] && !testing) {
-      const at = sounds.findIndex((n) => n.name === mainSound.presetName.replace(/ \(edited\)$/, ""));
-      const next = sounds[(at + (action === "next-sound" ? 1 : sounds.length - 1)) % sounds.length];
-      loadPreset(channels[0].key, next);
+      const at = loadable.findIndex((n) => n.name === mainSound.presetName.replace(/ \(edited\)$/, "")); // -1: an agent's curve, "next" starts at Flat
+      loadPreset(channels[0].key, loadable[action === "next-sound" ? (at + 1) % loadable.length : (Math.max(at, 0) + loadable.length - 1) % loadable.length]);
     }
   };
   useEffect(() => {
@@ -383,7 +384,7 @@ export default function App(p: {
   const trayItems = trayMenu({
     outputs: outputs.map((o) => ({ id: o.id, name: shortName(o.name) })),
     listening,
-    sounds: sounds.map((n) => n.name),
+    sounds: loadable.map((n) => n.name),
     sound: mainSound.presetName,
     bypass,
     running,
@@ -396,7 +397,7 @@ export default function App(p: {
     const [kind, value] = trayPick(id);
     if (kind === "output") setChosenOutput(value);
     else if (kind === "sound") {
-      const named = sounds.find((n) => n.name === value);
+      const named = loadable.find((n) => n.name === value);
       if (named && channels[0] && !testing) loadPreset(channels[0].key, named);
     } else if (kind === "bypass") toggleBypass();
     else if (kind === "mic") setMicSettings((m) => ({ ...m, on: !m.on }));
@@ -437,16 +438,16 @@ export default function App(p: {
     endComparison: (keep) => endComparison(keep === null ? null : keep === 1 ? 0 : 1),
     setDevicePreset: (key, name) => activeId && setRule(activeId, key, name),
     saveCurve: (name, preset) => setLibrary((old) => [...old.filter((n) => n.name !== name), { name, preset }]),
-    setSound: (key, name, preset) => loadPreset(key, { name, preset }, "before agent"),
+    setSound: (key, name, preset) => loadPreset(key, { name, preset }, "before agent", true),
     usePreset: (key, name) => {
-      const named = name === "Flat" ? { name, preset: FLAT } : sounds.find((n) => n.name === name);
+      const named = loadable.find((n) => n.name === name);
       if (named) loadPreset(key, named, "before agent");
       return !!named;
     },
     savePreset: (key, name) => {
       const channel = mixer[key] ?? DEFAULT_CHANNEL;
       setLibrary([...library.filter((n) => n.name !== name), { name, preset: channel.preset }]);
-      setMixer({ ...mixer, [key]: { ...channel, presetName: name } });
+      setMixer({ ...mixer, [key]: { ...channel, presetName: name, agent: undefined } });
     },
     // The analyser only runs while someone looks at it; a channel page keeps it on for itself.
     spectrum: async (bands, channel) => {
@@ -588,10 +589,15 @@ export default function App(p: {
                 sound={sound.preset}
                 onLoad={(named) => loadPreset(editingChannel.key, named)}
                 onFlat={() => loadPreset(editingChannel.key, { name: "Flat", preset: FLAT })}
-                onImport={async (name, text) => loadPreset(editingChannel.key, { name, preset: await engine.parsePreset(text) })}
+                onImport={async (name, text) => {
+                  const preset = await engine.parsePreset(text);
+                  const named = { name: freeName(library, name), preset };
+                  loadPreset(editingChannel.key, named);
+                  setLibrary((old) => [...old, named]); // a file someone went to get is theirs to keep
+                }}
                 onSave={(name) => {
                   setLibrary([...library.filter((n) => n.name !== name), { name, preset: sound.preset }]);
-                  setMixer({ ...mixer, [editingChannel.key]: { ...sound, presetName: name } });
+                  setMixer({ ...mixer, [editingChannel.key]: { ...sound, presetName: name, agent: undefined } });
                 }}
                 onDelete={(name) => setLibrary(library.filter((n) => n.name !== name))}
                 onDevices={toDevices}
@@ -599,6 +605,7 @@ export default function App(p: {
                 onRule={(name) => activeId && setRule(activeId, editingChannel.key, name)}
                 onCompare={(a, b) => startComparison(editingChannel.key, a, b)}
               />
+              <span className="toolbar-scope">All channels</span>
               <div className="segmented" role="radiogroup" aria-label="EQ, every channel" title="Every channel: the EQ and the headphone correction">
                 {[false, true].map((off) => (
                   <button
@@ -659,6 +666,8 @@ export default function App(p: {
               playing={comparison.playing}
               revealed={comparison.revealed}
               playingAudio={audioOn}
+              silent={gainOf(editingChannel.key) === 0 ? editingChannel.label : null}
+              onUnmute={sound.muted ? () => setMixer({ ...mixer, [editingChannel.key]: { ...sound, muted: false } }) : undefined}
               accent={channelColor(editingChannel.key)}
               onPlay={(playing) => setComparison({ ...comparison, playing })}
               onReveal={() => setComparison({ ...comparison, revealed: true })}

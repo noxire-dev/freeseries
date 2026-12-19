@@ -5,6 +5,7 @@ import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPrese
 import { isCable, isCableInput, isVirtualDevice, shortName } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
 import type { EarAnswer, EarPoint } from "./eartest";
+import { freeName, reservedName } from "./store";
 import type { NamedPreset, SavedChannel, SavedMic, SavedOutput } from "./store";
 import type { ScreenMode, ScreenSettings } from "./screen";
 
@@ -294,6 +295,10 @@ export function BlindTest(p: {
   revealed: boolean;
   /** False: audio is stopped, so nothing can be heard. */
   playingAudio: boolean;
+  /** The channel's name when it is muted or all the way down, so neither can be heard. */
+  silent: string | null;
+  /** Missing: it isn't muted. */
+  onUnmute?(): void;
   accent: string;
   onPlay(i: 0 | 1): void;
   onReveal(): void;
@@ -320,7 +325,7 @@ export function BlindTest(p: {
           {([0, 1] as const).map((i) => (
             <button key={i} role="radio" aria-checked={p.playing === i} className="blind-choice" onClick={() => p.onPlay(i)}>
               <span className="blind-number">{i + 1}</span>
-              <span className="blind-name">{p.revealed ? p.names[i] : p.playing === i ? "Playing" : "\u00a0"}</span>
+              <span className="blind-name">{p.revealed ? p.names[i] : p.playing !== i ? "\u00a0" : p.silent || !p.playingAudio ? "No sound" : "Playing"}</span>
               {p.revealed && <span className="blind-detail">{turned(p.matchDb[i])}</span>}
             </button>
           ))}
@@ -330,7 +335,18 @@ export function BlindTest(p: {
           <kbd>Space</kbd>
         </button>
         <p className="hint">
-          {p.playingAudio
+          {p.playingAudio && p.silent ? (
+            p.onUnmute ? (
+              <>
+                {p.silent} is muted, so neither one can be heard.{" "}
+                <button className="link" onClick={p.onUnmute}>
+                  Unmute it
+                </button>
+              </>
+            ) : (
+              `${p.silent} is turned all the way down in the Mixer, so neither one can be heard.`
+            )
+          ) : p.playingAudio
             ? "Both play at the same loudness. Listen to the same passage on each and pick the one you'd keep."
             : "Audio is stopped, so neither one can be heard. Start it in Devices."}
         </p>
@@ -460,7 +476,7 @@ export function Equalizer(p: {
           <p className="hint eq-level">
             Plays {formatDb(-preset.preampDb).replace(/^\+/, "")} quieter to make room for the boosts. Turn your volume up, or{" "}
             <button className="link" onClick={p.onLoud}>
-              switch to Loud
+              switch every channel to Loud
             </button>
             .
           </p>
@@ -583,6 +599,7 @@ export function PresetPicker(p: {
   useEffect(() => {
     if (!p.open) return;
     setError(undefined);
+    setPair([firstPick, all.find((n) => n.name !== firstPick)!.name]);
     (box.current?.querySelector<HTMLElement>(".preset-row.is-current") ?? box.current?.querySelector<HTMLElement>(".preset-row"))?.focus();
     const outside = (e: PointerEvent) => box.current?.contains(e.target as Node) || trigger.current?.contains(e.target as Node) || close(false);
     const key = (e: KeyboardEvent) => e.key === "Escape" && close();
@@ -594,6 +611,7 @@ export function PresetPicker(p: {
     };
   }, [p.open]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const taken = reservedName(name.trim());
   const flat = p.current === "Flat";
   const onFlat = p.current.replace(/ \(edited\)$/, "") === "Flat";
   const row = (named: NamedPreset, removable: boolean) => {
@@ -654,15 +672,21 @@ export function PresetPicker(p: {
             className="row-form"
             onSubmit={(e) => {
               e.preventDefault();
-              if (name.trim()) p.onSave(name.trim());
+              if (!name.trim() || taken) return;
+              p.onSave(name.trim());
               setName("");
             }}
           >
             <input className="text" placeholder="Name the current sound" value={name} onChange={(e) => setName(e.target.value)} aria-label="Preset name" />
-            <button className="button" disabled={!name.trim()}>
+            <button className="button" disabled={!name.trim() || taken}>
               Save
             </button>
           </form>
+          {taken && (
+            <p className="hint" role="status">
+              That name belongs to a built-in preset. Add a word, like “{freeName(p.library, `My ${name.trim().replace(/ \(edited\)$/, "")}`)}”.
+            </p>
+          )}
           <h3 className="cap">On this device</h3>
           {!p.device ? (
             <p className="hint">Start audio to give the device it plays on a preset of its own.</p>
@@ -689,11 +713,11 @@ export function PresetPicker(p: {
                         .
                       </>
                     ) : on && !saved ? (
-                      `It loads ${base} as saved, without this edit.`
+                      "Your edit stays until another preset loads."
                     ) : saved ? (
                       "To give another device its own preset, press Play here on it in Devices, then come back."
                     ) : (
-                      "Save the edit as a preset first: a device loads a saved preset."
+                      "Save this sound as a preset first: a device loads a saved preset."
                     )}
                   </p>
                 </>
@@ -721,6 +745,7 @@ export function PresetPicker(p: {
               Start
             </button>
           </form>
+          {p.current.endsWith(" (edited)") && <p className="hint">Your unsaved edit isn't in these lists. Save it above to compare it.</p>}
           <p className="hint">Plays the two as 1 and 2 in a random order, at the same loudness, so the louder one can't win by being louder.</p>
           </details>
           <details className="fold">
@@ -1100,7 +1125,7 @@ export function Devices(p: {
           ) : (
             <p className="hint hint-below">
               Every headphone model has its own bumps. A correction, measured by the AutoEq project, cancels them so games sound the way they
-              were mixed. Your sound presets sit on top.
+              were mixed. Your sound presets sit on top. The ear test makes a preset instead: loading it replaces the one a channel has.
             </p>
           )}
         </>
@@ -1203,7 +1228,7 @@ export function Settings(p: {
         {[
           ["Next Game preset", "Ctrl+Shift+F10"],
           ["Previous Game preset", "Ctrl+Shift+F9"],
-          ["EQ on / bypass", "Ctrl+Shift+F11"],
+          ["EQ on / off", "Ctrl+Shift+F11"],
         ].map(([what, keys]) => (
           <li key={keys} className={`row${p.hotkeys ? "" : " is-unused"}`}>
             <span className="row-title">{what}</span>
@@ -1680,7 +1705,7 @@ export function Mixer(p: {
               <small>Not set up</small>
             </h2>
             <p className="hint">
-              {nextChannel === "media" ? "Its own volume and EQ for music and video, and a Game and media balance." : "A third device for voice chat, so Discord gets its own fader."} Windows asks for permission once.
+              {nextChannel === "media" ? "Its own volume and EQ for music and video, and a Game and media balance." : "A third device for voice chat, so Discord gets its own fader."} Windows asks for permission once. Then drag {nextChannel === "media" ? "your music app" : "Discord"} here.
             </p>
             <button className="button" onClick={addChannel} disabled={adding}>
               {adding ? "Waiting for Windows…" : `Add ${nextChannel === "media" ? "Media" : "Chat"} channel`}

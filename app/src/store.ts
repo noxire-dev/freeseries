@@ -39,7 +39,14 @@ export interface SavedMic {
 }
 
 /** A channel: its mixer settings and its sound, the curve the editor edits. Volume is the slider position, 0 to 1. */
-export interface SavedChannel { volume: number; muted: boolean; presetName: string; preset: Preset }
+export interface SavedChannel {
+  volume: number;
+  muted: boolean;
+  presetName: string;
+  preset: Preset;
+  /** An agent set this curve and nobody has saved it. */
+  agent?: true;
+}
 
 export const FLAT: Preset = { preampDb: 0, bands: [] };
 export const DEFAULT_CHANNEL: SavedChannel = { volume: 1, muted: false, presetName: "Flat", preset: FLAT };
@@ -124,13 +131,28 @@ export const editedName = (was: string, next: Preset) => (!next.bands.length && 
 export const nameCustomFlat = (channels: Record<string, SavedChannel>) =>
   Object.fromEntries(Object.entries(channels).map(([key, c]) => [key, c.presetName === "Flat" ? { ...c, presetName: editedName("Flat", c.preset) } : c]));
 
+/** Names a preset of one's own can't have: a lookup by name finds the built-in first, and "(edited)" means unsaved. */
+export const reservedName = (name: string) => / \(edited\)$/.test(name) || ["Flat", ...BUILTIN.map((n) => n.name)].some((n) => n.toLowerCase() === name.toLowerCase());
+
+/** `name`, or "name 2", "name 3" when it is taken. */
+export function freeName(library: NamedPreset[], name: string): string {
+  let free = name;
+  for (let i = 2; reservedName(free) || library.some((n) => n.name === free); i++) free = `${name.replace(/ \(edited\)$/, "")} ${i}`;
+  return free;
+}
+
+/** Until 2026-12-19 a preset could be saved as "Footsteps" and then never be found behind the built-in one. */
+export const ownNames = (library: NamedPreset[]) => library.map((n) => (reservedName(n.name) ? { ...n, name: freeName(library, n.name) } : n));
+
 /**
  * The library with a channel's unsaved curve added, for when something else is about to load over it.
  * Takes a free name, so it never overwrites. The same library when there is nothing to keep.
+ * An agent's curve is kept too, except from the agent itself: it tunes in many small steps.
  */
 export function keepUnsaved(library: NamedPreset[], channel: SavedChannel, why: string): NamedPreset[] {
   const same = JSON.stringify(channel.preset);
-  if (!channel.presetName.endsWith(" (edited)") || library.some((n) => JSON.stringify(n.preset) === same)) return library;
+  const unsaved = channel.presetName.endsWith(" (edited)") || (channel.agent && why !== "before agent");
+  if (!unsaved || library.some((n) => JSON.stringify(n.preset) === same)) return library;
   const base = channel.presetName.replace(/ \(edited\)$/, "").replace(new RegExp(` \\(${why}( \\d+)?\\)$`), "");
   let name = `${base} (${why})`;
   for (let i = 2; library.some((n) => n.name === name); i++) name = `${base} (${why} ${i})`;
@@ -138,21 +160,20 @@ export function keepUnsaved(library: NamedPreset[], channel: SavedChannel, why: 
 }
 
 /**
- * The channels after an output with rules starts playing, and the unsaved edits that had to be kept
- * as presets first. Null: nothing changes. A channel already on the rule's preset, edited or not,
+ * The channels after an output with rules starts playing, and the library with the unsaved curves
+ * that had to be kept first. Null: nothing changes. A channel already on the rule's preset, edited or not,
  * is left alone, and a rule naming a preset that is gone is skipped.
  */
-export function followOutput(channels: Record<string, SavedChannel>, rules: Record<string, string> | undefined, find: (name: string) => Preset | null): { channels: Record<string, SavedChannel>; backups: NamedPreset[] } | null {
+export function followOutput(channels: Record<string, SavedChannel>, rules: Record<string, string> | undefined, find: (name: string) => Preset | null, library: NamedPreset[]): { channels: Record<string, SavedChannel>; library: NamedPreset[] } | null {
   const next = { ...channels };
-  const backups: NamedPreset[] = [];
   for (const [key, name] of Object.entries(rules ?? {})) {
     const channel = channels[key] ?? DEFAULT_CHANNEL;
     const preset = name === "Flat" ? FLAT : find(name);
     if (!preset || channel.presetName.replace(/ \(edited\)$/, "") === name) continue;
-    if (channel.presetName.endsWith(" (edited)")) backups.push({ name: `${channel.presetName.replace(/ \(edited\)$/, "")} (before switching output)`, preset: channel.preset });
-    next[key] = { ...channel, presetName: name, preset };
+    library = keepUnsaved(library, channel, "before switching output");
+    next[key] = { volume: channel.volume, muted: channel.muted, presetName: name, preset };
   }
-  return backups.length || Object.keys(next).some((k) => next[k] !== channels[k]) ? { channels: next, backups } : null;
+  return Object.keys(next).some((k) => next[k] !== channels[k]) ? { channels: next, library } : null;
 }
 
 export function localSettings(key = "freeseries"): SettingsStore {
@@ -163,7 +184,7 @@ export function localSettings(key = "freeseries"): SettingsStore {
         const mic = { ...EMPTY.mic, ...raw.mic };
         const old = raw.mic as { suppress?: boolean } | undefined;
         if (old && "suppress" in old) mic.strength = old.suppress ? 1 : 0; // 0.3.x had a switch
-        return { ...EMPTY, ...raw, mic, channels: nameCustomFlat(raw.channels ?? {}) };
+        return { ...EMPTY, ...raw, mic, channels: nameCustomFlat(raw.channels ?? {}), library: ownNames(raw.library ?? []) };
       } catch {
         return EMPTY; // unreadable settings start fresh rather than block the app
       }

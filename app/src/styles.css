@@ -336,6 +336,12 @@ a,
   text-overflow: ellipsis;
 }
 
+.toolbar-scope {
+  color: var(--dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .toolbar-switch {
   display: flex;
   align-items: center;
@@ -2108,6 +2114,8 @@ select.cell {
     padding: 0;
   }
 
+  /* The line under the graph and the tooltips still say "every channel". */
+  .toolbar-scope,
   .toolbar .preset-trigger-label {
     display: none;
   }

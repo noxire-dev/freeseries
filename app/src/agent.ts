@@ -3,6 +3,7 @@
 // edit goes down the same path as a click in the UI.
 
 import type { Band, Kind, Preset } from "./api";
+import { reservedName } from "./store.ts";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, frequencies, totalGainDb } from "./eqmath.ts";
 
 /** What the tools need from the app. */
@@ -66,7 +67,7 @@ const LISTEN_BANDS = 30; // about third-octave
 
 const INSTRUCTIONS = `freeseries is a system-wide equalizer for Windows. Audio is split into channels (Game, and optionally Media and Chat); each channel has its own sound: a parametric EQ that runs after Windows spatial sound (Dolby Atmos, DTS). The output device carries a separate headphone correction (AutoEq measurements).
 You cannot hear. Ask what the person listens on and what bothers them, call get_state first, and use listen while their game or music is playing to see where the energy actually is. If they name their headphones and no correction is set, offer search_headphones and use_headphone_correction before shaping the sound: a sound curve on uncorrected headphones is guesswork.
-Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it. To work out or store curves without the person hearing them, use preview_eq, get_preset and save_preset with bands: none of them touch the live sound. listen with a channel and stage shows that channel alone before or after its own EQ. To settle between two curves, use compare_presets: a blind, level-matched A/B the person runs, because louder nearly always sounds better. ear_test gives a rough response of the headset on this person's ears; read it before shaping a correction, and offer to open it if there is none. If they use more than one output (a headset and speakers), set_device_preset makes an output load its own preset whenever it starts playing.
+Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it. Your own unsaved curve is not kept when you replace it, so save_preset the ones worth coming back to. To work out or store curves without the person hearing them, use preview_eq, get_preset and save_preset with bands: none of them touch the live sound. listen with a channel and stage shows that channel alone before or after its own EQ. To settle between two curves, use compare_presets: a blind, level-matched A/B the person runs, because louder nearly always sounds better. ear_test gives a rough response of the headset on this person's ears; read it before shaping a correction, and offer to open it if there is none. If they use more than one output (a headset and speakers), set_device_preset makes an output load its own preset whenever it starts playing.
 The microphone is separate: a real mic, RNNoise noise removal (strength 0 to 1), a mic EQ, then a virtual microphone ("FreeSeries Mic") that Discord and games record from. get_mic shows it; listen_mic measures the voice as it leaves, so ask the person to speak normally while you listen, and to stay silent for a second measurement if you want to see what noise removal leaves. For a voice, cut below 80 Hz, tame 200 to 400 Hz if it is boomy, and add 2 to 3 dB around 3 kHz for clarity; never boost above 8 kHz on a cheap mic, that is hiss.`;
 
 const channelArg = { type: "string", description: 'Channel key or label from get_state, e.g. "main" or "Game".' };
@@ -274,6 +275,11 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
     if (typeof value !== "string" || !value.trim()) throw new ToolError(`${key} must be a non-empty string`);
     return value.trim().slice(0, 80);
   };
+  const ownName = () => {
+    const name = text("name");
+    if (reservedName(name)) throw new ToolError(`"${name}" is a built-in preset's name (or ends in "(edited)"), so it could not be found again. Use another, like "${name.replace(/ \(edited\)$/, "")}, tuned".`);
+    return name;
+  };
   // What reaches the output is the correction with the sound on top, so that is what may clip.
   const headroom = (sound: Preset) => tidy(round(peakDb(combine(state.output?.correction?.preset, sound))));
 
@@ -359,7 +365,7 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
     }
     case "set_eq": {
       const preset = toPreset(args);
-      host.setSound(channel().key, args.name === undefined ? "Agent" : text("name"), preset);
+      host.setSound(channel().key, args.name === undefined ? "Agent" : ownName(), preset);
       const loudest = headroom(preset);
       return { applied: describe(preset), loudest_point_db: loudest, ...(loudest > 0.5 && { warning: `the loudest point is ${loudest} dB over full scale${state.output?.correction ? " together with the headphone correction" : ""}: the limiter will catch it, but lower preamp_db` }) };
     }
@@ -414,10 +420,10 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
     case "save_preset": {
       if (args.bands !== undefined) {
         const preset = toPreset(args);
-        host.saveCurve(text("name"), preset);
+        host.saveCurve(ownName(), preset);
         return { saved: text("name"), ...describe(preset), applied: false };
       }
-      host.savePreset(channel().key, text("name"));
+      host.savePreset(channel().key, ownName());
       return { saved: text("name"), from: channel().label };
     }
     case "search_headphones":

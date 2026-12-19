@@ -1,6 +1,6 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb } from "./eqmath.ts";
-import { FLAT, editedName, followOutput, keepUnsaved, migrate, nameCustomFlat } from "./store.ts";
+import { FLAT, editedName, followOutput, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
 import { adoptRenamed, sameDevice, shortName } from "./devices.ts";
 
@@ -63,17 +63,25 @@ if (keepUnsaved(once, { ...tuned, presetName: "Flat (unsaved) (edited)", preset:
 const renamed = nameCustomFlat({ main: { ...tuned, presetName: "Flat" }, chat: { ...tuned, presetName: "Flat", preset: FLAT } });
 if (renamed.main.presetName !== "Flat (edited)" || renamed.chat.presetName !== "Flat") throw new Error("a curve stored as Flat by older versions is marked");
 
+// A curve from an agent is kept when a person loads over it, not each time the agent tunes it again.
+const byAgent = { ...tuned, presetName: "Agent", agent: true as const };
+if (keepUnsaved([], byAgent, "unsaved")[0]?.name !== "Agent (unsaved)" || keepUnsaved([], byAgent, "before agent").length) throw new Error("an agent's curve");
+// A preset of one's own can't share a name with a built-in one: every lookup by name would find the built-in.
+if (!reservedName("Footsteps") || !reservedName("flat") || !reservedName("Mine (edited)") || reservedName("Mine")) throw new Error("reservedName");
+if (freeName([{ name: "Arctis", preset: band }], "Arctis") !== "Arctis 2" || freeName([], "Footsteps") !== "Footsteps 2" || freeName([], "Arctis") !== "Arctis") throw new Error("freeName");
+if (ownNames([{ name: "Footsteps", preset: band }, { name: "Mine", preset: band }]).map((n) => n.name).join() !== "Footsteps 2,Mine") throw new Error("a stored preset hidden behind a built-in gets a name of its own");
+
 // Presets that follow the output: a rule loads its preset, an unsaved edit is kept as a preset first,
 // a channel already on the rule's preset (even edited) and a rule naming a deleted preset change nothing.
 const footsteps = { preampDb: -3, bands: [] };
 const find = (name: string) => (name === "Footsteps" ? footsteps : null);
 const ch = (presetName: string) => ({ volume: 0.7, muted: false, presetName, preset: curve });
-const followed = followOutput({ main: ch("Music (edited)"), media: ch("Footsteps (edited)"), chat: ch("Flat") }, { main: "Footsteps", media: "Footsteps", chat: "Gone" }, find);
+const followed = followOutput({ main: ch("Music (edited)"), media: ch("Footsteps (edited)"), chat: ch("Flat") }, { main: "Footsteps", media: "Footsteps", chat: "Gone" }, find, [{ name: "Music (before switching output)", preset: band }]);
 if (!followed || followed.channels.main.preset !== footsteps || followed.channels.main.presetName !== "Footsteps" || followed.channels.main.volume !== 0.7) throw new Error(`a rule loads its preset: ${JSON.stringify(followed)}`);
-if (followed.backups.length !== 1 || followed.backups[0].name !== "Music (before switching output)" || followed.backups[0].preset !== curve) throw new Error(`an unsaved edit is kept: ${JSON.stringify(followed.backups)}`);
+if (followed.library.length !== 2 || followed.library[0].preset !== band || followed.library[1].name !== "Music (before switching output 2)" || followed.library[1].preset !== curve) throw new Error(`an unsaved edit is kept, and so is the one before it: ${JSON.stringify(followed.library)}`);
 if (followed.channels.media.presetName !== "Footsteps (edited)" || followed.channels.chat.presetName !== "Flat") throw new Error("a channel already on it, and a deleted preset, are left alone");
-if (followOutput({ main: ch("Flat") }, undefined, find) !== null || followOutput({ main: ch("Footsteps") }, { main: "Footsteps" }, find) !== null) throw new Error("nothing to do is null");
-if (followOutput({}, { main: "Footsteps" }, find)?.channels.main.presetName !== "Footsteps") throw new Error("a channel never touched still follows");
+if (followOutput({ main: ch("Flat") }, undefined, find, []) !== null || followOutput({ main: ch("Footsteps") }, { main: "Footsteps" }, find, []) !== null) throw new Error("nothing to do is null");
+if (followOutput({}, { main: "Footsteps" }, find, [])?.channels.main.presetName !== "Footsteps") throw new Error("a channel never touched still follows");
 
 // The agent's door: MCP handshake, tool listing, a checked and clamped set_eq with its automatic preamp.
 import { createAgent, toPreset } from "./agent.ts";
@@ -148,6 +156,7 @@ if (top > 0 || top < -0.5) throw new Error(`the previewed curve includes the aut
 if (!(await tool("preview_eq", { channel: "nope", bands: [] })).error) throw new Error("preview_eq refuses an unknown channel");
 const stored = await tool("save_preset", { name: "Silent", bands: [{ type: "low_shelf", fc: 100, gain_db: -3 }] });
 if (stored.error || saved.length !== 1 || saved[0].name !== "Silent" || applied.length !== 1) throw new Error(`save_preset with bands saves silently: ${JSON.stringify(stored)}`);
+if (!(await tool("save_preset", { name: "Footsteps", bands: [] })).error || !(await tool("set_eq", { channel: "main", name: "Flat", bands: [] })).error || saved.length !== 1 || applied.length !== 1) throw new Error("an agent can't take a built-in preset's name");
 const read = await tool("get_preset", { name: "Footsteps" });
 if (read.error || read.bands[0].fc !== 3000 || !(await tool("get_preset", { name: "Nope" })).error) throw new Error(`get_preset: ${JSON.stringify(read)}`);
 const state = await tool("get_state", {});
