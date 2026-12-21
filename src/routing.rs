@@ -11,10 +11,10 @@ use std::ffi::c_void;
 use windows::core::{Interface, GUID, HRESULT, HSTRING, PWSTR};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::{
-    eConsole, eMultimedia, eRender, AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+    eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
     DEVICE_STATE_ACTIVE,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -26,6 +26,8 @@ pub struct AudioApp {
     pub path: String,
     /// The device this app is pinned to, as a `DeviceInfo::id`. `None`: it follows the Windows default.
     pub device: Option<String>,
+    /// The devices it has a running stream on. A pin is only a wish: an app that picks a device in its own settings ignores it.
+    pub playing: Vec<String>,
 }
 
 /// An app's icon as raw pixels, ready for a canvas: `width * height * 4` bytes of RGBA.
@@ -127,25 +129,34 @@ impl AppRouting for WindowsRouting {
     fn apps(&self) -> Result<Vec<AudioApp>, String> {
         let policy = Policy::open()?;
         let mut apps: Vec<AudioApp> = Vec::new();
-        let scan = || -> windows::core::Result<Vec<u32>> {
+        let scan = || -> windows::core::Result<Vec<(u32, Option<String>)>> {
             unsafe {
                 let mut pids = Vec::new();
                 let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
                 let endpoints = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
                 for i in 0..endpoints.GetCount()? {
-                    let manager: IAudioSessionManager2 = endpoints.Item(i)?.Activate(CLSCTX_ALL, None)?;
+                    let endpoint = endpoints.Item(i)?;
+                    let id = {
+                        let raw = endpoint.GetId()?;
+                        let id = raw.to_string();
+                        CoTaskMemFree(Some(raw.0 as *const c_void));
+                        format!("{DEVICE_ID_PREFIX}{}", id?)
+                    };
+                    let manager: IAudioSessionManager2 = endpoint.Activate(CLSCTX_ALL, None)?;
                     let sessions = manager.GetSessionEnumerator()?;
                     for j in 0..sessions.GetCount()? {
                         let session: IAudioSessionControl2 = sessions.GetSession(j)?.cast()?;
-                        if session.GetState()? != AudioSessionStateExpired {
-                            pids.push(session.GetProcessId()?);
+                        let state = session.GetState()?;
+                        if state != AudioSessionStateExpired {
+                            pids.push((session.GetProcessId()?, (state == AudioSessionStateActive).then(|| id.clone())));
                         }
                     }
                 }
                 Ok(pids)
             }
         };
-        let mut pids = scan().map_err(|e| e.to_string())?;
+        let sessions = scan().map_err(|e| e.to_string())?;
+        let mut pids: Vec<u32> = sessions.iter().map(|(pid, _)| *pid).collect();
         pids.sort_unstable();
         pids.dedup();
         for pid in pids {
@@ -160,7 +171,10 @@ impl AppRouting for WindowsRouting {
                 continue;
             }
             let name = description_of(&path).unwrap_or(name);
-            apps.push(AudioApp { pid, name, device: pinned_device(&policy, pid), path });
+            let mut playing: Vec<String> = sessions.iter().filter(|(p, _)| *p == pid).filter_map(|(_, on)| on.clone()).collect();
+            playing.sort_unstable();
+            playing.dedup();
+            apps.push(AudioApp { pid, name, device: pinned_device(&policy, pid), playing, path });
         }
         apps.sort_by_key(|a| a.name.to_lowercase());
         Ok(apps)
@@ -173,7 +187,9 @@ impl AppRouting for WindowsRouting {
         unsafe {
             let set: SetFn = policy.method(SET_PERSISTED);
             let handle: *mut c_void = target.as_ref().map_or(std::ptr::null_mut(), |h| std::mem::transmute_copy(h));
-            for role in [eMultimedia, eConsole] {
+            // Communications too: Discord's "Default" output asks for that one, and unpinned it leads to
+            // whatever Windows calls the communications device.
+            for role in [eMultimedia, eConsole, eCommunications] {
                 set(policy.0.as_raw(), pid, eRender.0, role.0, handle).ok().map_err(|e| format!("Windows refused to move that app: {e}"))?;
             }
         }
@@ -302,7 +318,7 @@ mod tests {
 
     #[test]
     fn release_frees_only_the_apps_on_our_devices() {
-        let app = |pid, name: &str, device: Option<&str>| AudioApp { pid, name: name.into(), path: String::new(), device: device.map(str::to_string) };
+        let app = |pid, name: &str, device: Option<&str>| AudioApp { pid, name: name.into(), path: String::new(), device: device.map(str::to_string), playing: vec![] };
         let fake = Fake(Mutex::new(vec![app(1, "Discord", Some("media")), app(2, "Discord", Some("media")), app(3, "Game", None), app(4, "Spotify", Some("speakers"))]));
         assert_eq!(super::release(&fake, &["media".into(), "main".into()]).unwrap(), ["Discord"]);
         let pins: Vec<_> = fake.apps().unwrap().into_iter().map(|a| a.device).collect();

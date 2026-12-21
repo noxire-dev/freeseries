@@ -238,7 +238,7 @@ export default function App(p: {
   // engine that device is a dead end. So quitting hands every app back to the Windows default
   // (`release_apps` in lib.rs), and this puts them where they belong whenever audio is running:
   // apps that were there before the quit, and apps that start later.
-  const placing = useRef({ assignments, channels, adopted: false });
+  const placing = useRef({ assignments, channels, adopted: false, placed: new Set<number>() });
   placing.current.assignments = assignments;
   placing.current.channels = channels;
   const audioOn = status.state === "running";
@@ -256,7 +256,8 @@ export default function App(p: {
       }
       for (const app of found) {
         const target = extra.find((c) => c.key === now.assignments[app.name])?.device.id;
-        if (target && app.device !== target) p.apps.assign(app.pid, target).catch(() => {}); // not ready yet: the next round tries again
+        // Once per process even if it looks right: pins made before 2026-12-21 miss the communications role.
+        if (target && (app.device !== target || !now.placed.has(app.pid))) p.apps.assign(app.pid, target).then(() => now.placed.add(app.pid), () => {}); // not ready yet: the next round tries again
       }
     };
     place();

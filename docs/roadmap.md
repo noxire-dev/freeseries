@@ -233,3 +233,11 @@ Hiding the webview in the tray had a side effect the first check missed, because
 `IntensiveWakeUpThrottling` is now disabled in `additionalBrowserArgs` (both Tauri configs). Same run, side by side: every gap stayed at 5 s. The args replace wry's defaults, so they repeat them; check them against wry when Tauri is upgraded.
 
 Also fixed: the Mic page kept asking for a spectrum after the mic was switched off, because its status is not polled then and stayed at running.
+
+## Apps that ignore their channel (2026-12-21)
+
+Discord sat in the Media strip while its sound moved the Game meter. The meters were right. `examples/sessions.rs` lists every app's audio sessions per device with their peaks: Discord was pinned to Media and playing on Game, because its own output setting named the Game device. An app that opens a device by itself is out of reach of Windows' per-app pin.
+
+- The Mixer now says so under the app (`AudioApp.playing`, `straysInto` in devices.ts, checked). Only our own channels count: a recorder on real speakers looks the same to Windows as an app playing into them. Seen in the dev app against the live Discord case.
+- The pin covers the communications role as well. Discord's "Default" output asks for that one, and it used to escape: tested with a silent process, before the change it stayed on the Windows communications device, after it moved with the pin. Apps already assigned get the third role once per process.
+- Not tried: Discord itself on "Default" with the new pin. Open: an app in the main strip on "Default" still follows the Windows communications device, which on the test PC is the mic cable, where nobody hears it.

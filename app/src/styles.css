@@ -1791,6 +1791,20 @@ select.cell {
   cursor: grab;
 }
 
+/* It plays into another channel than the one it sits in: the app's own output setting won. */
+.app.is-stray {
+  flex-wrap: wrap;
+  height: auto;
+  padding-block: 7px;
+}
+
+.app-stray {
+  flex-basis: 100%;
+  color: #ffe0a8;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .app:hover {
   background: #272a2f;
 }

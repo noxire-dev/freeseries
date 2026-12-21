@@ -2,7 +2,7 @@
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb } from "./eqmath.ts";
 import { FLAT, editedName, followOutput, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
-import { adoptRenamed, pickMic, sameDevice, shortName } from "./devices.ts";
+import { adoptRenamed, pickMic, sameDevice, shortName, straysInto } from "./devices.ts";
 import { migrateMic } from "./store.ts";
 
 const near = (actual: number, expected: number, what: string) => {
@@ -235,6 +235,11 @@ for (const [what, got, want] of [
 const oneMic = migrateMic({ device: "a", deviceName: arctisMic.name, on: true, strength: 0.4 });
 if (JSON.stringify(oneMic.list) !== JSON.stringify([arctisMic]) || oneMic.strength !== 0.4 || !oneMic.on || "device" in oneMic) throw new Error(`migrateMic: ${JSON.stringify(oneMic)}`);
 if (migrateMic({ device: "n", deviceName: "Microphone (NVIDIA Broadcast)", strength: 0 }).strength !== 1 || migrateMic({ device: null }).list!.length) throw new Error("migrateMic: Broadcast, and no mic picked");
+// Discord pinned to Media, with the Game device picked in its own settings (2026-12-21).
+const [game, media] = [{ deviceId: "game" }, { deviceId: "media" }];
+const stray = (...playing: string[][]) => straysInto("Discord", [...playing.map((on) => ({ name: "Discord", playing: on })), { name: "Steam", playing: ["game"] }], [game, media], media);
+if (stray([], ["game"]) !== game) throw new Error("an app playing into another channel is noticed");
+if (stray([]) || stray(["media"]) || stray(["game"], ["media"]) || stray(["headphones"])) throw new Error("silent, at home, on both, or on a real device: nothing to say");
 console.log("devices ok");
 
 // Ear test: ISO 226 says a typical ear needs more level in the bass at 60 phon; the staircase closes in

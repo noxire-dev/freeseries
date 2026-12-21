@@ -3,7 +3,7 @@ import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi
 import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, totalGainDb } from "./eqmath";
-import { isBroadcast, isCable, isCableInput, isVirtualDevice, shortName } from "./devices";
+import { isBroadcast, isCable, isCableInput, isVirtualDevice, shortName, straysInto } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
 import type { EarAnswer, EarPoint } from "./eartest";
 import { freeName, reservedName } from "./store";
@@ -1686,14 +1686,16 @@ export function Mixer(p: {
               </div>
 
               <ul className="strip-apps">
-                {mine.map((name) => (
+                {mine.map((name) => {
+                  const stray = straysInto(name, apps, p.channels, strip);
+                  return (
                   <li
                     key={name}
-                    className={`app${dragging === name ? " is-dragging" : ""}`}
+                    className={`app${stray ? " is-stray" : ""}${dragging === name ? " is-dragging" : ""}`}
                     draggable
                     // The same move without a mouse: focus the app, then left or right.
                     tabIndex={0}
-                    aria-label={`${name}, in ${label}. Arrow keys move it to another channel.`}
+                    aria-label={`${name}, in ${label}. ${stray ? `but playing into ${stray.label}. ` : ""}Arrow keys move it to another channel.`}
                     onKeyDown={(e) => {
                       const to = p.channels[p.channels.indexOf(strip) + (e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0)];
                       if (to && to !== strip) move(name, to);
@@ -1715,8 +1717,14 @@ export function Mixer(p: {
                         <path d="M3 3h.01M7 3h.01M3 8h.01M7 8h.01M3 13h.01M7 13h.01" />
                       </svg>
                     )}
+                    {stray && (
+                      <small className="app-stray">
+                        Playing into {stray.label}. Set the output to {device} in the app's own settings.
+                      </small>
+                    )}
                   </li>
-                ))}
+                  );
+                })}
                 {mine.length === 0 && <li className="strip-apps-empty">{p.channels.length > 1 ? "Drop apps here" : "Apps playing sound show up here"}</li>}
               </ul>
 

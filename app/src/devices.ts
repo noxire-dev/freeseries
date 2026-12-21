@@ -88,3 +88,13 @@ export function adoptRenamed<T extends { id: string; name: string }>(outputs: T[
   });
   return moved ? next : outputs;
 }
+
+/**
+ * The channel an app plays into although it sits in another one (`own`): it picked that device in its
+ * own settings, which beats the pin. Only our channels count, because a recorder listening to real
+ * speakers looks the same to Windows as an app playing into them.
+ */
+export function straysInto<C extends { deviceId: string }>(name: string, apps: { name: string; playing: string[] }[], channels: C[], own: C): C | undefined {
+  const on = new Set(apps.filter((a) => a.name === name).flatMap((a) => a.playing));
+  return on.has(own.deviceId) ? undefined : channels.find((c) => on.has(c.deviceId));
+}

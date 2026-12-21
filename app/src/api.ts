@@ -142,7 +142,8 @@ export interface TrayApi {
 /** Raw pixels of an app icon: `width * height * 4` RGBA bytes. */
 export interface Icon { width: number; height: number; rgba: number[] }
 
-export interface AudioApp { pid: number; name: string; path: string; device: string | null }
+/** `device` is where the app is pinned, `playing` where it has a running stream: an app with its own output setting ignores the pin. */
+export interface AudioApp { pid: number; name: string; path: string; device: string | null; playing: string[] }
 
 /** Which app plays into which device: the per-app output setting of the Windows volume mixer. */
 export interface AppsApi {
@@ -473,11 +474,11 @@ export const mockTray = (): TrayApi => ({ setMenu: async () => {}, subscribe: as
 
 export function mockApps(): AppsApi {
   const apps: AudioApp[] = [
-    { pid: 101, name: "Discord", path: "", device: null },
-    { pid: 102, name: "Discord", path: "", device: null },
-    { pid: 201, name: "chrome", path: "", device: null },
-    { pid: 301, name: "Spotify", path: "", device: null },
-    { pid: 401, name: "VALORANT-Win64-Shipping", path: "", device: null },
+    { pid: 101, name: "Discord", path: "", device: null, playing: [] },
+    { pid: 102, name: "Discord", path: "", device: null, playing: [] },
+    { pid: 201, name: "chrome", path: "", device: null, playing: [] },
+    { pid: 301, name: "Spotify", path: "", device: null, playing: [] },
+    { pid: 401, name: "VALORANT-Win64-Shipping", path: "", device: null, playing: [] },
   ];
   return { list: async () => apps.map((a) => ({ ...a })), assign: async (pid, device) => void (apps.find((a) => a.pid === pid)!.device = device), icon: async () => null };
 }
