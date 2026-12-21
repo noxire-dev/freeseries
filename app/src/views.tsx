@@ -557,7 +557,7 @@ export function Equalizer(p: {
           </div>
         </div>
       </div>
-      {!empty && <p className="hint eq-help">Drag a point to move a band, scroll over it to change its width, double-click it to remove it. Double-click empty space to add one there.</p>}
+      {!empty && <p className="hint eq-help">Drag a point to move a band, scroll over it to change its width, double-click it to remove it. Double-click empty space to add one there. Arrow keys move the point you picked.</p>}
     </div>
   );
 }
@@ -1022,6 +1022,7 @@ export function Devices(p: {
           </ul>
           <p className="hint hint-below">
             Everything plays into this device and FreeSeries passes it on to what you listen on. Turn spatial sound on for it if you use Atmos or DTS.
+            Stop, or Quit in the tray, gives Windows back the output it had before.
             {extras.length > 0 && ` ${extras.join(" and ")} ${extras.length === 1 ? "is a channel" : "are channels"} for the Mixer, not a default to pick.`}
           </p>
         </>
@@ -1082,7 +1083,7 @@ export function Devices(p: {
           ? "Add the headphones and speakers you use."
           : p.autoSwitch
             ? "In your order of preference: audio plays on the highest one that is online and moves when that changes."
-            : "Only the first one plays."}
+            : `Only ${nameOf(p.outputs.find((o) => o.id === first)!)} plays. It never switches by itself.`}
       </p>
       <div className="actions actions-tight">
         {p.running ? (
@@ -1300,7 +1301,7 @@ export function Settings(p: {
         </p>
       )}
       <p className="hint hint-below">
-        Tell an agent what bothers you and it tunes the EQ with you: it reads your setup, measures what is playing, changes a channel's sound and
+        Tell an agent what bothers you and it tunes the EQ with you: it reads your setup, measures what is playing and how your mic sounds, changes the EQ and mic settings and
         looks up your headphones' correction. It can't install anything or touch other apps, and only programs on this PC with the token can
         connect. What it replaces is kept in your presets as “(before agent)”.
       </p>
@@ -2060,7 +2061,7 @@ export function Mic(p: {
             ? available.length > 0 && "Add a second one to fall back on when this one is off or unplugged."
             : p.mic.autoSwitch
               ? "In your order of preference. When one is switched off or unplugged, the next one goes live by itself."
-              : "Only the first one is used."}
+              : `Only ${shortName(nameOf(p.mic.list.find((m) => m.id === p.mic.chosen) ?? p.mic.list[0]))} is used. It never switches by itself.`}
       </p>
       {p.mic.list.length > 1 && (
         <ul className="group group-below">
@@ -2149,7 +2150,7 @@ export function Mic(p: {
           <p className="hint">
             {running ? (
               <>
-                In Discord and your games, pick <strong>FreeSeries Mic</strong> as the microphone. Never pick “FreeSeries Mic Feed”.
+                In Discord, Teams and your games, pick <strong>FreeSeries Mic</strong> as the microphone. “FreeSeries Mic Feed” is the cable's other end, not a microphone.
               </>
             ) : p.inUse ? (
               "Switch the mic on at the top, then pick FreeSeries Mic as the microphone in Discord and your games."

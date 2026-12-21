@@ -475,6 +475,7 @@ a,
   color: var(--dim);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   transition: color 0.15s, background 0.15s;
 }
 
@@ -1984,6 +1985,12 @@ select.cell {
   background: none;
 }
 
+/* Full width, so the longer "Waiting for Windows…" fits and nothing moves. */
+.strip-add .button {
+  width: 100%;
+  padding: 0 8px;
+}
+
 .strip-add .hint {
   line-height: 1.5;
 }
@@ -2170,10 +2177,6 @@ select.cell {
 
   .strip-foot output {
     font-size: 16px;
-  }
-
-  .strip-add .button {
-    padding: 0 8px;
   }
 
   /* Five bands, the most a starter preset has, fit beside the whole-curve controls. */

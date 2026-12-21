@@ -66,22 +66,15 @@ await wait(3000);
 // playing, three channels, apps sorted onto them.
 await click("button.nav", "Mixer");
 await click("button", "Add Media channel");
-await wait(1200);
+await wait(2200); // the mock takes 1.4 s, as Windows would
 await click("button", "Add Chat channel");
-await wait(1500);
+await wait(2200);
 // Spotify to Media, Discord to Chat: the same move the arrow keys make.
-await evalJs(`(() => {
-  const move = (name, times) => {
-    const li = [...document.querySelectorAll('li.app')].find(e => e.textContent.includes(name));
-    if (!li) return name + ': missing';
-    for (let i = 0; i < times; i++) {
-      const now = [...document.querySelectorAll('li.app')].find(e => e.textContent.includes(name));
-      now.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    }
-    return name + ': ok';
-  };
-  return [move('Spotify', 1)].join(', ');
-})()`);
+// One press at a time: the strip must re-render before the next press counts from it.
+for (const name of ["Spotify", "Discord", "Discord"]) {
+  await evalJs(`[...document.querySelectorAll('li.app')].find(e => e.textContent.includes('${name}')).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+  await wait(400);
+}
 await wait(900);
 await click("button.nav", "Devices");
 // The list re-renders after each Add, so click them one at a time.

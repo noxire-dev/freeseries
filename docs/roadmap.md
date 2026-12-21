@@ -242,3 +242,22 @@ Discord sat in the Media strip while its sound moved the Game meter. The meters 
 - The pin covers the communications role as well. Discord's "Default" output asks for that one, and it used to escape: tested with a silent process, before the change it stayed on the Windows communications device, after it moved with the pin. Apps already assigned get the third role once per process.
 - The rule for the user: leave an app's output on Default and route it here. That only works if the Windows device for calls is a sane one. VB-CABLE had taken it on the test PC, so Default led to the mic cable and picking "FreeSeries" by name was the way out. When the engine starts and that device is the cable, `calls_off_cable` points it at the normal Windows output; any other device is the user's choice and stays.
 - Not tried on hardware: Discord itself on Default with all of this, and whether it moves mid-call when dragged to another channel. Needs the installed build, a dev build leaves the Windows defaults alone.
+
+## Panel (2026-12-21)
+
+Four simulated people used the UI on the mock backend and read a draft landing page: a first-timer, a happy Sonar user, a Razer owner on calls all day, a headphone hobbyist. None would switch today. Three of the four stopped at the same place: there is no installer.
+
+Fixed, each reproduced first and seen in a screenshot after:
+
+- With automatic switching off and a device pinned, the Mic and Devices pages still said "Only the first one is used". They now name the one in use (journey `mic-pinned`).
+- "EQ on / EQ off" wrapped and clipped once a preset was edited. "Waiting for Windows..." stuck out of the Mixer column.
+- The mock never added the Chat device, so three channels could not be previewed (journey `chat`). The README shots now show Chat.
+- Said in the app now: Stop and Quit give Windows its output back, arrow keys move an EQ point, the agent can measure the mic, FreeSeries Mic is the one to pick in Teams too.
+- "Sonar makes you switch Atmos off" was too strong: it is documented for Sonar's own spatial audio only. README and architecture.md corrected.
+
+Open:
+
+- No release build. This is what stops people first.
+- The balance slider and the ChatMix dial are Game against Media even when a Chat channel exists; Sonar users expect Game against Chat.
+- Import is folded at the bottom of the preset menu, there is no paste, and Tab in the band table goes across bands, not down one.
+- "Waiting for Windows..." ending without a new channel shows nothing if the driver reports success but no device appears. Only seen on the old mock.

@@ -2,7 +2,7 @@
 
 Goal: free, open-source, account-less way to run a parametric EQ together with the spatial renderer the user already owns (Dolby Atmos for Headphones, DTS Headphone:X, Windows Sonic), installable without touching Equalizer APO. We do not build a spatial renderer.
 
-Why it doesn't exist today: Equalizer APO's EQ is not applied to spatial content (tickets #323, #267), and Sonar requires Atmos/DTS to be switched off.
+Why it doesn't exist today: Equalizer APO's EQ is not applied to spatial content (tickets #323, #267), and SteelSeries requires third-party spatial sound (DTS, by name) to be off for Sonar's own spatial audio.
 
 ## Shape
 

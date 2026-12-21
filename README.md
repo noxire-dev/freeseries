@@ -2,7 +2,7 @@
 
 A free, open-source alternative to SteelSeries Sonar for Windows: a parametric EQ, a Game / Media / Chat mixer, headphone correction from AutoEq and a cleaned-up microphone. No account, no ads, no telemetry, and it works with any headset.
 
-The EQ sits after Dolby Atmos for Headphones or DTS Headphone:X, so you keep the spatial sound you already paid for. Sonar makes you switch it off, and Equalizer APO is skipped for spatial streams.
+The EQ sits after Dolby Atmos for Headphones or DTS Headphone:X, so you keep the spatial sound you already paid for. SteelSeries tells you to switch it off to use Sonar's own spatial audio, and Equalizer APO is skipped for spatial streams.
 
 ![The equalizer](docs/screenshots/equalizer.png)
 

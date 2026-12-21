@@ -23,6 +23,13 @@ export const journeys = {
     "go /?media", "see li.app[aria-label^=\"Spotify, in Media\"]"],
   mic: [...playing, "click button.nav::Mic", "click button.link::Add", "click input[aria-label=\"Mic on\"]",
     "see .toolbar-switch::Live in FreeSeries Mic", "shot mic-live"],
+  // Pinning the second mic with switching off used to leave "Only the first one is used." on the page.
+  "mic-pinned": [...playing, "click button.nav::Mic", "click button.link::Add", "click button.link::Add", "click input[aria-label=\"Mic on\"]", "see .toolbar-switch::Live in FreeSeries Mic",
+    "click .group-below input[role=switch]",
+    "see .hint::Only Arctis Nova Pro Wireless is used", "click button.link::Use this", "see .hint::Only Realtek(R) Audio is used", "shot mic-pinned"],
+  // The mock never added the Chat device, so this step could not be seen without the real driver.
+  chat: [...playing, "click button::Add Media channel", "see section[aria-label=\"Media channel\"]", "click button::Add Chat channel", "shot chat-waiting",
+    "see section[aria-label=\"Chat channel\"]", "shot chat-added"],
   "mic-nocable": ["go /?nocable", "click button.nav::Mic", "see button::Get VB-CABLE", "gone .toolbar-switch", "shot mic-nocable"],
   // Long pages have failed to scroll, and clicks have been swallowed, before.
   log: ["go /", "click button.nav::Settings", "click button.button::View log", "see h2.toolbar-title::Log", "shot log"],

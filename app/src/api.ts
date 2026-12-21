@@ -334,7 +334,7 @@ export async function tauriWindow(): Promise<WindowApi> {
 }
 
 // Browser preview state. `?fresh` previews a PC where nothing is set up yet.
-const preview = { installed: !location.search.includes("fresh"), isDefault: !location.search.includes("fresh"), media: location.search.includes("media") };
+const preview = { installed: !location.search.includes("fresh"), isDefault: !location.search.includes("fresh"), media: location.search.includes("media"), chat: false };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export const mockSetup = (): SetupApi => ({
@@ -346,8 +346,9 @@ export const mockSetup = (): SetupApi => ({
   nameDevice: async () => ["endpoint: 'Speakers' -> 'FreeSeries'"],
   addChannelDevice: async () => {
     await wait(1400);
-    preview.media = true;
-    return ["driver installed", "endpoint: 'Speakers' -> 'FreeSeries Media'"];
+    const next = preview.media ? "chat" : "media"; // the same order as the real setup
+    preview[next] = true;
+    return ["driver installed", `endpoint: 'Speakers' -> 'FreeSeries ${next === "chat" ? "Chat" : "Media"}'`];
   },
   openSoundSettings: async () => void wait(2500).then(() => (preview.isDefault = true)), // "the user" picks it
   defaultOutput: async () => (preview.installed && preview.isDefault ? "wasapi:fx" : "wasapi:rtk"),
@@ -361,6 +362,7 @@ export function mockEngine(): EngineApi {
     listOutputs: async () => [
       ...(preview.installed ? [{ id: "wasapi:fx", name: "FreeSeries (FxSound Audio Enhancer)", channels: 2, sampleRate: 48000, spatial: true }] : []),
       ...(preview.installed && preview.media ? [{ id: "wasapi:fx2", name: "FreeSeries Media (2- FxSound Audio Enhancer)", channels: 2, sampleRate: 48000 }] : []),
+      ...(preview.installed && preview.chat ? [{ id: "wasapi:fx3", name: "FreeSeries Chat (3- FxSound Audio Enhancer)", channels: 2, sampleRate: 48000 }] : []),
       { id: "wasapi:hdmi", name: "Odyssey G65B (NVIDIA High Definition Audio)", channels: 2, sampleRate: 48000, spatial: true },
       { id: "wasapi:rtk", name: "Speakers (Realtek(R) Audio)", channels: 2, sampleRate: 48000 },
       { id: "wasapi:arctis", name: "Headphones (Arctis Nova Pro Wireless)", channels: 2, sampleRate: 48000 },
