@@ -54,8 +54,17 @@ export interface VirtualChannel {
   device: Device;
 }
 
-/** The channels that exist on this PC: one per freeseries virtual device, the main one first. */
+/** The channels a user can add, in the order they are shown. Either can come first. */
+export type ExtraChannel = "media" | "chat";
+export const EXTRA_CHANNELS: { key: ExtraChannel; label: string }[] = [{ key: "media", label: "Media" }, { key: "chat", label: "Chat" }];
+
+/** The channel on the other side of the balance from Game: the one the user chose, or the only one there is. */
+export const balanceChannel = (channels: VirtualChannel[], wanted: ExtraChannel): VirtualChannel | undefined =>
+  channels.find((c) => c.key === wanted) ?? channels[1];
+
+/** The channels that exist on this PC: one per freeseries virtual device, Game, Media, Chat, then any other. */
 export function virtualChannels(devices: Device[]): VirtualChannel[] {
+  const rank = (key: string) => ["media", "chat"].indexOf(key) >>> 0; // unknown ones last
   const main = findVirtualDevice(devices);
   if (!main) return [];
   const extras = devices
@@ -63,7 +72,8 @@ export function virtualChannels(devices: Device[]): VirtualChannel[] {
     .map((device) => {
       const label = device.name.match(/^freeseries (\w+) \(/i)?.[1];
       return { key: label?.toLowerCase() ?? device.id, label: label ?? shortName(device.name), device };
-    });
+    })
+    .sort((a, b) => rank(a.key) - rank(b.key)); // Windows lists them in no useful order
   return [{ key: "main", label: extras.length ? "Game" : "Everything", device: main }, ...extras];
 }
 

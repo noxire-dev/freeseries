@@ -30,6 +30,15 @@ export const journeys = {
   // The mock never added the Chat device, so this step could not be seen without the real driver.
   chat: [...playing, "click button::Add Media channel", "see section[aria-label=\"Media channel\"]", "click button::Add Chat channel", "shot chat-waiting",
     "see section[aria-label=\"Chat channel\"]", "shot chat-added"],
+  // Chat used to be offered only after Media. Alone, it is the other side of the balance.
+  "chat-first": [...playing, "see button::Add Media channel", "click button::Add Chat channel", "shot chat-first-waiting", "see section[aria-label=\"Chat channel\"]",
+    "see button::Add Media channel", "see input[aria-label=\"Game and Chat balance\"]", "shot chat-first"],
+  // With both, the user picks which one the slider and the ChatMix dial set against Game, in either place.
+  "balance-with": ["go /?media&chat", ...playing.slice(1), "see input[aria-label=\"Game and Chat balance\"]", "shot balance-chat",
+    "click .crossfade button[role=radio]::Media", "see input[aria-label=\"Game and Media balance\"]", "shot balance-media",
+    "click button.nav::Plugins", "click button.row-link", "see .row .segmented button[aria-checked=true]::Media", "shot balance-plugin",
+    "click .row .segmented button::Chat", "click button.nav::Mixer", "see input[aria-label=\"Game and Chat balance\"]",
+    "go /?media&chat", "see input[aria-label=\"Game and Chat balance\"]"],
   "mic-nocable": ["go /?nocable", "click button.nav::Mic", "see button::Get VB-CABLE", "gone .toolbar-switch", "shot mic-nocable"],
   // Long pages have failed to scroll, and clicks have been swallowed, before.
   log: ["go /", "click button.nav::Settings", "click button.button::View log", "see h2.toolbar-title::Log", "shot log"],

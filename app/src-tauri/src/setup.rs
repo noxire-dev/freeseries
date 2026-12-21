@@ -15,7 +15,8 @@ pub trait Setup: Send + Sync {
     /// Names the endpoint of an already installed driver. No prompt.
     fn name_device(&self) -> Result<Vec<String>, String>;
     /// Installs one more instance of the driver (UAC prompt): the virtual device behind another channel.
-    fn add_channel_device(&self) -> Result<Vec<String>, String>;
+    /// `channel`: "media" or "chat".
+    fn add_channel_device(&self, channel: &str) -> Result<Vec<String>, String>;
 }
 
 pub struct ScriptSetup {
@@ -35,6 +36,15 @@ fn elevated_command(script: &str, package: &str, result: &str, extra: &[&str]) -
     let args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &script, "-Pkg", &package, "-Result", &result];
     let list = args.iter().chain(extra).map(|a| quoted(a)).collect::<Vec<_>>().join(",");
     format!("try {{ $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList {list}; exit $p.ExitCode }} catch {{ exit 1223 }}")
+}
+
+/// The script's name for a channel. Nothing else from the page reaches the elevated command line.
+fn channel_name(channel: &str) -> Result<&'static str, String> {
+    match channel {
+        "media" => Ok("Media"),
+        "chat" => Ok("Chat"),
+        other => Err(format!("There is no {other} channel to add.")),
+    }
 }
 
 impl ScriptSetup {
@@ -80,14 +90,21 @@ impl Setup for ScriptSetup {
         self.run(false, &["-RenameOnly"])
     }
 
-    fn add_channel_device(&self) -> Result<Vec<String>, String> {
-        self.run(true, &["-AddInstance"])
+    fn add_channel_device(&self, channel: &str) -> Result<Vec<String>, String> {
+        self.run(true, &["-AddInstance", "-Channel", channel_name(channel)?])
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_known_channels_reach_the_elevated_script() {
+        assert_eq!(channel_name("chat"), Ok("Chat"));
+        assert_eq!(channel_name("media"), Ok("Media"));
+        assert!(channel_name("Chat' ; calc").is_err());
+    }
 
     #[test]
     fn elevated_command_survives_spaces_and_apostrophes() {

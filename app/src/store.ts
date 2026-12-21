@@ -1,6 +1,7 @@
 import type { Preset } from "./api";
 import { BUILTIN } from "./builtin.ts";
 import { isBroadcast } from "./devices.ts";
+import type { ExtraChannel } from "./devices.ts";
 import type { EarPoint } from "./eartest.ts";
 import { DEFAULT_SCREEN } from "./screen.ts";
 import type { ScreenSettings } from "./screen.ts";
@@ -69,15 +70,17 @@ export interface Saved {
   hotkeys: boolean;
   /** Mixer settings by channel key ("main", "chat", ...). */
   channels: Record<string, SavedChannel>;
-  /** Balance between the main channel and the second one (Game / Media): -1 all game, 0 both, +1 all of the other. */
+  /** Balance between Game and the channel in `balanceWith`: -1 all game, 0 both, +1 all of the other. */
   balance: number;
+  /** Which channel the balance, and so the ChatMix dial, sets against Game when both exist. */
+  balanceWith: ExtraChannel;
   bypass: boolean;
   /** Play presets at full level, without their headroom cut; the limiter keeps the peaks in. */
   loud: boolean;
   library: NamedPreset[];
   /** Which channel an app belongs on, by app name. Apps on the main channel aren't listed: that is where everything plays anyway. */
   assignments: Record<string, string>;
-  /** The headset's ChatMix dial sets the balance between the main channel and the second one. */
+  /** The headset's ChatMix dial sets the balance. */
   dial: boolean;
   /** Show the balance on the headset's display while the dial turns. */
   display: boolean;
@@ -96,7 +99,7 @@ export interface SettingsStore {
   save(saved: Saved): void;
 }
 
-const EMPTY: Saved = { source: null, outputs: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, bypass: false, loud: false, library: [], assignments: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
+const EMPTY: Saved = { source: null, outputs: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {

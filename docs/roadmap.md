@@ -258,6 +258,16 @@ Fixed, each reproduced first and seen in a screenshot after:
 Open:
 
 - No release build. This is what stops people first.
-- The balance slider and the ChatMix dial are Game against Media even when a Chat channel exists; Sonar users expect Game against Chat.
 - Import is folded at the bottom of the preset menu, there is no paste, and Tab in the band table goes across bands, not down one.
 - "Waiting for Windows..." ending without a new channel shows nothing if the driver reports success but no device appears. Only seen on the old mock.
+
+## Balance choice, and Chat without Media (2026-12-21)
+
+A second panel (first-timer, Sonar user, keyboard user) got stuck on Chat being offered only after Media, and again on the balance ignoring Chat.
+
+- The balance has a choice, Media or Chat, beside the Mixer's slider and on the headset's plugin page: one setting (`balanceWith`), so the slider, the ChatMix dial and the headset's display always agree. The default is Chat. With only one of the two channels, that one is used. The channel on neither side keeps its own volume.
+- Media and Chat are both offered from the start and either can come first. `setup.ps1 -Channel Chat` hands the new device that name; only "media" and "chat" get through to the elevated script (tested).
+- Devices said "Takes over when audio starts" on a PC where it doesn't: Start only takes the Windows default back if FreeSeries had it before. It now says "Not in use while audio is stopped", and setup says you choose the default once.
+- Checked on the mock (journeys `chat-first`, `balance-with`) and with a dry run of the script. Not tried on hardware: a real Chat install, and the dial against Chat.
+
+Open from that panel: the EQ has no undo, and headset settings are hard to find under Plugins.

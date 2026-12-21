@@ -22,7 +22,7 @@ The EQ sits after Dolby Atmos for Headphones or DTS Headphone:X, so you keep the
 
 ![The mixer](docs/screenshots/mixer.png)
 
-Game and Media each have their own volume, EQ and apps; Chat is a third device you add when Discord should have its own fader. The Output column meters the mix that reaches your headphones.
+Game and Media each have their own volume, EQ and apps; Chat is one more device you add when Discord should have its own fader. The balance slider, and the ChatMix dial on a supported headset, set Game against Media or Chat, whichever you choose. The Output column meters the mix that reaches your headphones.
 
 ![Devices](docs/screenshots/devices.png)
 

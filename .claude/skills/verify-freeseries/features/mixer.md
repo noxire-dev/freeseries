@@ -4,7 +4,8 @@ Channels with their own volume and EQ, and apps sorted onto them.
 
 ## Sub-features
 
-- `mixer-add` adds the Media channel.
+- `mixer-add` adds the Media or the Chat channel, in either order.
+- `mixer-balance` chooses whether the balance sets Game against Media or Chat.
 - `mixer-move` moves an app to another channel.
 - `mixer-keep` remembers where the app was.
 
@@ -17,7 +18,8 @@ Channels with their own volume and EQ, and apps sorted onto them.
 Preconditions: audio started.
 
 - `journeys mixer`: `Add Media channel`, clicks Spotify, `key ArrowRight`, reloads with `?media`.
+- `journeys chat-first balance-with`: Chat without Media, and the balance choice in the Mixer and on the plugin page.
 
 ## Gotchas
 
-- The mock forgets an added device on reload, so reload with `?media`.
+- The mock forgets an added device on reload, so reload with `?media`, `?chat` or `?media&chat`.

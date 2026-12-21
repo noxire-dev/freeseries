@@ -173,10 +173,10 @@ fn name_device(setup: State<Box<dyn Setup>>) -> Result<Vec<String>, String> {
     setup.name_device()
 }
 
-/// Installs the virtual device behind one more channel (Media, then Chat). Shows a UAC prompt.
+/// Installs the virtual device behind one more channel, "media" or "chat". Shows a UAC prompt.
 #[tauri::command(async)]
-fn add_channel_device(setup: State<Box<dyn Setup>>) -> Result<Vec<String>, String> {
-    setup.add_channel_device()
+fn add_channel_device(setup: State<Box<dyn Setup>>, channel: String) -> Result<Vec<String>, String> {
+    setup.add_channel_device(&channel)
 }
 
 /// The apps that are playing, or ready to play, audio.
@@ -226,7 +226,7 @@ fn display_release(headset: State<Headset>) -> Result<(), String> {
     headset.release_display()
 }
 
-/// Have the headset's ChatMix dial report to us (it then drives the Game / Media balance).
+/// Have the headset's ChatMix dial report to us (it then drives the Mixer's balance).
 #[tauri::command]
 fn set_dial(headset: State<Headset>, enabled: bool) {
     headset.set_dial(enabled);

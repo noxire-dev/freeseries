@@ -3,7 +3,8 @@ import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi
 import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, totalGainDb } from "./eqmath";
-import { isBroadcast, isCable, isCableInput, isVirtualDevice, shortName, straysInto } from "./devices";
+import { EXTRA_CHANNELS, isBroadcast, isCable, isCableInput, isVirtualDevice, shortName, straysInto } from "./devices";
+import type { ExtraChannel } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
 import type { EarAnswer, EarPoint } from "./eartest";
 import { freeName, reservedName } from "./store";
@@ -1008,8 +1009,9 @@ export function Devices(p: {
               {defaultId === undefined ? null : defaultId === p.detected.id ? (
                 <span className="badge">Default</span>
               ) : p.status.state === "stopped" ? (
-                // While audio is stopped FreeSeries points Windows at your own output, so nothing goes silent.
-                <span className="row-detail">Takes over when audio starts</span>
+                // Stopped, Windows plays straight to the user's own output. Start takes the default back only if
+                // FreeSeries had it before, so this doesn't promise it: on a new PC it is setup's second step.
+                <span className="row-detail">Not in use while audio is stopped</span>
               ) : (
                 <>
                   <span className="row-detail">Not your default yet</span>
@@ -1424,7 +1426,7 @@ export function Setup(p: { setup: SetupApi; detected: Device | undefined; hasOut
           isDefault,
           "Make it your default output",
           <>
-            <p className="hint">In Sound settings, under Output, choose the FreeSeries device. This page notices when you've done it. Sound pauses until you press Start in step 3.</p>
+            <p className="hint">In Sound settings, under Output, choose the FreeSeries device. This page notices when you've done it. You do this once: from then on FreeSeries gives the default back when it stops and takes it again when it starts. Sound pauses until you press Start in step 3.</p>
             {isDefault ? (
               <p className="step-state">Windows is playing into FreeSeries</p>
             ) : (
@@ -1508,6 +1510,21 @@ function EqThumb(p: { preset: Preset | undefined }) {
 
 type Strip = { key: string; label: string; deviceId: string; device: string } & SavedChannel;
 
+/** What the balance sets against Game: a choice while both Media and Chat exist, otherwise just the name of the one that does. */
+function BalanceWith(p: { channels: { key: string; label: string }[]; value: string; onChange(channel: ExtraChannel): void }) {
+  const options = EXTRA_CHANNELS.filter(({ key }) => p.channels.some((c) => c.key === key));
+  if (options.length < 2) return <span style={{ color: channelColor(p.value) }}>{p.channels.find((c) => c.key === p.value)?.label}</span>;
+  return (
+    <div className="segmented" role="radiogroup" aria-label="Balance Game against">
+      {options.map(({ key, label }) => (
+        <button key={key} role="radio" aria-checked={p.value === key} style={p.value === key ? { color: channelColor(key) } : undefined} onClick={() => p.onChange(key)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** The mixing console: a strip per channel with its EQ, its apps, a fader and a live meter. */
 export function Mixer(p: {
   apps: AppsApi;
@@ -1517,6 +1534,9 @@ export function Mixer(p: {
   /** The headset the output belongs to, while it is switched on. */
   headset: HeadsetState | undefined;
   balance: number;
+  /** The channel on the other side of the balance from Game. */
+  balanceWith: string | undefined;
+  onBalanceWith(channel: ExtraChannel): void;
   /** The EQ is off everywhere. */
   bypass: boolean;
   onEqOn(): void;
@@ -1535,7 +1555,7 @@ export function Mixer(p: {
 }) {
   const [apps, setApps] = useState<AudioApp[]>([]);
   const [error, setError] = useState<string>();
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<ExtraChannel | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
 
@@ -1627,16 +1647,18 @@ export function Mixer(p: {
       .catch((e) => setError(String(e)))
       .then(refresh);
   };
-  const addChannel = () => {
-    setAdding(true);
+  const addChannel = (channel: ExtraChannel) => {
+    setAdding(channel);
     setError(undefined);
     p.setup
-      .addChannelDevice()
+      .addChannelDevice(channel)
       .then(p.onRefresh, (e) => setError(String(e)))
-      .finally(() => setAdding(false));
+      .finally(() => setAdding(null));
   };
-  const second = p.channels[1]; // the other side of the balance
-  const nextChannel = ["media", "chat"].find((key) => !p.channels.some((c) => c.key === key)) ?? null;
+  const other = p.channels.find((c) => c.key === p.balanceWith);
+  // A column keeps its place whether its channel exists yet or not. The output comes last.
+  const slot = (key: string) => ({ main: 0, media: 1, chat: 2 })[key] ?? 3;
+  const missing = EXTRA_CHANNELS.filter(({ key }) => !p.channels.some((c) => c.key === key));
 
   return (
     <div className={`console${p.bypass ? " is-bypassed" : ""}`}>
@@ -1656,7 +1678,7 @@ export function Mixer(p: {
             <section
               key={key}
               className={`strip-col${c.muted ? " is-muted" : ""}${over === key && dragging && stripOf(dragging) !== strip ? " is-over" : ""}`}
-              style={{ "--channel": channelColor(key) } as React.CSSProperties}
+              style={{ "--channel": channelColor(key), order: slot(key) } as React.CSSProperties}
               aria-label={`${label} channel`}
               onDragOver={(e) => {
                 e.preventDefault();
@@ -1755,24 +1777,24 @@ export function Mixer(p: {
           );
         })}
 
-        {nextChannel && (
-          <section className="strip-col strip-add" aria-label={`Add a ${nextChannel} channel`}>
+        {missing.map(({ key, label }) => (
+          <section key={key} className="strip-col strip-add" style={{ order: slot(key) }} aria-label={`Add a ${label} channel`}>
             <h2 className="strip-plate">
-              <i className="swatch swatch-empty" style={{ "--channel": channelColor(nextChannel) } as React.CSSProperties} aria-hidden="true" />
-              {nextChannel === "media" ? "Media" : "Chat"}
+              <i className="swatch swatch-empty" style={{ "--channel": channelColor(key) } as React.CSSProperties} aria-hidden="true" />
+              {label}
               <small>Not set up</small>
             </h2>
             <p className="hint">
-              {nextChannel === "media" ? "Its own volume and EQ for music and video, and a Game and media balance." : "A third device for voice chat, so Discord gets its own fader."} Windows asks for permission once. Then drag {nextChannel === "media" ? "your music app" : "Discord"} here.
+              {key === "media" ? "Music and video get their own volume and EQ." : "Discord gets its own volume and EQ."} Windows asks for permission once. Then drag {key === "media" ? "your music app" : "Discord"} here.
             </p>
-            <button className="button" onClick={addChannel} disabled={adding}>
-              {adding ? "Waiting for Windows…" : `Add ${nextChannel === "media" ? "Media" : "Chat"} channel`}
+            <button className="button" onClick={() => addChannel(key)} disabled={adding !== null}>
+              {adding === key ? "Waiting for Windows…" : `Add ${label} channel`}
             </button>
           </section>
-        )}
+        ))}
 
         {p.output && (
-          <section className="strip-col strip-out" aria-label="Output">
+          <section className="strip-col strip-out" style={{ order: 4 }} aria-label="Output">
             <h2 className="strip-plate">
               {p.output.playing ? "Output" : "Stopped"}
               <small>{p.output.name}</small>
@@ -1798,9 +1820,9 @@ export function Mixer(p: {
         )}
       </div>
 
-      {second && (
+      {other && (
         <div className="console-foot">
-        <label className="crossfade">
+        <div className="crossfade">
           <span style={{ color: channelColor("main") }}>Game</span>
           <input
             type="range"
@@ -1810,11 +1832,11 @@ export function Mixer(p: {
             value={p.balance}
             onChange={(e) => p.onBalance(Math.abs(e.target.valueAsNumber) < 0.06 ? 0 : e.target.valueAsNumber)}
             onDoubleClick={() => p.onBalance(0)}
-            aria-label={`Game and ${second.label} balance`}
+            aria-label={`Game and ${other.label} balance`}
             title="Towards one side, the other gets quieter. Double-click to centre."
           />
-          <span style={{ color: channelColor(second.key) }}>{second.label}</span>
-        </label>
+          <BalanceWith channels={p.channels} value={other.key} onChange={p.onBalanceWith} />
+        </div>
         <p className="hint">Drag an app onto another channel to give it that volume and EQ.</p>
         </div>
       )}
@@ -1836,8 +1858,10 @@ const SCREEN_MODES: { mode: ScreenMode; label: string; detail: string }[] = [
 export function Plugins(p: {
   headset: HeadsetFeatures | null;
   state: HeadsetState | undefined;
-  /** There is a second channel for the dial to balance against. */
-  hasBalance: boolean;
+  channels: { key: string; label: string }[];
+  /** The channel the dial sets against Game. None: there is only one channel. */
+  balanceWith: string | undefined;
+  onBalanceWith(channel: ExtraChannel): void;
   dial: boolean;
   onDial(enabled: boolean): void;
   display: boolean;
@@ -1896,9 +1920,15 @@ export function Plugins(p: {
             {p.headset.dial && (
               <li>
                 <label className="row">
-                  <span className="row-title">The ChatMix dial sets the Game and Media balance</span>
+                  <span className="row-title">The ChatMix dial sets the Mixer's balance</span>
                   <input type="checkbox" role="switch" className="switch" checked={p.dial} onChange={(e) => p.onDial(e.target.checked)} />
                 </label>
+              </li>
+            )}
+            {p.headset.dial && (
+              <li className="row">
+                <span className="row-title">Balance Game against</span>
+                {p.balanceWith ? <BalanceWith channels={p.channels} value={p.balanceWith} onChange={p.onBalanceWith} /> : <span className="row-detail">No second channel yet</span>}
               </li>
             )}
             {p.headset.dial && p.headset.display && (
@@ -1931,7 +1961,7 @@ export function Plugins(p: {
           </ul>
           {p.headset.dial && (
             <p className="hint hint-below">
-              The dial needs a second channel (Mixer, Add a media channel). SteelSeries GG wants the dial for itself, so close it if the dial
+              {!p.balanceWith && "The dial needs a second channel: add Media or Chat in the Mixer. "}The slider in the Mixer makes the same balance. SteelSeries GG wants the dial for itself, so close it if the dial
               doesn't respond.
             </p>
           )}

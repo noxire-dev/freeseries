@@ -5,7 +5,8 @@
 #
 #   -DryRun      check the package and report what would happen; needs no admin rights
 #   -RenameOnly  skip the install, only (re)name the endpoint
-#   -AddInstance install one more instance of the device even though one exists (channels experiment)
+#   -AddInstance install one more instance of the device even though one exists
+#   -Channel     which channel that instance is for: its name is handed out before the others
 #
 # Rollback: pnputil /remove-device "ROOT\MEDIA\000x", then pnputil /delete-driver <oemNN.inf> /uninstall
 param(
@@ -15,7 +16,8 @@ param(
     [string[]]$Names = @("FreeSeries", "FreeSeries Media", "FreeSeries Chat"),
     [switch]$DryRun,
     [switch]$RenameOnly,
-    [switch]$AddInstance
+    [switch]$AddInstance,
+    [ValidateSet("Media", "Chat")][string]$Channel = "Media"
 )
 $ErrorActionPreference = 'Stop'
 # The app may hand over verbatim paths (\\?\C:\... or \\?\UNC\server\...), which Windows PowerShell's
@@ -27,6 +29,8 @@ function Plain([string]$path) {
 }
 $Pkg = Plain $Pkg
 $Result = Plain $Result
+# The main device comes first: until it is named, nothing else may take its place.
+$Names = @($Names[0], "FreeSeries $Channel") + @($Names | Select-Object -Skip 1 | Where-Object { $_ -ne "FreeSeries $Channel" })
 $log = New-Object System.Collections.Generic.List[string]
 function Say([string]$line) { $log.Add($line); Write-Output $line }
 function Finish([string]$status) {

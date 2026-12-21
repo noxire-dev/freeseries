@@ -2,7 +2,7 @@
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb } from "./eqmath.ts";
 import { FLAT, editedName, followOutput, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
-import { adoptRenamed, pickMic, sameDevice, shortName, straysInto } from "./devices.ts";
+import { adoptRenamed, balanceChannel, pickMic, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
 import { migrateMic } from "./store.ts";
 
 const near = (actual: number, expected: number, what: string) => {
@@ -240,6 +240,18 @@ const [game, media] = [{ deviceId: "game" }, { deviceId: "media" }];
 const stray = (...playing: string[][]) => straysInto("Discord", [...playing.map((on) => ({ name: "Discord", playing: on })), { name: "Steam", playing: ["game"] }], [game, media], media);
 if (stray([], ["game"]) !== game) throw new Error("an app playing into another channel is noticed");
 if (stray([]) || stray(["media"]) || stray(["game"], ["media"]) || stray(["headphones"])) throw new Error("silent, at home, on both, or on a real device: nothing to say");
+// Channels: Chat can be added without Media, and Windows lists devices in any order.
+{
+  const fx = (id: string, name: string) => ({ id, name: `${name} (FxSound Audio Enhancer)`, channels: 2, sampleRate: 48000 });
+  const [main, media, chat] = [fx("1", "FreeSeries"), fx("2", "FreeSeries Media"), fx("3", "FreeSeries Chat")];
+  const keys = (...d: ReturnType<typeof fx>[]) => virtualChannels(d).map((c) => c.key).join();
+  if (keys(chat, media, main) !== "main,media,chat") throw new Error(`channel order: ${keys(chat, media, main)}`);
+  if (keys(chat, main) !== "main,chat") throw new Error("Chat without Media");
+  const other = (wanted: "media" | "chat", ...d: ReturnType<typeof fx>[]) => balanceChannel(virtualChannels(d), wanted)?.key;
+  if (other("chat", main, media, chat) !== "chat" || other("media", main, media, chat) !== "media") throw new Error("the balance follows the choice");
+  if (other("chat", main, media) !== "media" || other("media", main, chat) !== "chat") throw new Error("the only other channel is the other side, whatever was chosen");
+  if (other("chat", main) !== undefined) throw new Error("nothing to balance against");
+}
 console.log("devices ok");
 
 // Ear test: ISO 226 says a typical ear needs more level in the bass at 60 phon; the staircase closes in
