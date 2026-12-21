@@ -457,7 +457,9 @@ fn show_main(app: &tauri::AppHandle) {
 /// Hiding the window leaves the WebView2 marked visible, so animation frames keep firing and
 /// the GPU process keeps compositing a window nobody can see: measured at about 12% of one
 /// core with the app in the tray, against 1.4% once the webview goes too. Scripts keep
-/// running either way, so the tray menu, the hotkeys and the agent are unaffected.
+/// running, but Chromium slows a hidden page's timers to one a minute, and the UI places apps
+/// and looks for lost devices on timers. `IntensiveWakeUpThrottling` is switched off in
+/// `additionalBrowserArgs` for that; those args replace wry's defaults, so they repeat them.
 fn hide_main(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();

@@ -310,7 +310,8 @@ export default function App(p: {
   // 30 times a second. The graph clears itself when it is handed null.
   const spectrum = useCallback(() => (audioOn ? engine.spectrum(96) : Promise.resolve(null)), [engine, audioOn]);
   const setAnalysing = useCallback((on: boolean) => void engine.setAnalysing(on), [engine]);
-  const micSpectrum = useCallback(() => (micStatus.running ? p.mic.spectrum(96) : Promise.resolve(null)), [p.mic, micStatus.running]);
+  const micLive = mic.on && micStatus.running; // the status is not asked for while the mic is off, so it goes stale
+  const micSpectrum = useCallback(() => (micLive ? p.mic.spectrum(96) : Promise.resolve(null)), [p.mic, micLive]);
   const setMicAnalysing = useCallback((on: boolean) => void p.mic.setAnalysing(on).catch(() => {}), [p.mic]);
 
   // The output whose correction is shown and changed: the one that is playing, or the preferred one while stopped.
