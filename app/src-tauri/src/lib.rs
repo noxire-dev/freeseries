@@ -446,9 +446,23 @@ const MINIMIZED: &str = "--minimized";
 
 fn show_main(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        let webview: &tauri::Webview<_> = window.as_ref();
+        let _ = webview.show();
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+/// Hiding the window leaves the WebView2 marked visible, so animation frames keep firing and
+/// the GPU process keeps compositing a window nobody can see: measured at about 12% of one
+/// core with the app in the tray, against 1.4% once the webview goes too. Scripts keep
+/// running either way, so the tray menu, the hotkeys and the agent are unaffected.
+fn hide_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+        let webview: &tauri::Webview<_> = window.as_ref();
+        let _ = webview.hide();
     }
 }
 
@@ -811,8 +825,11 @@ pub fn run() {
             app.manage(Box::new(WindowsRouting) as Box<dyn AppRouting>);
             app.manage(Box::new(ScriptSetup { script: resources.join("setup.ps1"), package: resources.join("fxvad") }) as Box<dyn Setup>);
             tray(app)?;
-            // The window is created hidden; a boot launch leaves it that way.
-            if !std::env::args().any(|a| a == MINIMIZED) {
+            // The window is created hidden; a boot launch leaves it that way, webview included,
+            // or it paints for the life of the app without ever being on screen.
+            if std::env::args().any(|a| a == MINIMIZED) {
+                hide_main(app.handle());
+            } else {
                 show_main(app.handle());
             }
             Ok(())
@@ -821,7 +838,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                hide_main(window.app_handle());
             }
         })
         .run(tauri::generate_context!())
