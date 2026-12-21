@@ -29,7 +29,7 @@ Before any soak or tone run, read the installed app's last `engine Running` line
 ## Checks
 
 ```
-cargo test                            # 27, the engine: EQ math, mixing, routing, headset protocol, mic
+cargo test                            # 28, the engine: EQ math, mixing, routing, headset protocol, mic
 cd app && npm run check               # eqmath, agent protocol, tray menu, device order, ear test
 cd app/src-tauri && cargo test --lib  # 5, the shell: token auth, elevation, default handback
 cd app && npm run build               # tsc, which is the only type check the UI gets

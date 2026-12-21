@@ -1719,7 +1719,7 @@ export function Mixer(p: {
                     )}
                     {stray && (
                       <small className="app-stray">
-                        Playing into {stray.label}. Set the output to {device} in the app's own settings.
+                        Playing into {stray.label}. Set the output to Default in the app's own settings, then it follows the Mixer.
                       </small>
                     )}
                   </li>

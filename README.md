@@ -67,7 +67,7 @@ Run the installer, open FreeSeries and let Setup install the virtual audio devic
 ## Develop
 
 ```
-cargo test                            # 27 tests: EQ math, mixing, routing, headset protocol, mic
+cargo test                            # 28 tests: EQ math, mixing, routing, headset protocol, mic
 cd app && npm run check               # curve math, agent protocol, tray menu, device order, ear test
 cd app/src-tauri && cargo test --lib  # 5 tests: token auth, elevation, handing the Windows default back
 cd app && npm run tauri:dev           # a "FreeSeries dev" build that runs next to the installed app

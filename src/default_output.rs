@@ -46,6 +46,15 @@ pub fn take_back(defaults: &dyn DefaultOutput, moved: &[Role], fallback: &str, m
     still_there.into_iter().filter(|&role| defaults.set(role, main).is_ok()).collect()
 }
 
+/// Installing VB-CABLE can leave its input as the Windows device for calls. That is our mic's feed:
+/// Discord on "Windows Default" would play into it and be heard by nobody. Calls then go where
+/// everything else goes. Any other device is the user's own choice and stays. Says whether it moved.
+pub fn calls_off_cable(defaults: &dyn DefaultOutput, cable: &[String]) -> bool {
+    let is_cable = |id: &String| cable.contains(id);
+    let Some(normal) = defaults.get(Role::Console).filter(|id| !is_cable(id)) else { return false };
+    defaults.get(Role::Communications).as_ref().is_some_and(is_cable) && defaults.set(Role::Communications, &normal).is_ok()
+}
+
 pub struct WindowsDefaults;
 
 const DEVICE_ID_PREFIX: &str = "wasapi:"; // how cpal spells a device id; Windows' own id follows
@@ -148,5 +157,21 @@ mod tests {
         windows.set(Role::Console, "headset").unwrap();
         assert_eq!(take_back(&windows, &moved, "headset", "virtual"), [Role::Console, Role::Multimedia]);
         assert_eq!((windows.get(Role::Console).as_deref(), windows.get(Role::Multimedia).as_deref()), (Some("virtual"), Some("virtual")));
+    }
+
+    #[test]
+    fn calls_never_play_into_the_mic_cable() {
+        let cable = ["cable".to_string()];
+        let on = |console: &str, calls: &str| Fake(RefCell::new(HashMap::from([("console", console.into()), ("multimedia", console.into()), ("communications", calls.into())])));
+
+        let windows = on("virtual", "cable");
+        assert!(calls_off_cable(&windows, &cable));
+        assert_eq!(windows.get(Role::Communications).as_deref(), Some("virtual"));
+        assert_eq!(hand_back(&windows, &["virtual".into()], "headset"), ROLES, "from here on it is ours to hand back");
+
+        let own_choice = on("virtual", "headset");
+        assert!(!calls_off_cable(&own_choice, &cable));
+        assert_eq!(own_choice.get(Role::Communications).as_deref(), Some("headset"));
+        assert!(!calls_off_cable(&on("cable", "cable"), &cable), "nowhere better to send it");
     }
 }

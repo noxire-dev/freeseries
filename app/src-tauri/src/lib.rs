@@ -493,6 +493,11 @@ fn virtual_devices() -> Vec<DeviceInfo> {
     Wasapi.outputs().unwrap_or_default().into_iter().filter(|d| d.name.to_lowercase().contains("fxsound")).collect()
 }
 
+/// The playback ends of VB-CABLE: what goes in there comes out as a microphone, not as sound.
+fn cables() -> Vec<String> {
+    Wasapi.outputs().unwrap_or_default().into_iter().filter(|d| d.name.to_lowercase().contains("vb-audio virtual cable")).map(|d| d.id).collect()
+}
+
 /// The one Windows should play into: setup names it plain "FreeSeries", the channels "FreeSeries Media" and so on.
 fn main_virtual_device(ours: &[DeviceInfo]) -> Option<String> {
     ours.iter().find(|d| d.name.to_lowercase().starts_with("freeseries (")).or(ours.first()).map(|d| d.id.clone())
@@ -568,7 +573,12 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
             if installed && target != playing_on {
                 let ours = virtual_devices();
                 match &target {
-                    Some(output) => handback.running(output, main_virtual_device(&ours).as_deref()),
+                    Some(output) => {
+                        handback.running(output, main_virtual_device(&ours).as_deref());
+                        if freeseries::default_output::calls_off_cable(&handback.defaults, &cables()) {
+                            log::info!("the Windows device for calls was the mic cable: calls play where everything else does now");
+                        }
+                    }
                     None => {
                         release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
                         handback.away(&ours.into_iter().map(|d| d.id).collect::<Vec<_>>());
