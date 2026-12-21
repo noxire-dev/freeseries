@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentApi, HeadsetApi, HeadsetFeatures, HeadsetState, AppsApi, AutoEqApi, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
 import { trayMenu, trayPick } from "./tray";
+import { unchanged } from "./api";
 import { adoptRenamed, findVirtualDevice, isBroadcast, isCable, isCableInput, isCableUnnamed, pickMic, shortName, virtualChannels } from "./devices";
 import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
@@ -108,7 +109,7 @@ export default function App(p: {
       // Nothing to play into yet: this PC hasn't been set up (unless the user picked their own virtual cable).
       if (!findVirtualDevice(found) && !saved.source) setView("setup");
     });
-    const poll = setInterval(() => engine.snapshot().then((s) => setStatus(s.status)), 1000);
+    const poll = setInterval(() => engine.snapshot().then((s) => setStatus(unchanged(s.status))), 1000);
     return () => clearInterval(poll);
   }, [engine]);
 
@@ -167,7 +168,7 @@ export default function App(p: {
   useEffect(() => void p.mic.setEq(mic.eq).catch(() => {}), [p.mic, mic.eq]);
   useEffect(() => {
     if (!mic.on) return;
-    const check = () => p.mic.snapshot().then(setMicStatus, () => {});
+    const check = () => p.mic.snapshot().then((s) => setMicStatus(unchanged(s)), () => {});
     check();
     const poll = setInterval(check, 1000);
     return () => clearInterval(poll);
@@ -221,8 +222,8 @@ export default function App(p: {
   useEffect(() => {
     if (!searching) return;
     const look = setInterval(() => {
-      engine.listOutputs().then(setDevices, () => {});
-      p.mic.listMics().then(setMics, () => {});
+      engine.listOutputs().then((d) => setDevices(unchanged(d)), () => {});
+      p.mic.listMics().then((m) => setMics(unchanged(m)), () => {});
     }, 5000);
     return () => clearInterval(look);
   }, [searching, engine, p.mic]);
@@ -305,9 +306,11 @@ export default function App(p: {
   });
 
   // Stable identities: the graph restarts its analyser loop when these change.
-  const spectrum = useCallback(() => engine.spectrum(96), [engine]);
+  // Nothing is playing, so there is nothing to analyse: say so without asking the engine
+  // 30 times a second. The graph clears itself when it is handed null.
+  const spectrum = useCallback(() => (audioOn ? engine.spectrum(96) : Promise.resolve(null)), [engine, audioOn]);
   const setAnalysing = useCallback((on: boolean) => void engine.setAnalysing(on), [engine]);
-  const micSpectrum = useCallback(() => p.mic.spectrum(96), [p.mic]);
+  const micSpectrum = useCallback(() => (micStatus.running ? p.mic.spectrum(96) : Promise.resolve(null)), [p.mic, micStatus.running]);
   const setMicAnalysing = useCallback((on: boolean) => void p.mic.setAnalysing(on).catch(() => {}), [p.mic]);
 
   // The output whose correction is shown and changed: the one that is playing, or the preferred one while stopped.

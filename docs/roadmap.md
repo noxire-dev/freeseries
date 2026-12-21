@@ -204,3 +204,24 @@ Looked at the UI because the app reads as heavy. Two separate questions, and onl
 A boot launch (`--minimized`) never hid the webview at all, so it painted for the life of the app. Setup now hides it on that path too: measured 1.2% of a core for a launch whose window was never opened. Scripts keep running while the webview is hidden, which matters because the tray menu, the hotkeys, the headset events and the MCP agent all reach the UI by `emit` and the UI acts on them. That rules out `ICoreWebView2_3::TrySuspend`, which would free most of the renderer's 62 MB but freezes JS: the app would stop answering the tray and the agent, which is most of what it does while in the tray.
 
 Checked by screenshot that the window paints after hide then show, and on its first show after a boot launch. Not tried on hardware: whether a minimize (rather than a close) deserves the same treatment; it still paints while minimized.
+
+## What the open window costs (2026-12-21)
+
+Profiled the running app over CDP (a `--remote-debugging-port` in `additionalBrowserArgs`, added for the measurement and reverted). Over 12 s, dev build, nothing playing:
+
+| | before | after |
+|---|---|---|
+| Mixer, script | 261 ms | 6 ms |
+| Mixer, whole task time | 530 ms (4.4% of a core) | 63 ms (0.5%) |
+| Channel page, script | 354 ms | 31 ms |
+| Channel page, whole task time | 685 ms (5.7%) | 261 ms (2.2%) |
+
+Layout and style recalculation were already zero on both pages and stayed there: the meters paint through `clip-path` on their own elements and the analyser owns a canvas, so neither goes near React. The cost was elsewhere.
+
+**React re-rendered the whole app once a second for a value that never changed.** `engine.snapshot()` comes back over IPC, so `s.status` is a fresh object every call even when it says `{"state":"stopped"}` both times; `setStatus` saw a new reference and reconciled the tree. Confirmed from the page: two `invoke('snapshot')` calls in a row are equal by value and different by identity. `unchanged` in `api.ts` keeps the old object when the new one stringifies the same, and guards the status poll, the mic snapshot poll, the device and mic lists, and the Mixer's app list. On the dev profile this was about 90 ms of the Mixer's 261 and 126 ms of the channel page's 354; the dev build of React is heavier than the production one, so the real share is smaller.
+
+**Two loops ran with nothing to show.** The Mixer's meters asked for levels 20 times a second whether or not the engine was running, and the analyser asked for a spectrum 30 times a second the same way. Both now stop when nothing is playing: the meters fall back to the empty bar the stylesheet gives them, and `spectrum()` answers null without an IPC call, which the graph already draws as a clear.
+
+Checked against the mock backend in a production build, with audio running: the meter bars get a `clip-path` that changes between samples, and the analyser canvas draws (80841 lit pixels of 774x506). Not measured: the open window with audio actually playing, because the dev engine would have to take an output the installed app is using. The meter and spectrum polls are legitimate work in that state; what stays removed is the re-render.
+
+Left alone: the analyser's animation frame still turns at 30 Hz while stopped, clearing an already clear canvas, at 14 ms per 12 s.

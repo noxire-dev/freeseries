@@ -17,6 +17,14 @@ export interface Plan {
 export type Status = { state: "stopped" } | { state: "running"; output: string } | { state: "reconnecting"; error: string };
 export interface Snapshot { status: Status; bypass: boolean }
 
+/** A polled value comes back from the backend as a fresh object every call, so React would
+ *  re-render for a value that never changed. Use with the updating form of a setter:
+ *  `setStatus(unchanged(s.status))` keeps the old object when the new one says the same. */
+export const unchanged =
+  <T,>(next: T) =>
+  (old: T): T =>
+    JSON.stringify(old) === JSON.stringify(next) ? old : next;
+
 export interface EngineApi {
   listOutputs(): Promise<Device[]>;
   snapshot(): Promise<Snapshot>;

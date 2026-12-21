@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
+import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, totalGainDb } from "./eqmath";
 import { isBroadcast, isCable, isCableInput, isVirtualDevice, shortName } from "./devices";
@@ -1537,7 +1538,7 @@ export function Mixer(p: {
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
 
-  const refresh = () => p.apps.list().then(setApps, (e) => setError(String(e)));
+  const refresh = () => p.apps.list().then((a) => setApps(unchanged(a)), (e) => setError(String(e)));
   useEffect(() => {
     refresh();
     const poll = setInterval(refresh, 3000); // apps come and go
@@ -1547,7 +1548,17 @@ export function Mixer(p: {
   // Meters move 20 times a second, so they are painted straight onto their elements, outside React.
   // Driven by animation frames: they stop by themselves while the window sits in the tray.
   const meters = useRef(new Map<string, HTMLElement>());
+  const playing = p.output?.playing ?? false;
   useEffect(() => {
+    // Nothing is going through the engine, so there is nothing to meter: the bars fall back to
+    // the empty state the stylesheet gives them rather than ask 20 times a second for silence.
+    if (!playing) {
+      for (const bar of meters.current.values()) {
+        bar.style.removeProperty("clip-path");
+        bar.classList.remove("is-hot");
+      }
+      return;
+    }
     const shown = new Map<string, number>();
     let frame = 0;
     let last = 0;
@@ -1576,7 +1587,7 @@ export function Mixer(p: {
       live = false;
       cancelAnimationFrame(frame);
     };
-  }, [p.levels]);
+  }, [p.levels, playing]);
   const meter = (key: string) => (
     <>
       <span className="meter-scale" aria-hidden="true">
