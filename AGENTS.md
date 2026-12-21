@@ -29,13 +29,40 @@ Before any soak or tone run, read the installed app's last `engine Running` line
 ## Checks
 
 ```
-cargo test                            # 28, the engine: EQ math, mixing, routing, headset protocol, mic
-cd app && npm run check               # eqmath, agent protocol, tray menu, device order, ear test
-cd app/src-tauri && cargo test --lib  # 5, the shell: token auth, elevation, default handback
-cd app && npm run build               # tsc, which is the only type check the UI gets
+pwsh -File check.ps1    # all of it: about 15 s warm, 3 min on a cold target/
 ```
 
-CI (`.github/workflows/build.yml`) runs all four on every push to master and builds the NSIS installer. A release is still a manual `gh release`.
+It runs, and stops at the first failure:
+
+```
+cargo test                            # the engine: EQ math, mixing, routing, headset protocol, mic
+cd app && npm run check               # eqmath, agent protocol, tray menu, device order, ear test
+cd app && npm run build               # tsc, which is the only type check the UI gets
+cd app/src-tauri && cargo test --lib  # the shell: token auth, elevation, default handback
+```
+
+`.githooks/pre-commit` runs it. In a new clone: `git config core.hooksPath .githooks`, then `npm ci` in `app/`.
+
+CI (`.github/workflows/build.yml`) runs the tests on every push to master and builds the NSIS installer. A release is still a manual `gh release`.
+
+Never skip, delete or loosen a check to get a pass. If a check is wrong, say so and show why.
+
+## Proving a UI change
+
+```
+node .claude/skills/verify-freeseries/drive.mjs journeys   # about 30 s, mock backend, prints where the screenshots are
+```
+
+Open the screenshots. How to add a journey and what this cannot prove: [the skill](.claude/skills/verify-freeseries/SKILL.md).
+
+## Ways to hurt the live setup
+
+- Pressing Start in `npm run tauri:dev` plays real audio and takes the Windows default output.
+- `cargo run` and the programs in `examples/` open real audio devices.
+- `npm run upgrade` replaces the installed app.
+- `cargo test -- --ignored` writes to the real Task Scheduler.
+
+Ask before any of these.
 
 ## Surfaces a change has to hit
 
@@ -51,7 +78,7 @@ A fork, `freeseries-linux` on branch `linux-port`, consumes the engine code and 
 
 ## Finishing a change
 
-1. The checks above pass, and you saw them pass.
+1. `check.ps1` passes, and you saw it pass. A UI change also passes the journeys.
 2. Anything visible was seen in a screenshot, in every state it has. `tools/readme-shots.mjs` re-shoots the README set.
 3. `docs/roadmap.md` has a dated entry for what was built and what is still unproven on hardware.
 4. The docs that describe the behaviour say the new behaviour.

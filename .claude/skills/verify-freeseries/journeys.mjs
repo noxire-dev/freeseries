@@ -1,0 +1,29 @@
+export const app = {
+  // The UI alone: main.tsx picks the mock backends outside Tauri, so no audio is touched.
+  // Vite's configured port 1420 is strict and `tauri dev` uses it, so take a free one.
+  start: ({ root, serve }) => serve("npx vite --port 0 --strictPort false", `${root}app`),
+  ready: "button.nav",
+  size: [1040, 700], // tauri.conf.json
+};
+
+// A fresh profile lands on Devices. Add the first two outputs and start.
+// With one virtual device the channel is called "Everything"; it becomes "Game" once Media exists.
+const playing = ["go /", "click button.link::Add", "click button.link::Add", "click button.button-primary::Start", "see button.status::Playing on"];
+
+export const journeys = {
+  start: [...playing, "see section[aria-label=\"Output\"]", "shot start-mixer", "go /", "see button.status::Playing on"],
+  preset: [...playing, "click button.nav::Everything", "click button.preset-trigger", "see [role=dialog]", "shot preset-picker",
+    "click button.preset-row::Footsteps", "see .preset-trigger-name::Footsteps", "shot preset-loaded",
+    "go /", "see button.nav::Footsteps"],
+  "eq-off": [...playing, "click button.nav::Everything", "click button[role=radio]::EQ off", "see button.status::Playing, EQ off",
+    "see button.nav::EQ off", "shot eq-off", "click button[role=radio]::EQ on", "see button.status::Playing on"],
+  mixer: [...playing, "click button::Add Media channel", "see section[aria-label=\"Media channel\"]",
+    "click li.app[aria-label^=\"Spotify\"]", "key ArrowRight", "see li.app[aria-label^=\"Spotify, in Media\"]", "shot mixer-moved",
+    // ?media: the mock forgets the added device on reload; the app's own assignment must survive.
+    "go /?media", "see li.app[aria-label^=\"Spotify, in Media\"]"],
+  mic: [...playing, "click button.nav::Mic", "click button.link::Add", "click input[aria-label=\"Mic on\"]",
+    "see .toolbar-switch::Live in FreeSeries Mic", "shot mic-live"],
+  "mic-nocable": ["go /?nocable", "click button.nav::Mic", "see button::Get VB-CABLE", "gone .toolbar-switch", "shot mic-nocable"],
+  // Long pages have failed to scroll, and clicks have been swallowed, before.
+  log: ["go /", "click button.nav::Settings", "click button.button::View log", "see h2.toolbar-title::Log", "shot log"],
+};

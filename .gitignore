@@ -4,3 +4,12 @@
 # impeccable session state
 .impeccable/hook.cache.json
 .impeccable/questions/
+
+# secrets and local settings
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# verify-freeseries screenshots
+.claude/skills/verify-*/evidence/

@@ -1,0 +1,23 @@
+# Outputs and start
+
+Pick what you listen on and start audio.
+
+## Sub-features
+
+- `start-add` adds outputs in order of preference.
+- `start-run` starts audio; the sidebar says "Playing on <device>".
+- `start-restore` comes back playing after a reload.
+
+## How to get to it (user POV)
+
+- A fresh profile opens on Devices. Later: the Devices page, or the status block at the foot of the sidebar.
+
+## Driving it with drive.mjs
+
+Preconditions: fresh profile.
+
+- `journeys start`: clicks `Add` twice, then `Start`. Expect `button.status::Playing on`, the Mixer's Output strip, and the same status after `go /`.
+
+## Gotchas
+
+- `button.link::Add` is always the first device still not added.
