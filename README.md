@@ -72,6 +72,8 @@ cd app && npm run check          # the UI's one runnable check: curve math, agen
 cd app && npm run tauri:dev      # a "FreeSeries dev" build that runs next to the installed app
 ```
 
+`tools/readme-shots.mjs` re-shoots this README's screenshots from a production build; its header says how.
+
 The layout: `src/` is the audio engine crate (`cargo run` is a CLI for it), `app/src-tauri` the Tauri shell, `app/src` the React UI, `examples/` the hardware probes and latency tools, `docs/` the decisions and measurements. Start with [docs/architecture.md](docs/architecture.md), then [docs/roadmap.md](docs/roadmap.md), which is a dated log of what was built and what is still unproven.
 
 ## Status
