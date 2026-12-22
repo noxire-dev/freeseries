@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
 import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
-import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, totalGainDb } from "./eqmath";
+import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, parseValue, totalGainDb } from "./eqmath";
 import { EXTRA_CHANNELS, isBroadcast, isCable, isCableInput, isVirtualDevice, shortName, straysInto } from "./devices";
 import type { ExtraChannel } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
 import type { EarAnswer, EarPoint } from "./eartest";
 import { freeName, reservedName } from "./store";
-import type { NamedPreset, SavedChannel, SavedMic, SavedOutput } from "./store";
+import type { Correction, NamedPreset, SavedChannel, SavedMic, SavedOutput } from "./store";
 import type { ScreenMode, ScreenSettings } from "./screen";
 
 const KINDS: { kind: Kind; label: string }[] = [
@@ -21,6 +21,7 @@ const PEAK_FREQS = frequencies(120);
 /** A band-table cell: reads like the graph's readout ("+4.0 dB", "2.5 kHz"), edits as a plain number. */
 function NumberCell(p: { label: string; value: number; min: number; max: number; step: number; format(v: number): string; onFocus?(): void; onChange(v: number): void; title?: string }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const before = useRef(p.value); // what Escape goes back to
   const set = (v: number) => p.onChange(Number(clamp(v, p.min, p.max).toFixed(2)));
   return (
     <input
@@ -31,6 +32,7 @@ function NumberCell(p: { label: string; value: number; min: number; max: number;
       title={p.title}
       value={draft ?? p.format(p.value)}
       onFocus={(e) => {
+        before.current = p.value;
         setDraft(String(p.value));
         p.onFocus?.();
         const el = e.target;
@@ -38,12 +40,20 @@ function NumberCell(p: { label: string; value: number; min: number; max: number;
       }}
       onChange={(e) => {
         setDraft(e.target.value);
-        const v = Number(e.target.value.replace("−", "-").replace(",", "."));
-        if (e.target.value.trim() && Number.isFinite(v)) set(v);
+        const v = parseValue(e.target.value);
+        if (v !== null) set(v);
       }}
       onBlur={() => setDraft(null)}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+        // Both stay in the field, so the keyboard keeps its place. Enter shows what was understood.
+        if (e.key === "Enter" || e.key === "Escape") {
+          const el = e.currentTarget;
+          if (e.key === "Escape" && p.value !== before.current) p.onChange(before.current);
+          if (e.key === "Enter") before.current = p.value;
+          setDraft(null);
+          requestAnimationFrame(() => el.select());
+        }
+        if (e.key.toLowerCase() === "z" && e.ctrlKey) setDraft(null); // the undo below changes the value under it
         if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
         e.preventDefault();
         const next = Math.round((p.value + (e.key === "ArrowUp" ? 1 : -1) * p.step * (e.shiftKey ? 10 : 1)) / p.step) * p.step;
@@ -52,6 +62,11 @@ function NumberCell(p: { label: string; value: number; min: number; max: number;
       }}
     />
   );
+}
+
+/** The button just used is about to disappear with its row: the keyboard goes on to the next one, or to `fallback`. */
+function focusNext(list: Element | null, fallback: string) {
+  requestAnimationFrame(() => ((list?.isConnected && list.querySelector<HTMLElement>("button")) || document.querySelector<HTMLElement>(fallback))?.focus());
 }
 
 const MORPH_MS = 360;
@@ -332,7 +347,7 @@ export function BlindTest(p: {
             </button>
           ))}
         </div>
-        <button className="button button-primary blind-swap" onClick={swap.current}>
+        <button className="button button-primary blind-swap" autoFocus onClick={() => swap.current()}>
           Swap to {p.playing ? 1 : 2}
           <kbd>Space</kbd>
         </button>
@@ -385,6 +400,10 @@ export function Equalizer(p: {
   spectrum(): Promise<number[] | null>;
   onAnalysing(on: boolean): void;
   onPreset(preset: Preset): void;
+  /** Takes the last change back. Null: there is nothing to take back. */
+  onUndo: (() => void) | null;
+  /** The channel is muted in the Mixer, which this page would otherwise not show. */
+  muted?: { label: string; unmute(): void };
   /** Without it (the mic EQ) there is nothing to browse. */
   onBrowsePresets?(): void;
   /** Loud plays presets without their negative preamp. Left out for the mic, which has no such switch. */
@@ -398,6 +417,18 @@ export function Equalizer(p: {
     p.onAnalysing(true);
     return () => p.onAnalysing(false);
   }, [p.onAnalysing]);
+  const onUndo = useRef(p.onUndo);
+  onUndo.current = p.onUndo;
+  useEffect(() => {
+    // Ctrl+Z anywhere on the page, except where text is typed that has an undo of its own.
+    const key = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.shiftKey || e.altKey || e.key.toLowerCase() !== "z" || (e.target as HTMLElement).closest(".text")) return;
+      e.preventDefault();
+      onUndo.current?.();
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, []);
   const [selected, setSelected] = useState<number | null>(null);
   const { shown, morphing } = useMorph(preset, p.morphKey);
   useEffect(() => setSelected(null), [p.morphKey]);
@@ -467,7 +498,14 @@ export function Equalizer(p: {
 
       {/* Always takes its row, so the graph doesn't resize under the pointer mid-drag. */}
       <div className="eq-notice">
-        {p.bypass ? (
+        {p.muted ? (
+          <p className="notice">
+            {p.muted.label} is muted, so nothing here can be heard.
+            <button className="link" onClick={p.muted.unmute}>
+              Unmute it
+            </button>
+          </p>
+        ) : p.bypass ? (
           <p className="notice">
             The EQ is off for every channel, headphone correction included.
             <button className="link" onClick={p.onEqOn}>
@@ -476,7 +514,7 @@ export function Equalizer(p: {
           </p>
         ) : p.onLoud && !p.loud && preset.preampDb <= -1 && peak <= 0.05 ? (
           <p className="hint eq-level">
-            Plays {formatDb(-preset.preampDb).replace(/^\+/, "")} quieter to make room for the boosts. Turn your volume up, or{" "}
+            Plays {formatDb(-preset.preampDb).replace(/^\+/, "")} quieter so the boosts don't distort. Turn your volume up, or{" "}
             <button className="link" onClick={p.onLoud}>
               switch every channel to Loud
             </button>
@@ -549,16 +587,21 @@ export function Equalizer(p: {
         </div>
         {/* Outside the scrolling columns: these are about the whole curve and stay in reach with ten bands. */}
         <div className="bands-side">
+          <div className="bands-actions">
           <button className="button" onClick={() => add({ kind: "peak", fc: emptiestFrequency(preset.bands), gainDb: 0, q: 1.41 })}>
             Add band
           </button>
+          <button className="button" disabled={!p.onUndo} onClick={() => p.onUndo?.()} title="Undo the last change (Ctrl+Z)">
+            Undo
+          </button>
+          </div>
           <div className="bands-preamp">
             <span className="cap" title="Turns everything down (or up) before the bands">Preamp</span>
             <NumberCell label="Preamp" title="Turns everything down (or up) before the bands" value={preset.preampDb} min={-DB_RANGE} max={DB_RANGE} step={0.1} format={formatDb} onChange={(preampDb) => onPreset({ ...preset, preampDb })} />
           </div>
         </div>
       </div>
-      {!empty && <p className="hint eq-help">Drag a point to move a band, scroll over it to change its width, double-click it to remove it. Double-click empty space to add one there. Arrow keys move the point you picked.</p>}
+      {!empty && <p className="hint eq-help">Drag a point to move a band, scroll over it to change its width, double-click it to remove it. Double-click empty space to add one there. Arrow keys move the point you picked, Delete removes it, Ctrl+Z undoes.</p>}
     </div>
   );
 }
@@ -579,6 +622,9 @@ export function PresetPicker(p: {
   onImport(name: string, text: string): Promise<void>;
   onSave(name: string): void;
   onDelete(name: string): void;
+  /** The preset just deleted or replaced. `onLost(true)` brings it back, `onLost(false)` lets it go. */
+  lost: { text: string } | null;
+  onLost(back: boolean): void;
   onDevices(): void;
   /** The output that is playing and the preset this channel loads whenever it plays. Null: audio is stopped. */
   device: { name: string; rule: string | null } | null;
@@ -595,6 +641,7 @@ export function PresetPicker(p: {
   const trigger = useRef<HTMLButtonElement>(null);
   const close = (refocus = true) => {
     p.onOpen(false);
+    p.onLost(false);
     if (refocus) trigger.current?.focus();
   };
 
@@ -614,6 +661,10 @@ export function PresetPicker(p: {
   }, [p.open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const taken = reservedName(name.trim());
+  // "hd600 WARM" is the one they already have, not a second preset beside it.
+  const existing = p.library.find((n) => n.name.toLowerCase() === name.trim().toLowerCase());
+  const base = p.current.replace(/ \(edited\)$/, "");
+  const editedOwn = p.current !== base && p.library.some((n) => n.name === base);
   const flat = p.current === "Flat";
   const onFlat = p.current.replace(/ \(edited\)$/, "") === "Flat";
   const row = (named: NamedPreset, removable: boolean) => {
@@ -650,7 +701,8 @@ export function PresetPicker(p: {
         <svg className="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
       </button>
       {p.open && (
-        <div ref={box} className="popover" role="dialog" aria-label="Presets">
+        // Tabbing out closes it: left open it would cover the page the keyboard is now on.
+        <div ref={box} className="popover" role="dialog" aria-label="Presets" onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== trigger.current && close(false)}>
           <h3 className="cap">Built in</h3>
           <ul className="preset-list">
             <li className="preset-item">
@@ -670,20 +722,38 @@ export function PresetPicker(p: {
           </ul>
           <h3 className="cap">Yours</h3>
           {p.library.length > 0 ? <ul className="preset-list">{p.library.map((named) => row(named, true))}</ul> : <p className="hint">Nothing saved yet. Tune a curve, then name it below.</p>}
+          {p.lost && (
+            <p className="notice" role="status">
+              {p.lost.text}
+              <button key={p.lost.text} className="link" autoFocus onClick={() => (p.onLost(true), trigger.current?.focus())}>
+                Undo
+              </button>
+            </p>
+          )}
+          {editedOwn && (
+            <button className="button" onClick={() => p.onSave(base)}>
+              Save changes to “{base}”
+            </button>
+          )}
           <form
             className="row-form"
             onSubmit={(e) => {
               e.preventDefault();
               if (!name.trim() || taken) return;
-              p.onSave(name.trim());
+              p.onSave(existing?.name ?? name.trim());
               setName("");
             }}
           >
-            <input className="text" placeholder="Name the current sound" value={name} onChange={(e) => setName(e.target.value)} aria-label="Preset name" />
+            <input className="text" placeholder={editedOwn ? "Or save it under a new name" : "Name the current sound"} maxLength={60} value={name} onChange={(e) => setName(e.target.value)} aria-label="Preset name" />
             <button className="button" disabled={!name.trim() || taken}>
-              Save
+              {existing ? "Replace" : "Save"}
             </button>
           </form>
+          {existing && (
+            <p className="hint" role="status">
+              You already have “{existing.name}”. This puts the current sound in its place.
+            </p>
+          )}
           {taken && (
             <p className="hint" role="status">
               That name belongs to a built-in preset. Add a word, like “{freeName(p.library, `My ${name.trim().replace(/ \(edited\)$/, "")}`)}”.
@@ -694,7 +764,6 @@ export function PresetPicker(p: {
             <p className="hint">Start audio to give the device it plays on a preset of its own.</p>
           ) : (
             (() => {
-              const base = p.current.replace(/ \(edited\)$/, "");
               const saved = !p.current.endsWith(" (edited)") && (flat || [...p.builtin, ...p.library].some((n) => n.name === base));
               const on = p.device.rule === base;
               return (
@@ -797,8 +866,8 @@ export function PresetPicker(p: {
 }
 
 /** The AutoEq search: measured corrections for a headphone model, one of which the output can carry. */
-function CorrectionPicker(p: { autoEq: AutoEqApi; current: NamedPreset | null; onPick(entry: AutoEqEntry): Promise<void> }) {
-  const [query, setQuery] = useState("");
+function CorrectionPicker(p: { autoEq: AutoEqApi; current: Correction | null; /** The headset's own name, to start from. */ model: string; onPick(entry: AutoEqEntry): Promise<void> }) {
+  const [query, setQuery] = useState(p.model);
   const [index, setIndex] = useState<AutoEqEntry[]>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState<string>();
@@ -821,11 +890,11 @@ function CorrectionPicker(p: { autoEq: AutoEqApi; current: NamedPreset | null; o
       {results.length > 0 && (
         <ul className="group">
           {results.map((entry) => (
-            <li key={entry.path} className={`row${p.current?.name === entry.name ? " is-current" : ""}`}>
+            <li key={entry.path} className={`row${p.current?.path === entry.path ? " is-current" : ""}`}>
               <svg className="check" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.5 5 9l4.5-5.5" /></svg>
               <span className="row-title">{entry.name}</span>
               <span className="row-detail">{entry.source}</span>
-              {p.current?.name === entry.name && loading !== entry.path ? (
+              {p.current?.path === entry.path && loading !== entry.path ? (
                 <span className="row-state">In use</span>
               ) : (
                 <button
@@ -918,8 +987,8 @@ function DeviceOrder<T extends { id: string; name: string }>(p: {
             </span>
             {state === "active" && <span className="badge">{p.active}</span>}
             {o.id === p.chosen ? (
-              <button className="link" onClick={p.onUnpin} title="Go back to the order of this list">
-                Unpin
+              <button className="link" onClick={p.onUnpin} title="Stop using this one whatever the order says">
+                Follow the order
               </button>
             ) : (
               state === "online" && p.canUse && (
@@ -1126,7 +1195,7 @@ export function Devices(p: {
           {available.map((d) => (
             <li key={d.id} className="row">
               <span className="row-title">{d.name}</span>
-              <button className="link" onClick={() => p.onOutputs([...p.outputs, { id: d.id, name: d.name }])}>
+              <button className="link" onClick={(e) => (focusNext(e.currentTarget.closest("ul"), ".page .button-primary"), p.onOutputs([...p.outputs, { id: d.id, name: d.name }]))}>
                 Add
               </button>
             </li>
@@ -1140,7 +1209,7 @@ export function Devices(p: {
           <ul className="group">
             <li className="row">
               <span className="row-title">{shortName(nameOf(corrected))}</span>
-              <span className="row-detail">{corrected.correction?.name ?? "None"}</span>
+              <span className="row-detail">{corrected.correction ? [corrected.correction.name, corrected.correction.source].filter(Boolean).join(", measured by ") : "None"}</span>
               {corrected.correction && (
                 <button className="link link-danger" onClick={() => p.onCorrection(corrected.id, null)}>
                   Remove
@@ -1163,7 +1232,7 @@ export function Devices(p: {
             </li>
           </ul>
           {picking ? (
-            <CorrectionPicker key={corrected.id} autoEq={p.autoEq} current={corrected.correction ?? null} onPick={(entry) => p.onLoadAutoEq(corrected.id, entry)} />
+            <CorrectionPicker key={corrected.id} autoEq={p.autoEq} model={/^head(phones|set)/i.test(nameOf(corrected)) ? shortName(nameOf(corrected)) : ""} current={corrected.correction ?? null} onPick={(entry) => p.onLoadAutoEq(corrected.id, entry)} />
           ) : (
             <p className="hint hint-below">
               Every headphone model has its own bumps. A correction, measured by the AutoEq project, cancels them so games sound the way they
@@ -1318,6 +1387,13 @@ export function Settings(p: {
           </button>
         </li>
       </ul>
+
+      <h2>Removing FreeSeries</h2>
+      <p className="hint">
+        Quit from the tray first: Windows gets back the output it had before. Then uninstall FreeSeries under Installed apps in Windows Settings. The audio device
+        stays until you remove it too: in Device Manager, under Sound, video and game controllers, uninstall each “FxSound Audio Enhancer”. That is the driver behind
+        the FreeSeries device and its channels.
+      </p>
 
       <h2>Closing the window</h2>
       <p className="hint">
@@ -1558,6 +1634,12 @@ export function Mixer(p: {
   const [adding, setAdding] = useState<ExtraChannel | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  // An app moved with the arrow keys is drawn anew in its other column: the focus follows it there.
+  const follow = useRef<string | null>(null);
+  useEffect(() => {
+    if (follow.current) document.querySelector<HTMLElement>(`.app[data-app="${CSS.escape(follow.current)}"]`)?.focus();
+    follow.current = null;
+  }, [apps]);
 
   const refresh = () => p.apps.list().then((a) => setApps(unchanged(a)), (e) => setError(String(e)));
   useEffect(() => {
@@ -1714,6 +1796,7 @@ export function Mixer(p: {
                   return (
                   <li
                     key={name}
+                    data-app={name}
                     className={`app${stray ? " is-stray" : ""}${dragging === name ? " is-dragging" : ""}`}
                     draggable
                     // The same move without a mouse: focus the app, then left or right.
@@ -1721,7 +1804,9 @@ export function Mixer(p: {
                     aria-label={`${name}, in ${label}. ${stray ? `but playing into ${stray.label}. ` : ""}Arrow keys move it to another channel.`}
                     onKeyDown={(e) => {
                       const to = p.channels[p.channels.indexOf(strip) + (e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0)];
-                      if (to && to !== strip) move(name, to);
+                      if (!to || to === strip) return;
+                      follow.current = name;
+                      move(name, to);
                     }}
                     onDragStart={(e) => {
                       setDragging(name);
@@ -1828,16 +1913,16 @@ export function Mixer(p: {
             type="range"
             min={-1}
             max={1}
-            step={0.02}
+            step={0.05} // coarse enough that the middle is easy to hit, so it needs no snapping the arrow keys would stick in
             value={p.balance}
-            onChange={(e) => p.onBalance(Math.abs(e.target.valueAsNumber) < 0.06 ? 0 : e.target.valueAsNumber)}
+            onChange={(e) => p.onBalance(e.target.valueAsNumber)}
             onDoubleClick={() => p.onBalance(0)}
             aria-label={`Game and ${other.label} balance`}
             title="Towards one side, the other gets quieter. Double-click to centre."
           />
           <BalanceWith channels={p.channels} value={other.key} onChange={p.onBalanceWith} />
         </div>
-        <p className="hint">Drag an app onto another channel to give it that volume and EQ.</p>
+        <p className="hint">Drag an app onto another channel, or move it with the arrow keys, to give it that volume and EQ.</p>
         </div>
       )}
       {error && <p className="notice">{error}</p>}
@@ -1910,11 +1995,12 @@ export function Plugins(p: {
   return (
     <div className="page">
       <div className="actions actions-tight">
-        <button className="link" onClick={() => setOpen(null)}>
+        <button className="link" autoFocus onClick={() => setOpen(null)}>
           All plugins
         </button>
-        <span className="hint">{status}</span>
       </div>
+      <h2>{p.headset.model}</h2>
+      <p className="hint">{status}</p>
       <h2>Controls</h2>
           <ul className="group">
             {p.headset.dial && (
@@ -2030,7 +2116,11 @@ export function Mic(p: {
   /** The outgoing voice, for the Mic EQ's analyser. */
   spectrum(): Promise<number[] | null>;
   onAnalysing(on: boolean): void;
+  onUndoEq: (() => void) | null;
+  /** Where "Hear yourself" would play. Null: there is no output yet. */
+  listenOn: string | null;
 }) {
+  const [checked, setChecked] = useState(false);
   const mics = p.mics.filter((d) => !isCable(d)); // the cable's own output is what apps listen to, not a mic to clean
   const nameOf = (m: { id: string; name: string }) => mics.find((d) => d.id === m.id)?.name ?? m.name;
   const online = (m: { id: string; name: string }) => mics.some((d) => d.id === m.id) && !(p.headsetAway && nameOf(m).includes(p.headsetAway));
@@ -2049,18 +2139,18 @@ export function Mic(p: {
       <div className="page">
         <h2>Virtual microphone</h2>
         <p className="hint">
-          FreeSeries cleans up your microphone and hands the result to Discord and your games as a microphone of its own. That needs a virtual audio cable: VB-CABLE, by VB-Audio Software,
+          FreeSeries cleans up your microphone and hands the result to Discord, Teams and your games as a microphone of its own. That needs a virtual audio cable: VB-CABLE, by VB-Audio Software,
           from www.vb-cable.com. VB-CABLE is donationware; all participations are welcome.
         </p>
         <div className="actions">
           <button className="button button-primary" onClick={p.onCableSite}>
             Get VB-CABLE
           </button>
-          <button className="button" onClick={p.onRefresh}>
+          <button className="button" onClick={() => (setChecked(true), p.onRefresh())}>
             Check again
           </button>
         </div>
-        <p className="hint hint-below">Install it, restart Windows, then come back here.</p>
+        <p className="hint hint-below" role="status">{checked ? "Not there yet. After installing it, Windows has to restart before it shows up." : "Install it, restart Windows, then come back here."}</p>
       </div>
     );
   }
@@ -2108,7 +2198,7 @@ export function Mic(p: {
           {available.map((d) => (
             <li key={d.id} className="row">
               <span className="row-title">{shortName(d.name)}</span>
-              <button className="link" onClick={() => p.onMic({ ...p.mic, list: [...p.mic.list, { id: d.id, name: d.name }] })}>
+              <button className="link" onClick={(e) => (focusNext(e.currentTarget.closest("ul"), '[aria-label="Mic on"]'), p.onMic({ ...p.mic, list: [...p.mic.list, { id: d.id, name: d.name }] }))}>
                 Add
               </button>
             </li>
@@ -2162,9 +2252,9 @@ export function Mic(p: {
             <label className="row">
               <span className="row-title">
                 Hear yourself
-                <small>On your headphones, about 0.1 s late</small>
+                <small>{p.listenOn ? `On ${p.listenOn}, about 0.1 s late` : "Add your headphones in Devices first"}</small>
               </span>
-              <input type="checkbox" role="switch" className="switch" checked={p.mic.monitor} onChange={(e) => p.onMic({ ...p.mic, monitor: e.target.checked })} />
+              <input type="checkbox" role="switch" className="switch" checked={p.mic.monitor && !!p.listenOn} disabled={!p.listenOn} onChange={(e) => p.onMic({ ...p.mic, monitor: e.target.checked })} />
             </label>
           </li>
         </ul>
@@ -2177,13 +2267,17 @@ export function Mic(p: {
           <span className="meter meter-wide" role="meter" aria-label="Mic level" aria-valuemin={METER_FLOOR_DB} aria-valuemax={0} aria-valuenow={Math.round(db)}>
             <span className="meter-bar" style={{ clipPath: `inset(0 ${(db / METER_FLOOR_DB) * 100}% 0 0)` }} />
           </span>
+          {/* Where the peaks of normal speech belong: -18 to -6 dBFS. */}
+          <span className="mic-target" aria-hidden="true">
+            <i>Good</i>
+          </span>
           <p className="hint">
             {running ? (
               <>
-                In Discord, Teams and your games, pick <strong>FreeSeries Mic</strong> as the microphone. “FreeSeries Mic Feed” is the cable's other end, not a microphone.
+                Talk as you normally do: the loudest parts should reach “Good”. In Discord, Teams and your games, pick <strong>FreeSeries Mic</strong> as the microphone. “FreeSeries Mic Feed” is the cable's other end, not a microphone.
               </>
             ) : p.inUse ? (
-              "Switch the mic on at the top, then pick FreeSeries Mic as the microphone in Discord and your games."
+              "While this is off, apps that use FreeSeries Mic hear silence. Switch it on at the top, or pick your real microphone in the app."
             ) : (
               "Add the microphone you talk into first."
             )}
@@ -2193,7 +2287,7 @@ export function Mic(p: {
       </div>
 
       <h2>Mic EQ</h2>
-      <Equalizer preset={p.mic.eq} correction={undefined} bypass={false} accent={channelColor("mic")} morphKey="mic" spectrum={p.spectrum} onAnalysing={p.onAnalysing} onPreset={(eq) => p.onMic({ ...p.mic, eq })} />
+      <Equalizer preset={p.mic.eq} correction={undefined} bypass={false} accent={channelColor("mic")} morphKey="mic" spectrum={p.spectrum} onAnalysing={p.onAnalysing} onUndo={p.onUndoEq} onPreset={(eq) => p.onMic({ ...p.mic, eq })} />
       <p className="hint">The virtual microphone is VB-CABLE by VB-Audio Software, www.vb-cable.com. VB-CABLE is donationware; all participations are welcome.</p>
     </div>
   );

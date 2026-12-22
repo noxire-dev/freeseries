@@ -5,7 +5,8 @@
 ; would silently switch "Start with Windows" off with every new version.
 ;
 ; The freeseries audio device stays installed. Removing a driver needs administrator rights, which
-; this per-user uninstaller doesn't have; Settings > Apps lists it as "FxSound Audio Enhancer".
+; this per-user uninstaller doesn't have. Device Manager lists it as "FxSound Audio Enhancer", once
+; per channel; Settings > Removing FreeSeries says so.
 !macro NSIS_HOOK_PREUNINSTALL
   ${If} $UpdateMode <> 1
     nsExec::Exec 'schtasks.exe /Delete /TN "freeseries" /F'

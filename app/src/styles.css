@@ -897,6 +897,7 @@ kbd {
   flex: 1;
   min-width: 0;
   padding: 2px 14px;
+  border-radius: var(--r-panel) 0 0 var(--r-panel);
   overflow-x: auto;
 }
 
@@ -905,9 +906,18 @@ kbd {
   display: grid;
   align-content: start;
   gap: 10px;
-  width: 168px;
+  width: 190px;
   padding: 10px 14px;
   border-left: 1px solid var(--line);
+}
+
+.bands-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.bands-actions .button {
+  padding: 0 12px;
 }
 
 .bands-preamp {
@@ -947,9 +957,15 @@ kbd {
   border-bottom: 0;
 }
 
+/* The row names stay put while the bands scroll past them. */
 .bands th[scope="row"] {
+  position: sticky;
+  left: 0;
+  z-index: 1;
   width: 56px;
   padding-left: 0;
+  background: var(--surface);
+  box-shadow: -14px 0 0 var(--surface); /* the padding beside it, where the bands would show again */
 }
 
 .bands .bands-spacer {
@@ -994,6 +1010,12 @@ kbd {
 .bands .is-selected .cell {
   border-color: color-mix(in srgb, var(--accent-channel, var(--ink)) 45%, transparent);
   color: var(--accent-channel, var(--ink));
+}
+
+/* After the column's colour, which would otherwise hide where the keyboard is. */
+.bands .cell:focus {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink);
 }
 
 /* A value you can type into: a well, so it reads as a field and not as text. */
@@ -1069,6 +1091,7 @@ select.cell {
   max-height: calc(100vh - 80px);
   overflow-y: auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr); /* a long preset name is cut, it doesn't push Save out of sight */
   gap: 10px;
   padding: 14px;
   border: 1px solid var(--line-2);
@@ -1089,6 +1112,7 @@ select.cell {
   margin: 0 -8px;
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
 }
 
@@ -1116,6 +1140,17 @@ select.cell {
 
 .preset-row.is-current {
   background: var(--line-2);
+}
+
+.preset-row .row-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-row .row-detail {
+  flex: none;
 }
 
 .preset-row.is-current .row-title {
@@ -1697,6 +1732,7 @@ select.cell {
 
 .strip-eq {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -1804,6 +1840,11 @@ select.cell {
   color: #ffe0a8;
   font-size: 12px;
   line-height: 1.35;
+}
+
+/* Inside the row: the list it sits in scrolls, and would cut a ring around it. */
+.app:focus-visible {
+  outline-offset: -2px;
 }
 
 .app:hover {
@@ -2073,6 +2114,25 @@ select.cell {
   height: 4px;
 }
 
+.mic-target {
+  position: relative;
+  display: block;
+  height: 18px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+/* -18 to -6 on a meter that starts at -60. */
+.mic-target i {
+  position: absolute;
+  left: 70%;
+  width: 20%;
+  padding-top: 2px;
+  border-top: 2px solid var(--dim);
+  font-style: normal;
+  text-align: center;
+}
+
 .meter-wide .meter-bar {
   background: linear-gradient(to right, var(--mic) 0 72%, var(--amber) 88%, var(--red) 100%);
 }
@@ -2185,12 +2245,17 @@ select.cell {
     padding-inline: 10px;
   }
 
+  .bands-scroll:not([hidden]) + .bands-side .bands-actions {
+    flex-direction: column;
+  }
+
   .bands-preamp {
-    gap: 6px;
+    gap: 4px;
   }
 
   .bands-preamp .cell {
-    width: 68px;
+    width: 76px;
+    padding: 0 6px;
   }
 
   .bands-scroll {

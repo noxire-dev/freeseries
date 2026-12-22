@@ -31,7 +31,7 @@ node .claude/skills/verify-freeseries/drive.mjs run <step>...       # your own; 
 
 The viewport is 1040x700, the app's window. For the smallest window the app allows: `WIDTH=860 HEIGHT=600`.
 
-Mock switches, on the URL: `/?fresh` (nothing set up), `/?nocable` (no VB-CABLE), `/?media` (Media channel device exists).
+Mock switches, on the URL: `/?fresh` (nothing set up), `/?nocable` (no VB-CABLE), `/?media`, `/?chat` (that channel's device exists).
 
 Add a journey to `journeys.mjs` for each UI bug reported: watch it fail, fix, watch it pass. The features are in [features/](features/README.md).
 

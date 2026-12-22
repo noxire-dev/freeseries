@@ -7,8 +7,8 @@ import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
 import { useScreen } from "./screen";
 import type { AgentHost } from "./agent";
-import { DEFAULT_CHANNEL, FLAT, editedName, followOutput, freeName, keepUnsaved } from "./store";
-import type { NamedPreset, SavedMic, SavedOutput, SettingsStore } from "./store";
+import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followOutput, freeName, keepUnsaved, pushUndo } from "./store";
+import type { NamedPreset, SavedMic, SavedOutput, SettingsStore, UndoStep } from "./store";
 import { levelMatch } from "./eqmath";
 import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
 
@@ -81,6 +81,12 @@ export default function App(p: {
   const eqOff = bypass && !testing;
   const toggleBypass = () => !testing && setBypass(!bypass);
   const [library, setLibrary] = useState(saved.library);
+  const [removed, setRemoved] = useState(saved.removed);
+  // Where each channel's sound (and the mic's EQ) was before the last changes. For this run of the app only.
+  const [undoSteps, setUndoSteps] = useState<Record<string, UndoStep[]>>({});
+  const remember = (key: string, before: UndoStep["sound"], load = false) => setUndoSteps((old) => ({ ...old, [key]: pushUndo(old[key] ?? [], before, Date.now(), load) }));
+  /** The last preset deleted or replaced, and how to have it back. */
+  const [lost, setLost] = useState<{ text: string; restore(): void } | null>(null);
   const [assignments, setAssignments] = useState(saved.assignments);
   const [dialOn, setDialOn] = useState(saved.dial);
   const [headset, setHeadset] = useState<HeadsetState>();
@@ -115,8 +121,8 @@ export default function App(p: {
   }, [engine]);
 
   useEffect(
-    () => settings.save({ source, outputs, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, channels: mixer, balance, balanceWith, bypass, loud, library, assignments, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, mic }),
-    [source, outputs, running, autoSwitch, chosenOutput, hotkeysOn, mixer, balance, balanceWith, bypass, loud, library, assignments, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, mic],
+    () => settings.save({ source, outputs, removed, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, channels: mixer, balance, balanceWith, bypass, loud, library, assignments, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, mic }),
+    [source, outputs, removed, running, autoSwitch, chosenOutput, hotkeysOn, mixer, balance, balanceWith, bypass, loud, library, assignments, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, mic],
   );
 
   // The mic path follows its settings; the backend keeps it open and reopens it by itself.
@@ -327,11 +333,25 @@ export default function App(p: {
   const mainSound = (channels[0] && mixer[channels[0].key]) ?? DEFAULT_CHANNEL;
 
   /** An edit to the curve on the page. */
-  const applyPreset = (next: Preset) => editingChannel && setMixer({ ...mixer, [editingChannel.key]: { ...sound, preset: next, presetName: editedName(sound.presetName, next) } });
+  const applyPreset = (next: Preset) => {
+    if (!editingChannel) return;
+    remember(editingChannel.key, sound);
+    setMixer({ ...mixer, [editingChannel.key]: { ...sound, preset: next, presetName: editedName(sound.presetName, next) } });
+  };
+  /** Takes the last change to a channel's sound, or to the mic's EQ, back. */
+  const undo = (key: string) => {
+    const steps = undoSteps[key] ?? [];
+    const last = steps[steps.length - 1];
+    if (!last) return;
+    setUndoSteps({ ...undoSteps, [key]: steps.slice(0, -1) });
+    if (key === "mic") setMicSettings((m) => ({ ...m, eq: last.sound.preset }));
+    else setMixer((old) => ({ ...old, [key]: { ...(old[key] ?? DEFAULT_CHANNEL), ...last.sound } }));
+  };
 
   /** Loads a whole preset over a channel's sound, from anywhere. A curve tuned by hand and never saved goes into the presets first. */
   const loadPreset = (key: string, { name, preset }: NamedPreset, why = "unsaved", agent?: true) => {
     setLibrary((old) => keepUnsaved(old, mixer[key] ?? DEFAULT_CHANNEL, why));
+    remember(key, mixer[key] ?? DEFAULT_CHANNEL, true);
     setMixer((old) => ({ ...old, [key]: { ...(old[key] ?? DEFAULT_CHANNEL), presetName: name, preset, agent } }));
   };
   const viewRef = useRef(view);
@@ -376,6 +396,7 @@ export default function App(p: {
     followed.current = activeId;
     const result = followOutput(mixer, outputs.find((o) => o.id === activeId)?.presets, (name) => sounds.find((n) => n.name === name)?.preset ?? null, library);
     if (!result) return;
+    for (const key of Object.keys(result.channels)) if (result.channels[key] !== mixer[key]) remember(key, mixer[key] ?? DEFAULT_CHANNEL, true);
     setMixer(result.channels);
     setLibrary(result.library);
   }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -487,7 +508,7 @@ export default function App(p: {
       if (!editing) return false;
       if (name === null) return applyCorrection(editing.id, null), true;
       const entry = (await p.autoEq.index()).find((e) => e.name === name);
-      if (entry) applyCorrection(editing.id, { name: entry.name, preset: await engine.parsePreset(await p.autoEq.fetchPreset(entry)) });
+      if (entry) applyCorrection(editing.id, { name: entry.name, source: entry.source, path: entry.path, preset: await engine.parsePreset(await p.autoEq.fetchPreset(entry)) });
       return !!entry;
     },
     mic: async () => {
@@ -514,7 +535,7 @@ export default function App(p: {
   }, [p.agent, agentOn, agentToken]);
 
   const nameOf = (id: string) => shortName(devices.find((d) => d.id === id)?.name ?? outputs.find((o) => o.id === id)?.name ?? "Unknown device");
-  const statusHead = status.state === "running" ? (eqOff ? "Playing, EQ off" : "Playing on") : status.state === "reconnecting" ? "Reconnecting" : "Stopped";
+  const statusHead = status.state === "running" ? (eqOff ? "Playing, EQ off" : "Playing on") : status.state === "reconnecting" ? "Reconnecting" : "Playback stopped";
   const statusLine = status.state === "running" ? nameOf(status.output) : status.state === "reconnecting" ? status.error : !virtual ? "Finish setup" : outputs.length ? "Press Start in Devices" : "Pick your outputs to start";
   const battery = status.state === "running" && headset?.online && headset.battery !== null && headset.model && nameOf(status.output).includes(headset.model.replace(/ Wireless$/, "")) ? `Battery ${Math.round(headset.battery * 100)} %` : null;
   const micState = !mic.on ? "off" : micStatus.error ? "error" : "on";
@@ -561,7 +582,7 @@ export default function App(p: {
           {channels.map((c) =>
             navButton("channel", c.label, {
               current: view === "channel" && c === editingChannel,
-              detail: eqOff ? "EQ off" : (mixer[c.key] ?? DEFAULT_CHANNEL).presetName.replace(/ \(edited\)$/, "*"),
+              detail: mixer[c.key]?.muted ? "Muted" : eqOff ? "EQ off" : (mixer[c.key] ?? DEFAULT_CHANNEL).presetName.replace(/ \(edited\)$/, "*"),
               color: channelColor(c.key),
               onClick: () => openChannel(c.key),
             }),
@@ -582,13 +603,14 @@ export default function App(p: {
           <b>{statusLine}</b>
           {battery && <small>{battery}</small>}
         </button>
-        {mic.on && micStatus.error && (
-          <button className="status status-alert" onClick={() => setView("mic")} title={micStatus.error}>
+        {/* The voice has a state of its own: it goes out whether or not anything is playing. */}
+        {mic.on && cable && (
+          <button className={`status${micStatus.error ? " status-alert" : ""}`} onClick={() => setView("mic")} title={micStatus.error ?? `Going out as FreeSeries Mic: ${micName}`}>
             <span className="cap">
-              <span className="status-dot is-reconnecting" />
-              Mic off
+              <span className={`status-dot is-${micLive && !micStatus.error ? "running" : "reconnecting"}`} />
+              {micStatus.error ? "Mic failed" : micLive ? "Mic live" : "Mic starting"}
             </span>
-            <small>{micStatus.error}</small>
+            {micStatus.error ? <small>{micStatus.error}</small> : <b>{shortName(micName ?? "")}</b>}
           </button>
         )}
       </aside>
@@ -624,10 +646,41 @@ export default function App(p: {
                   setLibrary((old) => [...old, named]); // a file someone went to get is theirs to keep
                 }}
                 onSave={(name) => {
+                  const old = library.find((n) => n.name === name);
+                  // Saving an edit under its own name is what was asked for; only another sound's name takes something away.
+                  if (old && sound.presetName.replace(/ \(edited\)$/, "") !== name)
+                    setLost({
+                      text: `Replaced “${name}”.`,
+                      restore: () => {
+                        setLibrary((now) => now.map((n) => (n.name === name ? old : n)));
+                        setMixer((now) => ({ ...now, [editingChannel.key]: { ...now[editingChannel.key], presetName: sound.presetName, preset: sound.preset } }));
+                      },
+                    });
+                  else setLost(null);
                   setLibrary([...library.filter((n) => n.name !== name), { name, preset: sound.preset }]);
                   setMixer({ ...mixer, [editingChannel.key]: { ...sound, presetName: name, agent: undefined } });
                 }}
-                onDelete={(name) => setLibrary(library.filter((n) => n.name !== name))}
+                onDelete={(name) => {
+                  const old = library.find((n) => n.name === name);
+                  if (!old) return;
+                  const at = library.indexOf(old);
+                  const rules = outputs;
+                  setLibrary(library.filter((n) => n !== old));
+                  setOutputs(dropRules(outputs, name));
+                  setRemoved(dropRules(removed, name));
+                  setLost({
+                    text: `Deleted “${name}”.`,
+                    restore: () => {
+                      setLibrary((now) => [...now.slice(0, at), old, ...now.slice(at)]);
+                      setOutputs((now) => now.map((o) => ({ ...o, presets: rules.find((r) => r.id === o.id)?.presets ?? o.presets })));
+                    },
+                  });
+                }}
+                lost={lost}
+                onLost={(back) => {
+                  if (back) lost?.restore();
+                  setLost(null);
+                }}
                 onDevices={toDevices}
                 device={activeId ? { name: nameOf(activeId), rule: outputs.find((o) => o.id === activeId)?.presets?.[editingChannel.key] ?? null } : null}
                 onRule={(name) => activeId && setRule(activeId, editingChannel.key, name)}
@@ -699,7 +752,10 @@ export default function App(p: {
               accent={channelColor(editingChannel.key)}
               onPlay={(playing) => setComparison({ ...comparison, playing })}
               onReveal={() => setComparison({ ...comparison, revealed: true })}
-              onEnd={endComparison}
+              onEnd={(keep) => {
+                endComparison(keep);
+                setTimeout(() => document.querySelector<HTMLElement>(".preset-trigger")?.focus()); // the button pressed is gone
+              }}
             />
           ) : editing && editingChannel ? (
             <Equalizer
@@ -709,6 +765,8 @@ export default function App(p: {
               accent={channelColor(editingChannel.key)}
               morphKey={`${editingChannel.key}|${sound.presetName.replace(/ \(edited\)$/, "")}`}
               onPreset={applyPreset}
+              onUndo={undoSteps[editingChannel.key]?.length ? () => undo(editingChannel.key) : null}
+              muted={sound.muted ? { label: editingChannel.label, unmute: () => setMixer({ ...mixer, [editingChannel.key]: { ...sound, muted: false } }) } : undefined}
               spectrum={spectrum}
               onAnalysing={setAnalysing}
               onBrowsePresets={() => setPickerOpen(true)}
@@ -812,7 +870,12 @@ export default function App(p: {
             headsetAway={headsetAway}
             status={micStatus}
             level={p.mic.level}
-            onMic={setMicSettings}
+            onMic={(next) => {
+              if (next.eq !== mic.eq) remember("mic", { presetName: "", preset: mic.eq });
+              setMicSettings(next);
+            }}
+            onUndoEq={undoSteps.mic?.length ? () => undo("mic") : null}
+            listenOn={listening ? nameOf(listening) : null}
             onRefresh={() => {
               engine.listOutputs().then(setDevices);
               p.mic.listMics().then(setMics, () => {});
@@ -837,7 +900,12 @@ export default function App(p: {
             headsetAway={headsetAway}
             status={status}
             onSource={setSource}
-            onOutputs={setOutputs}
+            onOutputs={(next) => {
+              const change = changeOutputs(outputs, next, removed);
+              setOutputs(change.outputs);
+              setRemoved(change.removed);
+              if (next.length === 0) setRunning(false); // nothing left to play on
+            }}
             onRunning={(next) => {
               setRunning(next);
               if (next) setView("mixer"); // just started: see it play
@@ -847,7 +915,7 @@ export default function App(p: {
             setup={p.setup}
             autoEq={p.autoEq}
             onCorrection={applyCorrection}
-            onLoadAutoEq={async (id, entry) => applyCorrection(id, { name: entry.name, preset: await engine.parsePreset(await p.autoEq.fetchPreset(entry)) })}
+            onLoadAutoEq={async (id, entry) => applyCorrection(id, { name: entry.name, source: entry.source, path: entry.path, preset: await engine.parsePreset(await p.autoEq.fetchPreset(entry)) })}
             openCorrection={openCorrection}
             onRule={(id, key) => setRule(id, key, null)}
             onEarTest={() => setView("ear")}

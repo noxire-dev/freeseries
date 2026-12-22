@@ -271,3 +271,23 @@ A second panel (first-timer, Sonar user, keyboard user) got stuck on Chat being 
 - Checked on the mock (journeys `chat-first`, `balance-with`) and with a dry run of the script. Not tried on hardware: a real Chat install, and the dial against Chat.
 
 Open from that panel: the EQ has no undo, and headset settings are hard to find under Plugins.
+
+## Panel of the whole app (2026-12-22)
+
+Five simulated people on the mock backend: a first-timer who set it up from zero, a Sonar user rebuilding their setup, someone on calls all day, a keyboard-only user in the smallest window, an EQ hobbyist trying to lose work. Two would keep it installed (the first-timer, the Sonar user), none would drop what they use today.
+
+Fixed, each with a journey or a check that failed or was seen failing first:
+
+- Work could be lost. Saving under a name already in use replaced that preset without a word, and deleting one was final. Both now say so and offer Undo; a deleted preset takes its device rules along, and Undo brings them back. An edited preset of your own has "Save changes to".
+- The EQ, the mic's EQ included, has Undo: a button and Ctrl+Z, per channel, up to 100 steps, gone when the app closes. A drag is one step (`pushUndo`).
+- An output taken off the list keeps its correction, rules and ear test (`removed` in the settings) and gets them back when it is added again.
+- "Stopped" was the only status while the mic was live. The sidebar now shows the mic on its own, and says "Playback stopped" for the other. The Mic page says what apps hear while it is off, marks where normal speech should peak (-18 to -6 dBFS, a rule of thumb, not measured here), and "Hear yourself" needs an output.
+- Every measurement of a headphone model said "In use". The one picked is remembered by its path; corrections picked before today show none as in use until picked again.
+- A muted channel says so in the sidebar and on its page.
+- Typed values: "1.2k" and "2.5 kHz" work, Escape puts the old value back. The balance slider no longer sticks in the middle with the arrow keys.
+- Keyboard: the focus follows an app moved between channels and stays put after adding a device, deleting a preset, starting or ending a blind test. It is visible on app rows and number fields.
+- Settings says how to remove everything. The audio device is under Device Manager, not under Apps as the uninstaller's comment had it.
+
+Not a bug: "dropping an app on a channel's fader does nothing". The driver let go within a frame of arriving; held for 0.3 s the whole column takes it.
+
+Open: changing a preset from the Mixer leads to the channel's page and leaves you there; no EQ per game; no rename or paste for presets; Tab goes across the bands, not down one; the log is written for developers.

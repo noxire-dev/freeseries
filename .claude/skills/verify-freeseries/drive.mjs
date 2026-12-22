@@ -8,6 +8,7 @@
 // Steps (a selector may end in ::text to pick the element containing that text):
 //   go <path> | click <sel> | rclick <sel> | hover <sel> | drag <sel> >> <sel>
 //   type <text> | key <Name or Ctrl+Name> | shot <name>
+//   wait <ms> | value <sel> >> <text>  (what a field holds)
 //   see <sel> | gone <sel> | inview <sel>   (each waits up to 4 s, then fails)
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -141,6 +142,13 @@ const steps = {
     await sleep(350);
     const { result } = await send("Page.captureScreenshot", { format: "png" });
     writeFileSync(join(out, `${name}.png`), Buffer.from(result.data, "base64"));
+  },
+  wait: (ms) => sleep(Number(ms)),
+  async value(arg) {
+    const [sel, want] = arg.split(">>").map((s) => s.trim());
+    const now = () => js(`document.querySelector(${JSON.stringify(sel)})?.value`);
+    for (let i = 0; i < 40; i++) { if ((await now()) === want) return; await sleep(100); }
+    throw new Error(`${sel} holds "${await now()}", not "${want}"`);
   },
   see: (sel) => until(`never appeared: ${sel}`, () => box(sel)),
   gone: (sel) => until(`still there: ${sel}`, async () => !(await box(sel))),

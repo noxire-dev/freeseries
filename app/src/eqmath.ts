@@ -46,6 +46,12 @@ export function frequencies(count: number): number[] {
 
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+/** A typed value, in the shapes the fields show: "1200", "1.2k", "2.5 kHz", "−4.0 dB". Null: not a number (yet). */
+export function parseValue(text: string): number | null {
+  const found = text.trim().replace("\u2212", "-").replace(",", ".").match(/^([+-]?(?:\d+\.?\d*|\.\d+))\s*(k)?\s*(?:hz|db)?$/i);
+  return found ? Number((Number(found[1]) * (found[2] ? 1000 : 1)).toFixed(4)) : null;
+}
+
 export function formatHz(hz: number): string {
   return hz >= 1000 ? `${(hz / 1000).toFixed(hz >= 10000 ? 1 : 2).replace(/\.?0+$/, "")} kHz` : `${Math.round(hz)} Hz`;
 }

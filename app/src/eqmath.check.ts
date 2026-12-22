@@ -1,6 +1,6 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
-import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb } from "./eqmath.ts";
-import { FLAT, editedName, followOutput, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
+import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb, parseValue } from "./eqmath.ts";
+import { FLAT, changeOutputs, dropRules, editedName, followOutput, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
 import { adoptRenamed, balanceChannel, pickMic, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
 import { migrateMic } from "./store.ts";
@@ -253,6 +253,36 @@ if (stray([]) || stray(["media"]) || stray(["game"], ["media"]) || stray(["headp
   if (other("chat", main) !== undefined) throw new Error("nothing to balance against");
 }
 console.log("devices ok");
+
+// Typed values: what a field shows can be typed back into it, and nonsense changes nothing.
+for (const [text, want] of [["1200", 1200], ["1.2k", 1200], ["1,5 kHz", 1500], ["2.5 kHz", 2500], ["110 Hz", 110], ["\u22124.0 dB", -4], ["+3dB", 3], [".5", 0.5], ["5.", 5], ["", null], ["-", null], ["abc", null], ["1.2.3", null], ["3 dogs", null]] as const)
+  if (parseValue(text) !== want) throw new Error(`parseValue(${JSON.stringify(text)}) = ${parseValue(text)}`);
+
+// Undo: a drag is one step, two separate edits are two, a loaded preset is always its own.
+{
+  const sound = (n: number) => ({ presetName: `s${n}`, preset: { preampDb: n, bands: [] } });
+  let steps = pushUndo([], sound(1), 1000);
+  steps = pushUndo(pushUndo(steps, sound(2), 1100), sound(3), 1700); // each within a moment of the one before
+  if (steps.length !== 1 || steps[0].sound.presetName !== "s1") throw new Error("a drag undoes to where it began");
+  steps = pushUndo(steps, sound(4), 5000);
+  steps = pushUndo(steps, sound(5), 5100, true);
+  if (steps.map((s) => s.sound.presetName).join() !== "s1,s4,s5") throw new Error("separate edits");
+  if (pushUndo(steps, sound(6), 5200).length !== 4) throw new Error("an edit right after a load must not swallow the load");
+}
+
+// An output taken off the list keeps its correction, rules and ear test for when it comes back, also under a new id.
+{
+  const headset = { id: "a", name: "Headphones (7- Arctis)", correction: { name: "Arctis", preset: FLAT }, presets: { main: "Mine" } };
+  const other = { id: "b", name: "Speakers" };
+  const gone = changeOutputs([headset, other], [other], []);
+  if (gone.outputs.length !== 1 || gone.removed[0]?.id !== "a") throw new Error("remembers what was removed");
+  const back = changeOutputs(gone.outputs, [other, { id: "c", name: "Headphones (8- Arctis)" }], gone.removed);
+  if (back.outputs[1].id !== "c" || back.outputs[1].correction?.name !== "Arctis" || back.outputs[1].presets?.main !== "Mine" || back.removed.length) throw new Error("gets it back");
+  if (changeOutputs([other], [], []).removed.length) throw new Error("nothing set up, nothing to remember");
+  if (changeOutputs([headset, other], [other, headset], []).removed.length) throw new Error("a new order removes nothing");
+  if (dropRules([headset, other], "Mine")[0].presets?.main !== undefined || dropRules([headset], "Yours")[0].presets?.main !== "Mine") throw new Error("a deleted preset takes its rules along");
+}
+console.log("edits ok");
 
 // Ear test: ISO 226 says a typical ear needs more level in the bass at 60 phon; the staircase closes in
 // on the level that sounds the same, a "same" ends a band at once, and a flat result makes a flat preset.

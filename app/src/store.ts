@@ -1,6 +1,6 @@
 import type { Preset } from "./api";
 import { BUILTIN } from "./builtin.ts";
-import { isBroadcast } from "./devices.ts";
+import { isBroadcast, sameDevice } from "./devices.ts";
 import type { ExtraChannel } from "./devices.ts";
 import type { EarPoint } from "./eartest.ts";
 import { DEFAULT_SCREEN } from "./screen.ts";
@@ -18,12 +18,15 @@ export interface SavedOutput {
   id: string;
   name: string;
   /** Headphone correction (AutoEq). */
-  correction?: NamedPreset | null;
+  correction?: Correction | null;
   /** Optional rules: a preset name per channel key, loaded whenever this output starts playing. */
   presets?: Record<string, string>;
   /** The last ear test on this output: when, with which correction on, and what it found. */
   earTest?: { date: string; correction: string | null; points: EarPoint[] };
 }
+
+/** Several people measured the same model: `source` and `path` say which measurement this is. Missing before 2026-12-22. */
+export type Correction = NamedPreset & { source?: string; path?: string };
 
 /** The microphone path: which mic, whether it runs, and whether its background noise is removed. */
 export interface SavedMic {
@@ -61,6 +64,8 @@ export interface Saved {
   source: string | null;
   /** Most preferred first. */
   outputs: SavedOutput[];
+  /** Outputs taken off the list that had something set up, so adding one again brings it back. */
+  removed: SavedOutput[];
   running: boolean;
   /** Move between outputs by itself. Off: only the first output is ever used. */
   autoSwitch: boolean;
@@ -99,7 +104,7 @@ export interface SettingsStore {
   save(saved: Saved): void;
 }
 
-const EMPTY: Saved = { source: null, outputs: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
+const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {
@@ -147,6 +152,37 @@ export function freeName(library: NamedPreset[], name: string): string {
   for (let i = 2; reservedName(free) || library.some((n) => n.name === free); i++) free = `${name.replace(/ \(edited\)$/, "")} ${i}`;
   return free;
 }
+
+/** A sound to go back to. */
+export type UndoStep = { sound: Pick<SavedChannel, "presetName" | "preset" | "agent">; at: number; load: boolean };
+const GESTURE_MS = 700;
+
+/**
+ * The undo steps with the sound from before a change added. Edits that follow each other within a moment (a drag, a
+ * held arrow key) are one step, back to where it began. Loading a preset is always a step of its own.
+ */
+export function pushUndo(steps: UndoStep[], sound: UndoStep["sound"], now: number, load = false): UndoStep[] {
+  const last = steps[steps.length - 1];
+  if (last && !load && !last.load && now - last.at < GESTURE_MS) return [...steps.slice(0, -1), { ...last, at: now }];
+  return [...steps.slice(-99), { sound: { presetName: sound.presetName, preset: sound.preset, agent: sound.agent }, at: now, load }];
+}
+
+/** The list of outputs after the user changed it. What a removed one had set up is kept, and comes back with it. */
+export function changeOutputs(old: SavedOutput[], next: SavedOutput[], removed: SavedOutput[]): { outputs: SavedOutput[]; removed: SavedOutput[] } {
+  const gone = old.filter((o) => !next.some((n) => n.id === o.id) && (o.correction || o.earTest || Object.keys(o.presets ?? {}).length > 0));
+  let kept = [...removed.filter((r) => !gone.some((g) => sameDevice(g.name, r.name))), ...gone];
+  const outputs = next.map((n) => {
+    const before = old.some((o) => o.id === n.id) ? undefined : (kept.find((r) => r.id === n.id) ?? kept.find((r) => sameDevice(r.name, n.name)));
+    if (!before) return n;
+    kept = kept.filter((r) => r !== before);
+    return { ...before, id: n.id, name: n.name };
+  });
+  return { outputs, removed: kept };
+}
+
+/** The outputs without the rules that load a preset which is being deleted. */
+export const dropRules = (outputs: SavedOutput[], name: string): SavedOutput[] =>
+  outputs.map((o) => (Object.values(o.presets ?? {}).includes(name) ? { ...o, presets: Object.fromEntries(Object.entries(o.presets!).filter(([, n]) => n !== name)) } : o));
 
 /** Until 2026-12-19 a preset could be saved as "Footsteps" and then never be found behind the built-in one. */
 export const ownNames = (library: NamedPreset[]) => library.map((n) => (reservedName(n.name) ? { ...n, name: freeName(library, n.name) } : n));
