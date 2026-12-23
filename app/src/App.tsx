@@ -7,7 +7,7 @@ import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
 import { useScreen } from "./screen";
 import type { AgentHost } from "./agent";
-import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followOutput, freeName, keepUnsaved, pushUndo } from "./store";
+import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, openNow, freeName, keepUnsaved, pushUndo } from "./store";
 import type { NamedPreset, SavedMic, SavedOutput, SettingsStore, UndoStep } from "./store";
 import { levelMatch } from "./eqmath";
 import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
@@ -63,11 +63,12 @@ export default function App(p: {
   const [balance, setBalance] = useState(saved.balance);
   const [balanceWith, setBalanceWith] = useState(saved.balanceWith);
   const [editingKey, setEditingKey] = useState("main");
-  const [pickerOpen, setPickerOpen] = useState(false);
+  /** The channel whose preset menu is open. */
+  const [pickerOpen, setPickerOpen] = useState<string | null>(null);
   // A blind A/B on one channel: two presets in a random order, the louder one turned down to match.
   // The channel's own sound is untouched underneath, so ending the test without keeping one puts it back.
   const [comparison, setComparison] = useState<{ channel: string; presets: [NamedPreset, NamedPreset]; playing: 0 | 1; revealed: boolean } | null>(null);
-  useEffect(() => void (view !== "channel" && setPickerOpen(false)), [view]);
+  useEffect(() => void (view !== "channel" && view !== "mixer" && setPickerOpen(null)), [view]);
   // Leaving the channel ends its test: a way in has a way out, and nothing keeps playing a preset nobody sees.
   useEffect(() => setComparison((c) => (c && (view !== "channel" || c.channel !== editingKey) ? null : c)), [view, editingKey]);
   // Which output's correction the Devices page should open with, when another page sends people there.
@@ -88,6 +89,10 @@ export default function App(p: {
   /** The last preset deleted or replaced, and how to have it back. */
   const [lost, setLost] = useState<{ text: string; restore(): void } | null>(null);
   const [assignments, setAssignments] = useState(saved.assignments);
+  const [appPresets, setAppPresets] = useState(saved.appPresets);
+  const [held, setHeld] = useState(saved.held);
+  /** The apps with an audio session, by name. Null: audio is stopped, so nobody is looking. */
+  const [openApps, setOpenApps] = useState<string[] | null>(null);
   const [dialOn, setDialOn] = useState(saved.dial);
   const [headset, setHeadset] = useState<HeadsetState>();
   const [features, setFeatures] = useState<HeadsetFeatures | null>(null);
@@ -121,8 +126,8 @@ export default function App(p: {
   }, [engine]);
 
   useEffect(
-    () => settings.save({ source, outputs, removed, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, channels: mixer, balance, balanceWith, bypass, loud, library, assignments, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, mic }),
-    [source, outputs, removed, running, autoSwitch, chosenOutput, hotkeysOn, mixer, balance, balanceWith, bypass, loud, library, assignments, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, mic],
+    () => settings.save({ source, outputs, removed, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, channels: mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, mic }),
+    [source, outputs, removed, running, autoSwitch, chosenOutput, hotkeysOn, mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, mic],
   );
 
   // The mic path follows its settings; the backend keeps it open and reopens it by itself.
@@ -251,10 +256,15 @@ export default function App(p: {
   placing.current.assignments = assignments;
   placing.current.channels = channels;
   const audioOn = status.state === "running";
+  const seenApps = useRef<Record<string, number>>({});
   useEffect(() => {
-    if (!audioOn) return;
+    if (!audioOn) return setOpenApps(null);
+    let live = true;
     const place = async () => {
-      const found = await p.apps.list().catch(() => []);
+      const found = await p.apps.list().catch(() => null);
+      if (!found || !live) return; // no answer is not the same as every app having closed
+      seenApps.current = openNow(seenApps.current, found.map((a) => a.name));
+      setOpenApps(unchanged<string[] | null>(Object.keys(seenApps.current)));
       const now = placing.current;
       const extra = now.channels.slice(1);
       // Pins from before FreeSeries kept track (or made in Windows' own volume mixer) are taken over once.
@@ -271,7 +281,10 @@ export default function App(p: {
     };
     place();
     const poll = setInterval(place, 5000);
-    return () => clearInterval(poll);
+    return () => {
+      live = false;
+      clearInterval(poll);
+    };
   }, [p.apps, audioOn]);
 
   // The headset's own dial is the balance, for as long as there is a second channel to balance against.
@@ -361,7 +374,7 @@ export default function App(p: {
 
   const startComparison = (channel: string, a: NamedPreset, b: NamedPreset) => {
     const presets: [NamedPreset, NamedPreset] = Math.random() < 0.5 ? [a, b] : [b, a];
-    setPickerOpen(false);
+    setPickerOpen(null);
     setEditingKey(channel);
     setView("channel");
     setComparison({ channel, presets, playing: 0, revealed: false });
@@ -388,18 +401,36 @@ export default function App(p: {
       }),
     );
 
+  const findPreset = (name: string) => sounds.find((n) => n.name === name)?.preset ?? null;
+  /** Takes over the channels a rule changed. Undo takes that back like any other load. */
+  const follow = (next: { channels: typeof mixer; library: NamedPreset[]; held: typeof held }) => {
+    for (const key of Object.keys(next.channels)) if (next.channels[key] !== mixer[key]) remember(key, mixer[key] ?? DEFAULT_CHANNEL, true);
+    setMixer(next.channels);
+    setLibrary(next.library);
+    setHeld(next.held);
+  };
+
   // Presets that follow the output: when another output starts playing, its rules load their presets.
   // Only on a real change of output, so a reconnect to the same one doesn't undo an edit.
   const followed = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!activeId || activeId === followed.current) return;
     followed.current = activeId;
-    const result = followOutput(mixer, outputs.find((o) => o.id === activeId)?.presets, (name) => sounds.find((n) => n.name === name)?.preset ?? null, library);
-    if (!result) return;
-    for (const key of Object.keys(result.channels)) if (result.channels[key] !== mixer[key]) remember(key, mixer[key] ?? DEFAULT_CHANNEL, true);
-    setMixer(result.channels);
-    setLibrary(result.library);
+    const result = followOutput(mixer, outputs.find((o) => o.id === activeId)?.presets, findPreset, library, held);
+    if (result) follow(result);
   }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Everything plays into the first channel unless it was put on another one that exists. */
+  const channelOfApp = (app: string) => channels.slice(1).find((c) => c.key === assignments[app])?.key ?? "main";
+  /** The preset an app loads into its channel while it is open. Null removes the rule. */
+  const setAppRule = (app: string, name: string | null) => setAppPresets(({ [app]: _, ...rest }) => (name === null ? rest : { ...rest, [app]: name }));
+  // Presets that follow an app. Not during a blind test: they load when it ends.
+  const layout = channels.map((c) => c.key).join();
+  useEffect(() => {
+    if (!openApps || testing || !layout) return;
+    const result = followApps(mixer, held, openApps, appPresets, channelOfApp, findPreset, library);
+    if (result) follow(result);
+  }, [openApps, appPresets, assignments, testing, layout]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const applyCorrection = (outputId: string, correction: SavedOutput["correction"]) => {
     setOutputs(outputs.map((o) => (o.id === outputId ? { ...o, correction } : o)));
@@ -474,13 +505,15 @@ export default function App(p: {
             }
           : null,
       presets: sounds.map((n) => n.name),
+      apps: [...new Set([...(openApps ?? []), ...Object.keys(appPresets)])].map((app) => ({ name: app, open: openApps?.includes(app) ?? false, channel: channels.find((c) => c.key === channelOfApp(app))?.label ?? "", preset: appPresets[app] ?? null })),
       comparison: comparison && { channel: comparison.channel, playing: comparison.playing ? 2 : 1, revealed: comparison.revealed },
     }),
-    preset: (name) => sounds.find((n) => n.name === name)?.preset ?? null,
+    preset: findPreset,
     startComparison,
     openEarTest: () => setView("ear"),
     endComparison: (keep) => endComparison(keep === null ? null : keep === 1 ? 0 : 1),
     setDevicePreset: (key, name) => activeId && setRule(activeId, key, name),
+    setAppPreset: setAppRule,
     saveCurve: (name, preset) => setLibrary((old) => [...old.filter((n) => n.name !== name), { name, preset }]),
     setSound: (key, name, preset) => loadPreset(key, { name, preset }, "before agent", true),
     usePreset: (key, name) => {
@@ -547,6 +580,81 @@ export default function App(p: {
     setOpenCorrection(editing?.id);
     setView("devices");
   };
+  /** The preset menu of a channel: the same one on its page and, as `strip`, in the Mixer. */
+  const presetPicker = (channel: { key: string; label: string }, strip = false) => {
+    const { key } = channel;
+    const sound = mixer[key] ?? DEFAULT_CHANNEL;
+    return (
+      <PresetPicker
+        label={channel.label}
+        strip={strip}
+        open={pickerOpen === key}
+        onOpen={(open) => setPickerOpen(open ? key : null)}
+        builtin={BUILTIN}
+        library={library}
+        current={sound.presetName}
+        sound={sound.preset}
+        onLoad={(named) => loadPreset(key, named)}
+        onFlat={() => loadPreset(key, { name: "Flat", preset: FLAT })}
+        onImport={async (name, text) => {
+          const preset = await engine.parsePreset(text);
+          const named = { name: freeName(library, name), preset };
+          loadPreset(key, named);
+          setLibrary((old) => [...old, named]); // a file someone went to get is theirs to keep
+        }}
+        onSave={(name) => {
+          const old = library.find((n) => n.name === name);
+          // Saving an edit under its own name is what was asked for; only another sound's name takes something away.
+          if (old && sound.presetName.replace(/ \(edited\)$/, "") !== name)
+            setLost({
+              text: `Replaced “${name}”.`,
+              restore: () => {
+                setLibrary((now) => now.map((n) => (n.name === name ? old : n)));
+                setMixer((now) => ({ ...now, [key]: { ...now[key], presetName: sound.presetName, preset: sound.preset } }));
+              },
+            });
+          else setLost(null);
+          setLibrary([...library.filter((n) => n.name !== name), { name, preset: sound.preset }]);
+          setMixer({ ...mixer, [key]: { ...sound, presetName: name, agent: undefined } });
+        }}
+        onDelete={(name) => {
+          const old = library.find((n) => n.name === name);
+          if (!old) return;
+          const at = library.indexOf(old);
+          const rules = outputs;
+          const appRules = appPresets;
+          setLibrary(library.filter((n) => n !== old));
+          setOutputs(dropRules(outputs, name));
+          setRemoved(dropRules(removed, name));
+          setAppPresets(Object.fromEntries(Object.entries(appPresets).filter(([, n]) => n !== name)));
+          setLost({
+            text: `Deleted “${name}”.`,
+            restore: () => {
+              setLibrary((now) => [...now.slice(0, at), old, ...now.slice(at)]);
+              setOutputs((now) => now.map((o) => ({ ...o, presets: rules.find((r) => r.id === o.id)?.presets ?? o.presets })));
+              setAppPresets((now) => ({ ...appRules, ...now }));
+              setHeld(held); // a game open now still goes back to the sound from before it
+            },
+          });
+        }}
+        lost={lost}
+        onLost={(back) => {
+          if (back) lost?.restore();
+          setLost(null);
+        }}
+        onDevices={toDevices}
+        device={activeId ? { name: nameOf(activeId), rule: outputs.find((o) => o.id === activeId)?.presets?.[key] ?? null } : null}
+        onRule={(name) => activeId && setRule(activeId, key, name)}
+        apps={{
+          open: openApps && openApps.filter((app) => channelOfApp(app) === key),
+          rules: Object.entries(appPresets).filter(([app]) => channelOfApp(app) === key),
+        }}
+        onAppRule={setAppRule}
+        onCompare={(a, b) => startComparison(key, a, b)}
+      />
+    );
+  };
+
   const navButton = (to: View, label: React.ReactNode, extra?: { current?: boolean; detail?: string; color?: string; icon?: keyof typeof NAV_ICONS; onClick?(): void }) => (
     <button
       key={typeof label === "string" ? label : to}
@@ -630,62 +738,7 @@ export default function App(p: {
           {/* Nothing here during a blind test: a preset, bypass or level change would spoil it. */}
           {view === "channel" && editingChannel && !comparison && (
             <>
-              <PresetPicker
-                open={pickerOpen}
-                onOpen={setPickerOpen}
-                builtin={BUILTIN}
-                library={library}
-                current={sound.presetName}
-                sound={sound.preset}
-                onLoad={(named) => loadPreset(editingChannel.key, named)}
-                onFlat={() => loadPreset(editingChannel.key, { name: "Flat", preset: FLAT })}
-                onImport={async (name, text) => {
-                  const preset = await engine.parsePreset(text);
-                  const named = { name: freeName(library, name), preset };
-                  loadPreset(editingChannel.key, named);
-                  setLibrary((old) => [...old, named]); // a file someone went to get is theirs to keep
-                }}
-                onSave={(name) => {
-                  const old = library.find((n) => n.name === name);
-                  // Saving an edit under its own name is what was asked for; only another sound's name takes something away.
-                  if (old && sound.presetName.replace(/ \(edited\)$/, "") !== name)
-                    setLost({
-                      text: `Replaced “${name}”.`,
-                      restore: () => {
-                        setLibrary((now) => now.map((n) => (n.name === name ? old : n)));
-                        setMixer((now) => ({ ...now, [editingChannel.key]: { ...now[editingChannel.key], presetName: sound.presetName, preset: sound.preset } }));
-                      },
-                    });
-                  else setLost(null);
-                  setLibrary([...library.filter((n) => n.name !== name), { name, preset: sound.preset }]);
-                  setMixer({ ...mixer, [editingChannel.key]: { ...sound, presetName: name, agent: undefined } });
-                }}
-                onDelete={(name) => {
-                  const old = library.find((n) => n.name === name);
-                  if (!old) return;
-                  const at = library.indexOf(old);
-                  const rules = outputs;
-                  setLibrary(library.filter((n) => n !== old));
-                  setOutputs(dropRules(outputs, name));
-                  setRemoved(dropRules(removed, name));
-                  setLost({
-                    text: `Deleted “${name}”.`,
-                    restore: () => {
-                      setLibrary((now) => [...now.slice(0, at), old, ...now.slice(at)]);
-                      setOutputs((now) => now.map((o) => ({ ...o, presets: rules.find((r) => r.id === o.id)?.presets ?? o.presets })));
-                    },
-                  });
-                }}
-                lost={lost}
-                onLost={(back) => {
-                  if (back) lost?.restore();
-                  setLost(null);
-                }}
-                onDevices={toDevices}
-                device={activeId ? { name: nameOf(activeId), rule: outputs.find((o) => o.id === activeId)?.presets?.[editingChannel.key] ?? null } : null}
-                onRule={(name) => activeId && setRule(activeId, editingChannel.key, name)}
-                onCompare={(a, b) => startComparison(editingChannel.key, a, b)}
-              />
+              {presetPicker(editingChannel)}
               <span className="toolbar-scope">All channels</span>
               <div className="segmented" role="radiogroup" aria-label="EQ, every channel" title="Every channel: the EQ and the headphone correction">
                 {[false, true].map((off) => (
@@ -769,7 +822,7 @@ export default function App(p: {
               muted={sound.muted ? { label: editingChannel.label, unmute: () => setMixer({ ...mixer, [editingChannel.key]: { ...sound, muted: false } }) } : undefined}
               spectrum={spectrum}
               onAnalysing={setAnalysing}
-              onBrowsePresets={() => setPickerOpen(true)}
+              onBrowsePresets={() => setPickerOpen(editingChannel.key)}
               loud={loud}
               onLoud={() => {
                 setLoud(true);
@@ -804,10 +857,8 @@ export default function App(p: {
             onChannel={(key, next) => setMixer({ ...mixer, [key]: next })}
             onAssign={(name, key) => setAssignments(({ [name]: _, ...rest }) => (key === "main" ? rest : { ...rest, [name]: key }))}
             onEdit={openChannel}
-            onPick={(key) => {
-              openChannel(key);
-              setPickerOpen(true);
-            }}
+            presetPicker={(channel) => presetPicker(channel, true)}
+            appPresets={appPresets}
             onOutput={toDevices}
             onRefresh={() => engine.listOutputs().then(setDevices)}
           />
@@ -939,7 +990,7 @@ export default function App(p: {
             channel={editingChannel ? { label: editingChannel.label, preset: sound.presetName } : null}
             onPresets={() => {
               setView("channel");
-              setPickerOpen(true);
+              setPickerOpen(editingChannel?.key ?? null);
             }}
           />
         )}

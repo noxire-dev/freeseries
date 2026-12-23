@@ -9,7 +9,8 @@ The EQ sits after Dolby Atmos for Headphones or DTS Headphone:X, so you keep the
 ## What it does
 
 - **Parametric EQ** on everything you hear, drawn and dragged on a live spectrum: peak and shelf bands, preamp, a peak limiter. One switch bypasses it on every channel. "Loud" plays boosted presets at full level instead of turned down by their preamp. Import and export are Equalizer APO text, so Peace and AutoEq presets load unchanged.
-- **Presets** sit in a menu beside the channel's name: built-ins, yours, import, blind comparison. A curve you tuned and never saved is kept under a name of its own when something loads over it.
+- **Presets** sit in a menu on the channel's page and in its Mixer strip: built-ins, yours, import, blind comparison. A curve you tuned and never saved is kept under a name of its own when something loads over it.
+- **An EQ per game**: tie a preset to an app. It loads when the app opens, and the channel goes back to the sound it had when the app closes.
 - **Mixer**: Game, Media and Chat channels, each with its own volume and EQ. Drag Discord onto Chat and Spotify onto Media; FreeSeries pins them there and puts them back after a restart. The volume keys, the taskbar slider and mute move everything FreeSeries plays, because they act on FreeSeries Main, the Windows default; a channel's own slider in the Windows mixer moves that channel alone.
 - **Headphone correction** per output from the AutoEq database, downloaded when you pick your model. Your presets sit on top of it.
 - **Outputs that follow you**: an ordered list of headphones and speakers. Headset off, audio moves to the monitor and its EQ; headset back, audio moves back. An output can also load a preset of its own into a channel whenever it starts playing ("On this device" in the preset menu).

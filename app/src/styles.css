@@ -1066,6 +1066,11 @@ select.cell {
   min-width: 0;
 }
 
+/* On the window, not in the strip: a strip is narrower than the menu and cuts off what hangs out of it. */
+.picker-anchor.is-strip .popover {
+  position: fixed;
+}
+
 .preset-trigger {
   max-width: min(340px, 100%);
   padding: 0 10px 0 12px;
@@ -1370,6 +1375,41 @@ select.cell {
 
 .device-rule.is-disabled .row-title {
   color: var(--faint);
+}
+
+.app-rules {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.app-rules li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+}
+
+.app-rules .row-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-rule-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  gap: 8px;
+}
+
+.app-rule-form .button {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .popover .device-rule + .hint {
@@ -1826,6 +1866,30 @@ select.cell {
   border-radius: var(--r-control);
   background: var(--raise);
   cursor: grab;
+}
+
+/* A preset of its own: said under the name, so the name keeps its room. */
+.app.has-preset {
+  flex-wrap: wrap;
+  height: auto;
+  padding-block: 4px;
+  row-gap: 0;
+}
+
+.app-preset {
+  flex-basis: 100%;
+  padding-left: 28px; /* the icon and its gap: under the name */
+  line-height: 1.3;
+  order: 1; /* under the name and the grip */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.app-preset + .app-stray {
+  order: 2;
 }
 
 /* It plays into another channel than the one it sits in: the app's own output setting won. */

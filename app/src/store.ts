@@ -85,6 +85,10 @@ export interface Saved {
   library: NamedPreset[];
   /** Which channel an app belongs on, by app name. Apps on the main channel aren't listed: that is where everything plays anyway. */
   assignments: Record<string, string>;
+  /** A preset per app name, loaded into the app's channel while the app is open. */
+  appPresets: Record<string, string>;
+  /** The apps whose preset is loaded right now, per channel, and what to go back to when they close. */
+  held: Record<string, Hold[]>;
   /** The headset's ChatMix dial sets the balance. */
   dial: boolean;
   /** Show the balance on the headset's display while the dial turns. */
@@ -104,7 +108,7 @@ export interface SettingsStore {
   save(saved: Saved): void;
 }
 
-const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
+const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, appPresets: {}, held: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {
@@ -202,21 +206,112 @@ export function keepUnsaved(library: NamedPreset[], channel: SavedChannel, why: 
   return [...library, { name, preset: channel.preset }];
 }
 
+const baseName = (presetName: string) => presetName.replace(/ \(edited\)$/, "");
+type Find = (name: string) => Preset | null;
+const presetFor = (name: string | undefined, find: Find) => (name === "Flat" ? FLAT : name === undefined ? null : find(name));
+
 /**
  * The channels after an output with rules starts playing, and the library with the unsaved curves
  * that had to be kept first. Null: nothing changes. A channel already on the rule's preset, edited or not,
- * is left alone, and a rule naming a preset that is gone is skipped.
+ * is left alone, and a rule naming a preset that is gone is skipped. While an app's preset is on a channel
+ * it stays, and the output's becomes the sound to go back to.
  */
-export function followOutput(channels: Record<string, SavedChannel>, rules: Record<string, string> | undefined, find: (name: string) => Preset | null, library: NamedPreset[]): { channels: Record<string, SavedChannel>; library: NamedPreset[] } | null {
+export function followOutput(channels: Record<string, SavedChannel>, rules: Record<string, string> | undefined, find: Find, library: NamedPreset[], held: Record<string, Hold[]> = {}): { channels: Record<string, SavedChannel>; library: NamedPreset[]; held: Record<string, Hold[]> } | null {
   const next = { ...channels };
+  const holds = { ...held };
+  let changed = false;
   for (const [key, name] of Object.entries(rules ?? {})) {
     const channel = channels[key] ?? DEFAULT_CHANNEL;
-    const preset = name === "Flat" ? FLAT : find(name);
-    if (!preset || channel.presetName.replace(/ \(edited\)$/, "") === name) continue;
-    library = keepUnsaved(library, channel, "before switching output");
-    next[key] = { volume: channel.volume, muted: channel.muted, presetName: name, preset };
+    const stack = held[key] ?? [];
+    const under = stack.length > 0 && baseName(channel.presetName) === stack[stack.length - 1].preset;
+    const sound = under ? { ...channel, agent: undefined, ...stack[0].before } : channel;
+    const preset = presetFor(name, find);
+    if (!preset || baseName(sound.presetName) === name) continue;
+    library = keepUnsaved(library, sound, "before switching output");
+    if (under) holds[key] = [{ ...stack[0], before: { presetName: name, preset } }, ...stack.slice(1)];
+    else next[key] = { volume: channel.volume, muted: channel.muted, presetName: name, preset };
+    changed = true;
   }
-  return Object.keys(next).some((k) => next[k] !== channels[k]) ? { channels: next, library } : null;
+  return changed ? { channels: next, library, held: holds } : null;
+}
+
+/** An open app whose preset was loaded into a channel, and the sound that was there before it. */
+export interface Hold {
+  app: string;
+  preset: string;
+  before: UndoStep["sound"];
+}
+
+/**
+ * The channels after apps with a preset of their own opened or closed. Opening one loads its preset, closing it
+ * brings back the sound from before, unless something else was picked meanwhile. With several open on a channel
+ * the one opened last wins. `held` lists them per channel in that order, and is saved: a game that closes while
+ * FreeSeries is off still gives its channel back. Null: nothing changes.
+ */
+export function followApps(
+  channels: Record<string, SavedChannel>,
+  held: Record<string, Hold[]>,
+  open: string[],
+  rules: Record<string, string>,
+  channelOf: (app: string) => string,
+  find: Find,
+  library: NamedPreset[],
+): { channels: Record<string, SavedChannel>; held: Record<string, Hold[]>; library: NamedPreset[] } | null {
+  const next = { ...channels };
+  const holds: Record<string, Hold[]> = {};
+  let changed = false;
+  for (const key of new Set([...Object.keys(held), ...open.map(channelOf)])) {
+    let channel = channels[key] ?? DEFAULT_CHANNEL;
+    const load = (sound: Hold["before"], why: string) => {
+      library = keepUnsaved(library, channel, why);
+      channel = { volume: channel.volume, muted: channel.muted, ...sound };
+    };
+    const here = open.filter((app) => channelOf(app) === key);
+    const stack = [...(held[key] ?? [])];
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const hold = stack[i];
+      const above = stack[i + 1];
+      const now = above ? above.before : channel;
+      const inEffect = baseName(now.presetName) === hold.preset;
+      const preset = presetFor(rules[hold.app], find);
+      const isOpen = here.includes(hold.app);
+      if (isOpen && preset && rules[hold.app] === hold.preset) continue;
+      changed = true;
+      if (isOpen && preset) {
+        // Its rule names another preset now.
+        const sound = { presetName: rules[hold.app], preset };
+        if (above && inEffect) stack[i + 1] = { ...above, before: sound };
+        else if (!above && baseName(channel.presetName) !== sound.presetName) load(sound, "before app opened");
+        stack[i] = { ...hold, preset: sound.presetName };
+        continue;
+      }
+      // Closed, or moved to another channel. An app that only lost its rule leaves the sound as it is.
+      if (!isOpen && inEffect && baseName(hold.before.presetName) !== hold.preset) {
+        if (above) stack[i + 1] = { ...above, before: hold.before };
+        else load(hold.before, "before app closed");
+      }
+      stack.splice(i, 1);
+    }
+    for (const app of here) {
+      const preset = presetFor(rules[app], find);
+      if (!preset || stack.some((h) => h.app === app)) continue;
+      changed = true;
+      stack.push({ app, preset: rules[app], before: { presetName: channel.presetName, preset: channel.preset, agent: channel.agent } });
+      if (baseName(channel.presetName) !== rules[app]) load({ presetName: rules[app], preset }, "before app opened");
+    }
+    if (stack.length) holds[key] = stack;
+    if (channel !== (channels[key] ?? DEFAULT_CHANNEL)) next[key] = channel;
+  }
+  return changed ? { channels: next, held: holds, library } : null;
+}
+
+/**
+ * Which apps count as open, with how often each was missed: listed now, or missing from the last look only.
+ * A game drops its audio for a moment when the device changes, and that isn't closing it.
+ */
+export function openNow(seen: Record<string, number>, listed: string[]): Record<string, number> {
+  const missed = Object.entries(seen).flatMap(([app, times]) => (times < 1 && !listed.includes(app) ? [[app, times + 1] as const] : []));
+  return Object.fromEntries([...missed, ...listed.map((app) => [app, 0] as const)]);
 }
 
 /** Mic settings from older versions. 0.3.x had a switch for the noise, and until 2026-12-19 there was one mic, not a list. */

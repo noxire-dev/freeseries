@@ -482,7 +482,10 @@ export function mockApps(): AppsApi {
     { pid: 301, name: "Spotify", path: "", device: null, playing: [] },
     { pid: 401, name: "VALORANT-Win64-Shipping", path: "", device: null, playing: [] },
   ];
-  return { list: async () => apps.map((a) => ({ ...a })), assign: async (pid, device) => void (apps.find((a) => a.pid === pid)!.device = device), icon: async () => null };
+  // `apps.close("Spotify")` and `apps.open("Spotify")` in the preview's console.
+  const closed = new Set<string>();
+  (window as any).apps = { open: (name: string) => closed.delete(name), close: (name: string) => closed.add(name) };
+  return { list: async () => apps.filter((a) => !closed.has(a.name)).map((a) => ({ ...a })), assign: async (pid, device) => void (apps.find((a) => a.pid === pid)!.device = device), icon: async () => null };
 }
 
 export const mockLog = (): LogApi => ({

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
 import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
@@ -611,6 +611,10 @@ export function Equalizer(p: {
  * A popover rather than a page, so choosing a sound never takes you away from the curve it changes.
  */
 export function PresetPicker(p: {
+  /** The channel it belongs to. */
+  label: string;
+  /** In a Mixer strip: a plain button there, and a menu that floats over the strips. */
+  strip: boolean;
   open: boolean;
   onOpen(open: boolean): void;
   builtin: NamedPreset[];
@@ -629,6 +633,9 @@ export function PresetPicker(p: {
   /** The output that is playing and the preset this channel loads whenever it plays. Null: audio is stopped. */
   device: { name: string; rule: string | null } | null;
   onRule(name: string | null): void;
+  /** The apps on this channel: the open ones (null: audio is stopped), and app and preset of each rule. */
+  apps: { open: string[] | null; rules: [app: string, preset: string][] };
+  onAppRule(app: string, name: string | null): void;
   onCompare(a: NamedPreset, b: NamedPreset): void;
 }) {
   const [name, setName] = useState("");
@@ -637,8 +644,23 @@ export function PresetPicker(p: {
   const [pair, setPair] = useState<[string, string]>([firstPick, all.find((n) => n.name !== firstPick)!.name]);
   const [error, setError] = useState<string>();
   const [copied, setCopied] = useState(false);
+  const [app, setApp] = useState("");
   const box = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  // In the Mixer it hangs from a narrow strip that scrolls and clips, so it is placed on the window instead.
+  useLayoutEffect(() => {
+    if (!p.open || !p.strip) return;
+    const place = () => {
+      const from = trigger.current!.getBoundingClientRect();
+      const style = box.current!.style;
+      style.left = `${Math.max(12, Math.min(from.left, window.innerWidth - box.current!.offsetWidth - 12))}px`;
+      style.top = `${from.bottom + 6}px`;
+      style.maxHeight = `${window.innerHeight - from.bottom - 18}px`;
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [p.open, p.strip]);
   const close = (refocus = true) => {
     p.onOpen(false);
     p.onLost(false);
@@ -666,6 +688,9 @@ export function PresetPicker(p: {
   const base = p.current.replace(/ \(edited\)$/, "");
   const editedOwn = p.current !== base && p.library.some((n) => n.name === base);
   const flat = p.current === "Flat";
+  /** What is loaded is a preset as it was saved, so a rule can name it. */
+  const saved = p.current === base && (flat || [...p.builtin, ...p.library].some((n) => n.name === base));
+  const addable = (p.apps.open ?? []).filter((name) => !p.apps.rules.some(([ruled, preset]) => ruled === name && preset === base));
   const onFlat = p.current.replace(/ \(edited\)$/, "") === "Flat";
   const row = (named: NamedPreset, removable: boolean) => {
     const current = p.current.replace(/ \(edited\)$/, "") === named.name;
@@ -694,15 +719,15 @@ export function PresetPicker(p: {
   };
 
   return (
-    <div className="picker-anchor">
-      <button ref={trigger} className="button preset-trigger" aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.onOpen(!p.open)}>
-        <span className="preset-trigger-label">Preset</span>
+    <div className={`picker-anchor${p.strip ? " is-strip" : ""}`}>
+      <button ref={trigger} className="button preset-trigger" aria-label={p.strip ? `Preset for ${p.label}: ${p.current}` : undefined} aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.onOpen(!p.open)}>
+        {!p.strip && <span className="preset-trigger-label">Preset</span>}
         <span className="preset-trigger-name">{p.current}</span>
         <svg className="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
       </button>
       {p.open && (
         // Tabbing out closes it: left open it would cover the page the keyboard is now on.
-        <div ref={box} className="popover" role="dialog" aria-label="Presets" onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== trigger.current && close(false)}>
+        <div ref={box} className="popover" role="dialog" aria-label={`Presets for ${p.label}`} onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== trigger.current && close(false)}>
           <h3 className="cap">Built in</h3>
           <ul className="preset-list">
             <li className="preset-item">
@@ -759,12 +784,56 @@ export function PresetPicker(p: {
               That name belongs to a built-in preset. Add a word, like “{freeName(p.library, `My ${name.trim().replace(/ \(edited\)$/, "")}`)}”.
             </p>
           )}
+          <h3 className="cap">When an app opens</h3>
+          {p.apps.rules.length > 0 && (
+            <ul className="app-rules">
+              {p.apps.rules.map(([app, preset]) => (
+                <li key={app}>
+                  <span className="row-title" title={app}>{app}</span>
+                  <span className="row-detail" title={preset}>loads {preset}</span>
+                  <button type="button" className="icon-button is-danger" onClick={() => p.onAppRule(app, null)} aria-label={`Stop loading ${preset} for ${app}`} title="Stop loading it">
+                    <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {addable.length > 0 && saved && (
+            <form
+              className="app-rule-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (addable.includes(app)) p.onAppRule(app, base);
+                setApp("");
+              }}
+            >
+              <select aria-label={`App that loads ${base}`} value={addable.includes(app) ? app : ""} onChange={(e) => setApp(e.target.value)}>
+                <option value="" disabled>
+                  Choose an app
+                </option>
+                {addable.map((name) => (
+                  <option key={name}>{name}</option>
+                ))}
+              </select>
+              <button className="button" disabled={!addable.includes(app)}>
+                Load {base}
+              </button>
+            </form>
+          )}
+          <p className="hint">
+            {!saved
+              ? "Save this sound as a preset first: an app loads a saved preset."
+              : !p.apps.open
+                ? "Start audio to pick an app."
+                : addable.length > 0 || p.apps.rules.length > 0
+                  ? `Closing the app brings back the sound ${p.label} had before.`
+                  : `Open the game first. Apps on ${p.label} show up here once they make sound.`}
+          </p>
           <h3 className="cap">On this device</h3>
           {!p.device ? (
             <p className="hint">Start audio to give the device it plays on a preset of its own.</p>
           ) : (
             (() => {
-              const saved = !p.current.endsWith(" (edited)") && (flat || [...p.builtin, ...p.library].some((n) => n.name === base));
               const on = p.device.rule === base;
               return (
                 <>
@@ -1621,8 +1690,10 @@ export function Mixer(p: {
   onChannel(key: string, next: SavedChannel): void;
   /** Open that channel's page. */
   onEdit(key: string): void;
-  /** Open that channel's page with its preset list open: one picker for presets everywhere. */
-  onPick(key: string): void;
+  /** That channel's preset menu, opening in place. */
+  presetPicker(channel: { key: string; label: string }): React.ReactNode;
+  /** The preset an app loads while it is open, by app name. */
+  appPresets: Record<string, string>;
   /** Open the output's headphone correction in Devices. */
   onOutput(): void;
   /** The user moved an app: remembered, so it can be put back after FreeSeries was closed. */
@@ -1784,10 +1855,7 @@ export function Mixer(p: {
                 <button className="eq-thumb-button" onClick={() => p.onEdit(key)} title={`Edit the ${label} EQ`} aria-label={`Edit the ${label} EQ`}>
                   <EqThumb preset={c.preset} />
                 </button>
-                <button className="button preset-trigger" onClick={() => p.onPick(key)} aria-label={`Preset for ${label}: ${c.presetName}`}>
-                  <span className="preset-trigger-name">{c.presetName}</span>
-                  <svg className="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
-                </button>
+                {p.presetPicker(strip)}
               </div>
 
               <ul className="strip-apps">
@@ -1797,7 +1865,7 @@ export function Mixer(p: {
                   <li
                     key={name}
                     data-app={name}
-                    className={`app${stray ? " is-stray" : ""}${dragging === name ? " is-dragging" : ""}`}
+                    className={`app${stray ? " is-stray" : ""}${p.appPresets[name] ? " has-preset" : ""}${dragging === name ? " is-dragging" : ""}`}
                     draggable
                     // The same move without a mouse: focus the app, then left or right.
                     tabIndex={0}
@@ -1825,6 +1893,7 @@ export function Mixer(p: {
                         <path d="M3 3h.01M7 3h.01M3 8h.01M7 8h.01M3 13h.01M7 13h.01" />
                       </svg>
                     )}
+                    {p.appPresets[name] && <small className="app-preset" title={`${label} loads ${p.appPresets[name]} while ${name} is open`}>Loads {p.appPresets[name]}</small>}
                     {stray && (
                       <small className="app-stray">
                         Playing into {stray.label}. Set the output to Default in the app's own settings, then it follows the Mixer.

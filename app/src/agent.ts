@@ -26,6 +26,8 @@ export interface AgentHost {
     /** A headset FreeSeries has a plugin for, while it is connected. */
     headset: { model: string; settings: Record<string, string> } | null;
     presets: string[];
+    /** Apps that are open, and closed ones with a rule. `preset`: what the app loads into its channel while it is open. */
+    apps: { name: string; open: boolean; channel: string; preset: string | null }[];
     /** A blind comparison the person is running. Which preset is 1 stays hidden until it ends. */
     comparison: { channel: string; playing: 1 | 2; revealed: boolean } | null;
   };
@@ -41,6 +43,8 @@ export interface AgentHost {
   saveCurve(name: string, preset: Preset): void;
   /** Makes the playing output load this preset into the channel whenever it starts playing. Null removes the rule. */
   setDevicePreset(channel: string, name: string | null): void;
+  /** Makes an app load this preset into its channel while it is open. Null removes the rule. */
+  setAppPreset(app: string, name: string | null): void;
   /** Replaces a channel's sound. */
   setSound(channel: string, name: string, preset: Preset): void;
   /** Loads a saved or built-in preset. False: there is none by that name. */
@@ -68,7 +72,7 @@ const LISTEN_BANDS = 30; // about third-octave
 
 const INSTRUCTIONS = `freeseries is a system-wide equalizer for Windows. Audio is split into channels (Game, and optionally Media and Chat); each channel has its own sound: a parametric EQ that runs after Windows spatial sound (Dolby Atmos, DTS). The output device carries a separate headphone correction (AutoEq measurements).
 You cannot hear. Ask what the person listens on and what bothers them, call get_state first, and use listen while their game or music is playing to see where the energy actually is. If they name their headphones and no correction is set, offer search_headphones and use_headphone_correction before shaping the sound: a sound curve on uncorrected headphones is guesswork.
-Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it. Your own unsaved curve is not kept when you replace it, so save_preset the ones worth coming back to. To work out or store curves without the person hearing them, use preview_eq, get_preset and save_preset with bands: none of them touch the live sound. listen with a channel and stage shows that channel alone before or after its own EQ. To settle between two curves, use compare_presets: a blind, level-matched A/B the person runs, because louder nearly always sounds better. ear_test gives a rough response of the headset on this person's ears; read it before shaping a correction, and offer to open it if there is none. If they use more than one output (a headset and speakers), set_device_preset makes an output load its own preset whenever it starts playing.
+Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it. Your own unsaved curve is not kept when you replace it, so save_preset the ones worth coming back to. To work out or store curves without the person hearing them, use preview_eq, get_preset and save_preset with bands: none of them touch the live sound. listen with a channel and stage shows that channel alone before or after its own EQ. To settle between two curves, use compare_presets: a blind, level-matched A/B the person runs, because louder nearly always sounds better. ear_test gives a rough response of the headset on this person's ears; read it before shaping a correction, and offer to open it if there is none. If they use more than one output (a headset and speakers), set_device_preset makes an output load its own preset whenever it starts playing. If a sound is meant for one game, save it as a preset and tie it to that game with set_app_preset: it loads when the game opens and the channel goes back when the game closes.
 The microphone is separate: a real mic, RNNoise noise removal (strength 0 to 1), a mic EQ, then a virtual microphone ("FreeSeries Mic") that Discord and games record from. get_mic shows it; listen_mic measures the voice as it leaves, so ask the person to speak normally while you listen, and to stay silent for a second measurement if you want to see what noise removal leaves. For a voice, cut below 80 Hz, tame 200 to 400 Hz if it is boomy, and add 2 to 3 dB around 3 kHz for clarity; never boost above 8 kHz on a cheap mic, that is hiss.`;
 
 const channelArg = { type: "string", description: 'Channel key or label from get_state, e.g. "main" or "Game".' };
@@ -162,6 +166,12 @@ export const TOOLS = [
     title: "Tie a preset to the output that is playing",
     description: 'Optional rule: whenever the output that is playing now starts playing again (the person switches back to it), the channel loads this preset. Use it when the person has different gear with different sounds, e.g. a headset and speakers. Does not change what plays now; use use_preset for that. name null removes the rule. Channels without a rule keep whatever is loaded. get_state shows the rules under output.presets.',
     inputSchema: { type: "object", required: ["channel", "name"], properties: { channel: channelArg, name: { type: ["string", "null"], description: 'A preset from get_state, "Flat", or null to remove the rule.' } } },
+  },
+  {
+    name: "set_app_preset",
+    title: "Tie a preset to a game or app",
+    description: "Rule: while this app is open, the channel it plays into loads this preset; when it closes, the channel goes back to the sound it had before, unless the person picked something else meanwhile. If the app is open now, the preset loads now. With several such apps open on one channel, the one opened last wins. name null removes the rule and changes nothing anyone hears. get_state lists the apps and their rules under apps.",
+    inputSchema: { type: "object", required: ["app", "name"], properties: { app: { type: "string", description: "An app name from get_state. An app shows up there once it is open and has made sound." }, name: { type: ["string", "null"], description: 'A preset from get_state, "Flat", or null to remove the rule.' } } },
   },
   {
     name: "save_preset",
@@ -317,6 +327,7 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
           ? { model: state.headset.model, set_by_freeseries: state.headset.settings, own_eq: "unknown: FreeSeries can't read the headset's onboard EQ. Ask the person whether it is flat; with a correction on top it should be." }
           : null,
         presets: ["Flat", ...state.presets],
+        apps: state.apps,
         comparison: state.comparison && { ...state.comparison, note: "Blind: which preset is which is told when it ends." },
       };
     case "listen": {
@@ -415,6 +426,14 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
       if (wanted !== null && wanted !== "Flat" && !host.preset(wanted)) throw new ToolError(`no preset "${wanted}". There are: Flat, ${state.presets.join(", ")}`);
       host.setDevicePreset(key, wanted);
       return wanted === null ? { removed: `${state.output.name} no longer changes ${channel().label}` } : { rule: `${channel().label} loads ${wanted} whenever ${state.output.name} starts playing`, note: "Nothing changed for now." };
+    }
+    case "set_app_preset": {
+      const app = state.apps.find((a) => a.name.toLowerCase() === text("app").toLowerCase());
+      if (!app) throw new ToolError(`no app "${args.app}". ${state.apps.length ? `There are: ${state.apps.map((a) => a.name).join(", ")}. ` : ""}An app shows up once it is open and has made sound while FreeSeries plays.`);
+      const wanted = args.name === null ? null : text("name");
+      if (wanted !== null && wanted !== "Flat" && !host.preset(wanted)) throw new ToolError(`no preset "${wanted}". There are: Flat, ${state.presets.join(", ")}`);
+      host.setAppPreset(app.name, wanted);
+      return wanted === null ? { removed: `${app.name} no longer changes ${app.channel}` } : { rule: `${app.channel} loads ${wanted} while ${app.name} is open`, loaded_now: app.open };
     }
     case "use_preset":
       if (!host.usePreset(channel().key, text("name"))) throw new ToolError(`no preset "${args.name}". There are: Flat, ${state.presets.join(", ")}`);

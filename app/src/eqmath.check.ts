@@ -1,6 +1,6 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb, parseValue } from "./eqmath.ts";
-import { FLAT, changeOutputs, dropRules, editedName, followOutput, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
+import { FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
 import { adoptRenamed, balanceChannel, pickMic, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
 import { migrateMic } from "./store.ts";
@@ -84,6 +84,74 @@ if (followed.channels.media.presetName !== "Footsteps (edited)" || followed.chan
 if (followOutput({ main: ch("Flat") }, undefined, find, []) !== null || followOutput({ main: ch("Footsteps") }, { main: "Footsteps" }, find, []) !== null) throw new Error("nothing to do is null");
 if (followOutput({}, { main: "Footsteps" }, find, [])?.channels.main.presetName !== "Footsteps") throw new Error("a channel never touched still follows");
 
+// Presets that follow an app: opening it loads its preset, closing it brings back the sound from before.
+{
+  const bass = { preampDb: -5, bands: [] };
+  const look = (name: string) => ({ Footsteps: footsteps, Bass: bass })[name] ?? null;
+  const rules = { Game: "Footsteps", Music: "Bass" };
+  const onMain = () => "main";
+  const start = { main: ch("Mine") };
+  const step = (s: { channels: Record<string, any>; held: Record<string, any>; library: any[] }, open: string[], r: Record<string, string> = rules, on: (app: string) => string = onMain) => followApps(s.channels, s.held, open, r, on, look, s.library) ?? s;
+  const is = (s: any, name: string, what: string, key = "main") => {
+    if (s.channels[key]?.presetName !== name) throw new Error(`${what}: ${JSON.stringify(s)}`);
+  };
+  const idle = { channels: start, held: {}, library: [] };
+  if (followApps(start, {}, ["Discord"], rules, onMain, look, []) !== null) throw new Error("an app without a rule changes nothing");
+  const playing = step(idle, ["Discord", "Game"]);
+  is(playing, "Footsteps", "opening loads");
+  if (playing.channels.main.preset !== footsteps || playing.channels.main.volume !== 0.7) throw new Error("the preset, at the channel's own volume");
+  if (step(playing, ["Game"]) !== playing) throw new Error("nothing more happens while it stays open");
+  const done = step(JSON.parse(JSON.stringify(playing)), []); // as read back from the settings after a restart
+  is(done, "Mine", "closing brings back what was there, also after a restart");
+  if (JSON.stringify(done.channels.main.preset) !== JSON.stringify(curve) || Object.keys(done.held).length) throw new Error("nothing is held afterwards");
+  // Something else picked during the game stays, during it and after it.
+  const picked = { ...playing, channels: { main: ch("Bass") } };
+  if (step(picked, ["Game"]) !== picked) throw new Error("a pick during the game is not overruled");
+  is(step(picked, []), "Bass", "nor taken back afterwards");
+  // Tuned during the game: the old sound comes back and the tuning is kept as a preset.
+  const tuning = step({ ...playing, channels: { main: { ...ch("Footsteps (edited)"), preset: band } } }, []);
+  is(tuning, "Mine", "a tuned preset still goes back");
+  if (tuning.library.length !== 1 || tuning.library[0].preset !== band) throw new Error(`the tuning is kept: ${JSON.stringify(tuning.library)}`);
+  // An unsaved curve from before the game is kept too, and comes back as it was.
+  const unsaved = step({ ...idle, channels: { main: ch("Mine (edited)") } }, ["Game"]);
+  if (unsaved.library.length !== 1) throw new Error("an unsaved curve is kept when a game loads over it");
+  is(step(unsaved, []), "Mine (edited)", "and comes back");
+  // Two on one channel: the one opened last wins, and each closing uncovers what was under it.
+  const two = step(step(idle, ["Music"]), ["Music", "Game"]);
+  is(two, "Footsteps", "the one opened last wins");
+  is(step(two, ["Music"]), "Bass", "closing it uncovers the other");
+  is(step(step(two, ["Music"]), []), "Mine", "and then the sound from before both");
+  is(step(two, ["Game"]), "Footsteps", "closing the lower one is not heard");
+  is(step(step(two, ["Game"]), []), "Mine", "and its preset doesn't come back from the dead");
+  is(step(two, []), "Mine", "both closing at once");
+  // Rules changed while the app is open.
+  is(step(playing, ["Game"], {}), "Footsteps", "removing the rule leaves the sound alone");
+  if (Object.keys(step(playing, ["Game"], {}).held).length) throw new Error("and lets go of it");
+  is(step(playing, ["Game"], { Game: "Bass" }), "Bass", "a new preset for an open app loads");
+  is(step(step(playing, ["Game"], { Game: "Bass" }), [], { Game: "Bass" }), "Mine", "and still goes back to before");
+  is(step(idle, ["Game"], { Game: "Gone" }), "Mine", "a preset that is gone is skipped");
+  is(step(idle, ["Game"], { Game: "Flat" }), "Flat", "Flat counts");
+  // Made while its preset was already loaded: there is no other sound to go back to.
+  const already = step({ ...idle, channels: { main: ch("Footsteps") } }, ["Game"]);
+  is(step({ ...already, channels: { main: ch("Footsteps (edited)") } }, []), "Footsteps (edited)", "nothing to go back to");
+  // Moved to another channel while open: its old channel gets its sound back.
+  const moved = step(playing, ["Game"], rules, () => "chat");
+  is(moved, "Mine", "the old channel goes back");
+  is(moved, "Footsteps", "the new one loads", "chat");
+  // An output with a rule starts playing during the game: the game keeps its preset, the output's is what it goes back to.
+  const under = followOutput(playing.channels, { main: "Bass" }, look, [], playing.held)!;
+  is(under, "Footsteps", "the game's preset stays over the output's");
+  is(step(under, []), "Bass", "and the output's is there afterwards");
+  is(followOutput(picked.channels, { main: "Footsteps" }, look, [], picked.held)!, "Footsteps", "unless the game's preset was already replaced by hand");
+
+  // One missed look isn't a closed app: games drop their audio for a moment when the device changes.
+  let seen = openNow({}, ["Game"]);
+  seen = openNow(seen, []);
+  if (!("Game" in seen)) throw new Error("missed once: still open");
+  if (!("Game" in openNow(openNow(seen, ["Game"]), []))) throw new Error("seen again: the count starts over");
+  if ("Game" in openNow(seen, [])) throw new Error("missed twice: closed");
+}
+
 // The agent's door: MCP handshake, tool listing, a checked and clamped set_eq with its automatic preamp.
 import { createAgent, toPreset } from "./agent.ts";
 import type { AgentHost } from "./agent.ts";
@@ -91,12 +159,13 @@ const applied: { channel: string; name: string; preset: ReturnType<typeof toPres
 const saved: { name: string; preset: ReturnType<typeof toPreset> }[] = [];
 const listened: unknown[] = [];
 const rules: [string, string | null][] = [];
+const appRules: [string, string | null][] = [];
 let comparing: [string, string, string] | null = null;
 let ended: unknown;
 let earOpened = false;
 let mic = { strength: 1, eq: { preampDb: 0, bands: [] } as ReturnType<typeof toPreset> };
 const host = {
-  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false, presets: {}, earTest: { date: "2026-12-18", correction: null, points: [{ hz: 63, deviationDb: 4.5, limited: false }] } }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"], comparison: null }),
+  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false, presets: {}, earTest: { date: "2026-12-18", correction: null, points: [{ hz: 63, deviationDb: 4.5, limited: false }] } }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"], apps: [{ name: "Game.exe", open: true, channel: "Game", preset: null }], comparison: null }),
   preset: (name: string) => (name === "Footsteps" ? { preampDb: -3, bands: [{ kind: "peak", fc: 3000, gainDb: 3, q: 1.41 }] } : null),
   saveCurve: (name: string, preset: ReturnType<typeof toPreset>) => void saved.push({ name, preset }),
   setSound: (channel: string, name: string, preset: ReturnType<typeof toPreset>) => void applied.push({ channel, name, preset }),
@@ -105,6 +174,7 @@ const host = {
   startComparison: (channel: string, a: { name: string }, b: { name: string }) => void (comparing = [channel, a.name, b.name]),
   endComparison: (keep: 1 | 2 | null) => (comparing ? ((ended = keep), { one: comparing[1], two: comparing[2], kept: keep && comparing[keep] }) : null),
   setDevicePreset: (channel: string, name: string | null) => void rules.push([channel, name]),
+  setAppPreset: (app: string, name: string | null) => void appRules.push([app, name]),
   mic: async () => ({ cable: true, on: true, running: true, error: null, device: "Arctis", devices: ["Arctis"], ...mic }),
   setMic: (change: Partial<typeof mic>) => void (mic = { ...mic, ...change }),
   spectrum: async (bands: number, channel?: { key: string; afterEq: boolean }) => (listened.push(channel), new Array(bands).fill(channel?.afterEq === false ? -30 : -20)),
@@ -117,7 +187,7 @@ const hello = await rpc("initialize", { protocolVersion: "2025-06-18", capabilit
 if (hello.result.protocolVersion !== "2025-06-18" || !hello.result.capabilities.tools) throw new Error(`initialize: ${JSON.stringify(hello)}`);
 if ((await rpc("initialize", { protocolVersion: "1999-01-01" })).result.protocolVersion !== "2025-11-25") throw new Error("an unknown version gets our latest");
 if ((await rpc("notifications/initialized", undefined, true)) !== null) throw new Error("notifications get no answer");
-if ((await rpc("tools/list")).result.tools.length !== 16) throw new Error("sixteen tools");
+if ((await rpc("tools/list")).result.tools.length !== 17) throw new Error("seventeen tools");
 if ((await rpc("nope")).error.code !== -32601) throw new Error("unknown method");
 if ((await rpc("tools/call", { name: "nope" })).error.code !== -32602) throw new Error("unknown tool");
 
@@ -165,6 +235,9 @@ if (!state.freeseries_device.spatial_sound.startsWith("on") || state.output.spat
 // set_device_preset: a known preset or null reaches the host by channel key; an unknown one doesn't.
 if ((await tool("set_device_preset", { channel: "Game", name: "Footsteps" })).error || (await tool("set_device_preset", { channel: "main", name: null })).error) throw new Error("set_device_preset");
 if (!(await tool("set_device_preset", { channel: "main", name: "Nope" })).error || JSON.stringify(rules) !== '[["main","Footsteps"],["main",null]]') throw new Error(`set_device_preset rules: ${JSON.stringify(rules)}`);
+// set_app_preset: the same for an app get_state knows, however it is capitalised.
+if ((await tool("set_app_preset", { app: "game.EXE", name: "Footsteps" })).error || (await tool("set_app_preset", { app: "Game.exe", name: null })).error) throw new Error("set_app_preset");
+if (!(await tool("set_app_preset", { app: "Game.exe", name: "Nope" })).error || !(await tool("set_app_preset", { app: "Other", name: "Flat" })).error || JSON.stringify(appRules) !== '[["Game.exe","Footsteps"],["Game.exe",null]]') throw new Error(`set_app_preset rules: ${JSON.stringify(appRules)}`);
 // compare_presets: both presets must exist and differ; end_comparison passes keep through and names them.
 if (!(await tool("compare_presets", { channel: "main", a: "Flat", b: "Flat" })).error || !(await tool("compare_presets", { channel: "main", a: "Flat", b: "Nope" })).error || comparing) throw new Error("compare_presets refuses a pair it can't play");
 if ((await tool("compare_presets", { channel: "Game", a: "Flat", b: "Footsteps" })).error || JSON.stringify(comparing) !== '["main","Flat","Footsteps"]') throw new Error(`compare_presets: ${JSON.stringify(comparing)}`);

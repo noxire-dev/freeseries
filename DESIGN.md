@@ -244,7 +244,7 @@ A fixed window frame: a 208px rail on the left (Rail tone, 1px Line on its right
 
 The rail, top to bottom: the wordmark (14px/650) with an amber "dev" tag when applicable, and one 18x5px rounded colour code per set-up channel; Mixer (home). Pages without a hue (Mixer, Devices, Plugins, Settings) carry a 16px line icon in currentColor where the swatch would be, so every row starts with a mark; one entry per channel with its swatch and current preset name right-aligned in Faint; Mic with its swatch and the microphone in use, or off; a 1px rule; Devices and Plugins. Settings sits at the rail bottom. Under a top hairline, the Playing-on status block: a label with an 8px round status dot, then the output name in 13px/500.
 
-Presets are not a page. They live in the channel page's toolbar preset picker; each Mixer strip's preset button opens the same picker.
+Presets are not a page. They live in the channel page's toolbar preset picker; each Mixer strip's preset button opens the same picker in place, floating over the strips and clamped to the window.
 
 The work area: pages pad 24px 28px 40px and cap content at 720px; the channel EQ, Mic top section and wide pages cap at 1040px. The channel page is the graph panel filling the height, then the band-table panel. The Mixer is one panel per channel (170-250px wide, 16px padding, 12px gaps) plus a 200px Output panel, with the Game/Media crossfade panel beneath. The Mic page puts its settings panel and the outgoing-level panel side by side (3fr / 2fr), its EQ below. Settings rows are 50px min with 16px gaps inside a panel padded 0 16px; table rows 38px.
 

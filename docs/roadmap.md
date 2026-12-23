@@ -290,4 +290,14 @@ Fixed, each with a journey or a check that failed or was seen failing first:
 
 Not a bug: "dropping an app on a channel's fader does nothing". The driver let go within a frame of arriving; held for 0.3 s the whole column takes it.
 
-Open: changing a preset from the Mixer leads to the channel's page and leaves you there; no EQ per game; no rename or paste for presets; Tab goes across the bands, not down one; the log is written for developers.
+Open: no rename or paste for presets; Tab goes across the bands, not down one; the log is written for developers.
+
+## Presets in the Mixer, an EQ per game (2026-12-23)
+
+- The Mixer's preset button opens the preset menu where it is, and you stay in the Mixer.
+- A preset can be tied to an app (`appPresets` in the settings, "When an app opens" in the preset menu, `set_app_preset` for an agent). Opening the app loads it into the app's channel. Closing the app brings back the sound from before, unless another preset was picked meanwhile. Tuning done during the game is kept as a preset.
+- The sound to go back to is saved (`held`), so a game closed while FreeSeries is off still gives its channel back at the next start of audio.
+- Several such apps on one channel: the one opened last wins. An output with a preset of its own that starts playing during a game doesn't replace the game's; its preset is there when the game closes.
+- "Open" means the app has an audio session, looked at every 5 s while audio runs. One missed look is forgiven, so closing shows after 5 to 10 s. A game loads its preset when it first opens its audio, not when its process starts.
+
+Checked: the rules in `eqmath.check.ts`, both flows as journeys on the mock backend at 1040x700 and 860x600. Unproven: a real game. In particular whether some games drop their audio session for more than 5 s while running (loading, alt-tab), which would take the preset away and load it again.

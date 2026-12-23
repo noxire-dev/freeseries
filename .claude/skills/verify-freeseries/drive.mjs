@@ -9,6 +9,7 @@
 //   go <path> | click <sel> | rclick <sel> | hover <sel> | drag <sel> >> <sel>
 //   type <text> | key <Name or Ctrl+Name> | shot <name>
 //   wait <ms> | value <sel> >> <text>  (what a field holds)
+//   pick <sel> >> <option>  (in a select) | call <js>  (a hook the mock puts on window)
 //   see <sel> | gone <sel> | inview <sel>   (each waits up to 4 s, then fails)
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -150,6 +151,13 @@ const steps = {
     for (let i = 0; i < 40; i++) { if ((await now()) === want) return; await sleep(100); }
     throw new Error(`${sel} holds "${await now()}", not "${want}"`);
   },
+  async pick(arg) {
+    const [sel, want] = arg.split(">>").map((s) => s.trim());
+    await find(sel);
+    const ok = await js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); const o = [...el.options].find((o) => o.text === ${JSON.stringify(want)}); if (!o) return false; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(el, o.value); el.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+    if (!ok) throw new Error(`no option "${want}" in ${sel}`);
+  },
+  call: (code) => js(code),
   see: (sel) => until(`never appeared: ${sel}`, () => box(sel)),
   gone: (sel) => until(`still there: ${sel}`, async () => !(await box(sel))),
   inview: (sel) => until(`not fully inside the ${width}x${height} window: ${sel}`, async () => {
