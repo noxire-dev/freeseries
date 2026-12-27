@@ -50,6 +50,6 @@ Filled in as findings land.
 | Engine loop: long waits after a restart, sessions that die young, a failed listing, slider drags, endless tries | `src/engine.rs` | control 1, 2, 5, 8, 9. Done |
 | Sound maths: silence that costs 14 times a voice, thumps between presets, mic clicks, NaN, silent sides skipped | `src/voice.rs eq.rs spectrum.rs probe.rs mic.rs` | dsp 1-5, 7. Done (575f9e8). Left out: SIMD, AVX2, cleaning a mono call once |
 | Wrong states: a headset that is off counts as on, Windows' default stuck, one bad endpoint frees no app, HID listing every 2 s | `src/headset.rs routing.rs`, `app/src-tauri/src/handback.rs`, `follow_engine` in `lib.rs` | control 3, 4, 6, 10. Done |
-| Changed outputs noticed at once: `Engine::look()` from the headset's event and `IMMNotificationClient` | `src/engine.rs`, new code next to `default_output.rs`, `lib.rs` | control 7, after the piece above |
+| Changed outputs noticed at once: `Engine::look()` from the headset's event and `IMMNotificationClient` | `src/engine.rs`, `src/watch.rs`, `lib.rs` | control 7. Done, not tried with a real plug |
 
 At most three workers at once, and none started while the full check runs (the PC reset itself at 19:43 on 2026-12-27).

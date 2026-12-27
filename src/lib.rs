@@ -14,3 +14,4 @@ pub mod probe;
 pub mod strip;
 pub mod voice;
 pub mod wasapi;
+pub mod watch;

@@ -191,6 +191,7 @@ dependencies = [
  "serde",
  "wasapi",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

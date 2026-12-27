@@ -841,9 +841,14 @@ pub fn run() {
     // are switched on), so its events wait for the handle.
     let events: std::sync::Arc<std::sync::OnceLock<tauri::AppHandle>> = Default::default();
     let to_ui = events.clone();
+    let online = std::sync::Mutex::new(None);
     let headset = Headset::start(Usb, &freeseries::headsets::ALL, move |state| {
         if let Some(app) = to_ui.get() {
             let _ = app.emit("headset", state);
+            // Switched on or off: the audio moves now, not at the engine's next look.
+            if std::mem::replace(&mut *online.lock().unwrap(), state.online) != state.online {
+                app.state::<App>().engine.looker()();
+            }
         }
     });
     tauri::Builder::default()
@@ -956,6 +961,10 @@ pub fn run() {
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data)?;
             follow_engine(app.handle().clone(), data.join(HANDBACK_FILE));
+            match freeseries::watch::devices(app.state::<App>().engine.looker()) {
+                Ok(watch) => drop(app.manage(watch)),
+                Err(e) => log::warn!("Windows doesn't say when outputs change ({e}): noticed within two seconds instead"),
+            }
             let resources = app.path().resource_dir()?.join("resources");
             let bridge = std::sync::Arc::new(UiBridge::default());
             let _ = bridge.app.set(app.handle().clone());

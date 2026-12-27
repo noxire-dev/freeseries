@@ -361,6 +361,7 @@ enum Cmd {
     Plan(Option<Plan>),
     Preset(Preset),
     Lost(u64),
+    Look,
     Quit,
 }
 
@@ -477,6 +478,11 @@ impl Engine {
                         }
                     }
                     Some(Cmd::Lost(_)) => continue,
+                    // A moment later, because one device arriving is said several times over.
+                    Some(Cmd::Look) => {
+                        look = look.min(Instant::now() + timing.again);
+                        continue;
+                    }
                     None => {}
                 }
                 let Some(p) = &plan else {
@@ -584,6 +590,13 @@ impl Engine {
     /// `None` stops audio.
     pub fn set_plan(&self, plan: Option<Plan>) {
         let _ = self.cmd.send(Cmd::Plan(plan));
+    }
+
+    /// Says that the outputs may have changed, so they are looked at now and not at the next `Timing::watch`. Hand it to
+    /// whatever hears of it first. Never blocks.
+    pub fn looker(&self) -> impl Fn() + Send + Sync + Clone + 'static {
+        let cmd = self.cmd.clone();
+        move || drop(cmd.send(Cmd::Look))
     }
 
     /// Changes the EQ of the output that is playing, and remembers it for that output.
@@ -948,6 +961,27 @@ mod tests {
             }
             self.fake.open(mix, dsp, on_lost)
         }
+    }
+
+    #[test]
+    fn an_output_that_changed_is_noticed_when_somebody_says_so() {
+        let moody = Moody::default();
+        let timing = Timing { retry: Duration::from_secs(60), watch: Duration::from_secs(60), again: Duration::from_millis(5) };
+        let engine = Engine::start_with(moody.clone(), moody.fake.clone(), timing);
+        engine.set_plan(Some(plan()));
+        wait_for("headset", || engine.status() == running("headset"));
+        let look = engine.looker();
+        let before = moody.looks.load(Relaxed);
+        moody.fake.off.lock().unwrap().insert("headset".into());
+        for _ in 0..20 {
+            look(); // Windows says a device's arrival several times over
+        }
+        wait_for("monitor", || engine.status() == running("monitor"));
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(moody.looks.load(Relaxed) - before, 1, "all of them are one look");
+        moody.fake.off.lock().unwrap().clear();
+        look();
+        wait_for("headset again", || engine.status() == running("headset"));
     }
 
     /// The quick tries after a loss counted towards the long wait too: a headset that took 1.5 s to restart got the audio
