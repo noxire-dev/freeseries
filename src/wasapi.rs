@@ -21,24 +21,25 @@ pub(crate) const CUSHION_MS: usize = 12;
 /// off. A loaded PC buys itself a little latency only while it is loaded. The log of 2026-10-26 to
 /// 11-02 had 5-10 such seconds a day while gaming, nearly all 10-30 ms late, which the ceiling covers.
 pub(crate) const CUSHION_STEP_MS: usize = 10;
-pub(crate) const CUSHION_MAX_MS: usize = CUSHION_MS + 20;
 const CUSHION_RELAX_SECONDS: u32 = 60;
 
 /// The cushion's depth over time; see `CUSHION_STEP_MS`.
 pub(crate) struct Cushion {
     per_ms: usize,
+    base: usize,
+    max: usize,
     depth: usize,
     quiet_seconds: u32,
 }
 
 impl Cushion {
-    pub(crate) fn new(per_ms: usize) -> Cushion {
-        Cushion { per_ms, depth: CUSHION_MS * per_ms, quiet_seconds: 0 }
+    pub(crate) fn new(per_ms: usize, base_ms: usize, max_ms: usize) -> Cushion {
+        Cushion { per_ms, base: base_ms * per_ms, max: max_ms * per_ms, depth: base_ms * per_ms, quiet_seconds: 0 }
     }
 
     /// Once a second, with how many times playback ran dry: the depth to use from now on.
     pub(crate) fn after_second(&mut self, dry: u32) -> usize {
-        let (step, max, base) = (CUSHION_STEP_MS * self.per_ms, CUSHION_MAX_MS * self.per_ms, CUSHION_MS * self.per_ms);
+        let (step, max, base) = (CUSHION_STEP_MS * self.per_ms, self.max, self.base);
         let was = self.depth;
         if dry > 0 {
             self.quiet_seconds = 0;
@@ -252,6 +253,195 @@ impl Feed {
     }
 }
 
+/// Audio kept in hand by the native backend, over the output's buffer and the queues together: two device
+/// periods and this much. Two separate margins cost 10 ms more and didn't help each other: the queue ran
+/// dry, and silence was written, while the output still held a period (docs/qa/2026-12-27-realtime.md).
+const LEAD_SPARE_MS: usize = 2;
+/// How far a loaded PC deepens the lead: three steps.
+const LEAD_GROWS_MS: usize = 3 * CUSHION_STEP_MS;
+/// Too much lead is eased out only after this many seconds in a row of it: when two clocks pass each other
+/// there is a period too much for a moment, and it is needed again right after.
+const EASE_AFTER_SECONDS: u32 = 30;
+/// More than this too much is no such moment but what a stall left behind, and goes after one second. An output
+/// that is late all the time would otherwise pile it up to the hard ceiling, where it is cut.
+const BACKLOG_MS: usize = 30;
+
+/// One channel on its way to the output, and how much of it was in hand this second.
+pub(crate) struct Lane {
+    feed: Feed,
+    /// It was written with a hole in it. Only a hole if the channel turns out to be still going.
+    cut_short: bool,
+    /// It has just woken up and the output is low at the moment: it starts a wake or two later, with the whole lead.
+    held: bool,
+    /// The least and the most in hand (output plus queue, frames) at a wake this second.
+    least: usize,
+    most: usize,
+    seconds_over: u32,
+}
+
+impl Lane {
+    /// No packet for a while (or ever): it has nothing to say, and nobody waits for it.
+    pub(crate) fn silent(&self, now_ms: u64) -> bool {
+        let last = self.feed.last_packet_ms.load(Relaxed);
+        last == 0 || now_ms.saturating_sub(last) >= SILENT_AFTER_MS
+    }
+
+    fn queued(&self, t: &Tuning) -> usize {
+        self.feed.queue.lock().unwrap().len() / t.frame
+    }
+}
+
+/// Decides how much the native backend writes at each wake, and mixes it. Knows nothing of WASAPI, so
+/// `playsim.rs` can run it against made-up clocks.
+///
+/// One lead covers both ways to be late. A packet that isn't there at a wake leaves the output a period
+/// low, not empty, and the next wake fills it up again. A wake that comes late finds the packets waiting.
+pub(crate) struct Playback {
+    pub(crate) lanes: Vec<Lane>,
+    tuning: Tuning,
+    lead: Cushion,
+    /// Frames: one device period, and a second.
+    period: usize,
+    second: usize,
+    /// What the output held when the last wake was done with it, frames.
+    in_hand: usize,
+    played: usize,
+    dry: u32,
+}
+
+impl Playback {
+    /// `period_ms`: the longest period of the devices involved. `size`: the frames the output has room for.
+    /// One without room for the deepest lead can't be helped when we are late, so it keeps what every output
+    /// had before: a cushion in the queue on top of its two periods.
+    pub(crate) fn new(lanes: usize, rate: usize, frame: usize, period_ms: usize, size: usize) -> Playback {
+        let per_ms = rate / 1000;
+        let deepest = Self::deepest_ms(period_ms);
+        let lead = if size >= deepest * per_ms { Self::lead_ms(period_ms) } else { 2 * period_ms + CUSHION_MS };
+        let feed = || Feed::new(Arc::new(Mutex::new(VecDeque::with_capacity(rate * frame / 5))), Arc::default());
+        Playback {
+            lanes: (0..lanes).map(|_| Lane { feed: feed(), cut_short: false, held: false, least: usize::MAX, most: 0, seconds_over: 0 }).collect(),
+            tuning: Tuning { cushion: 0, slack: 2 * per_ms * frame, frame, per_ms: per_ms * frame },
+            lead: Cushion::new(per_ms, lead, deepest),
+            period: rate * period_ms / 1000,
+            second: rate,
+            in_hand: 0,
+            played: 0,
+            dry: 0,
+        }
+    }
+
+    fn lead_ms(period_ms: usize) -> usize {
+        2 * period_ms + LEAD_SPARE_MS
+    }
+
+    /// The most it ever wants to keep in the output.
+    pub(crate) fn deepest_ms(period_ms: usize) -> usize {
+        Self::lead_ms(period_ms) + LEAD_GROWS_MS
+    }
+
+    /// A packet of channel `lane`, processed and ready to play.
+    pub(crate) fn take_in(&mut self, lane: usize, now_ms: u64, samples: &[f32]) {
+        let max_queued = self.tuning.per_ms * 100; // hard ceiling on a channel's delay
+        let silent = self.lanes[lane].silent(now_ms);
+        let l = &mut self.lanes[lane];
+        self.dry += (std::mem::take(&mut l.cut_short) && !silent) as u32;
+        l.feed.last_packet_ms.store(now_ms.max(1), Relaxed);
+        let mut q = l.feed.queue.lock().unwrap();
+        q.extend(samples);
+        let excess = q.len().saturating_sub(max_queued);
+        q.drain(..excess);
+    }
+
+    /// How many frames to write at this wake, `gap_ms` after the one before, into an output that still holds
+    /// `padding` of the `size` it has room for.
+    pub(crate) fn space(&mut self, now_ms: u64, gap_ms: f64, padding: usize, size: usize) -> usize {
+        let t = &self.tuning;
+        let mut ready = usize::MAX; // what every channel that is going can give: a silent one holds nobody up
+        for l in &mut self.lanes {
+            l.held = false;
+            if l.silent(now_ms) {
+                continue;
+            }
+            let have = padding + l.queued(t);
+            l.held = !l.feed.primed && have + t.slack / t.frame < self.lead.depth;
+            if l.held {
+                continue;
+            }
+            ready = ready.min(l.feed.ready(t));
+            (l.least, l.most) = (l.least.min(have), l.most.max(have));
+        }
+        // The output ran out before we came. Not so when it was left with one period on purpose and this wake is on time.
+        let late = self.in_hand > self.period || gap_ms * self.second as f64 > 1500.0 * self.period as f64;
+        // With no more room in it, a deeper lead would be delay for nothing.
+        self.dry += (ready != usize::MAX && padding == 0 && late && self.lead.depth < size) as u32;
+        self.in_hand = padding; // `mix_into` adds to it
+        // About to run out: one period goes out without the channel that is late.
+        let wanted = self.lead.depth.saturating_sub(padding).min(ready).max(self.period.saturating_sub(padding));
+        wanted.min(size.saturating_sub(padding))
+    }
+
+    /// Mixes what `space` said into `data` (zeroed). True once a second.
+    pub(crate) fn mix_into(&mut self, data: &mut [f32], now_ms: u64, padding: usize) -> bool {
+        self.mix_each(data, now_ms, padding, |_, _| {})
+    }
+
+    /// The same, with a look at `data` after each channel went in: the simulation hears them one by one.
+    pub(crate) fn mix_each(&mut self, data: &mut [f32], now_ms: u64, padding: usize, mut mixed: impl FnMut(usize, &mut [f32])) -> bool {
+        let t = &self.tuning;
+        let frames = data.len() / t.frame;
+        for (i, l) in self.lanes.iter_mut().enumerate() {
+            if l.held {
+                mixed(i, &mut *data);
+                continue;
+            }
+            let (going, had, have) = (l.feed.primed, l.queued(t), padding + l.queued(t));
+            l.cut_short = !l.silent(now_ms) && (l.cut_short || going && had < frames);
+            l.feed.mix_into(data, now_ms, false, t);
+            if l.feed.primed && !going {
+                // Loopback wakes with a burst. What it brought beyond the lead goes at once, not after `EASE_AFTER_SECONDS`.
+                l.feed.ease_by(have.saturating_sub(self.lead.depth) as isize);
+            }
+            mixed(i, &mut *data);
+        }
+        self.in_hand += frames;
+        self.played += frames;
+        if self.played < self.second {
+            return false;
+        }
+        self.played = 0;
+        self.steer(now_ms);
+        true
+    }
+
+    /// Once a second: how deep the lead has to be, and every channel brought to it by reading a little slower or faster.
+    fn steer(&mut self, now_ms: u64) {
+        if self.dry > 0 {
+            log::warn!("playback ran dry {} times in the last second", self.dry);
+        }
+        let lead = self.lead.after_second(std::mem::take(&mut self.dry));
+        let slack = self.tuning.slack / self.tuning.frame;
+        let backlog = BACKLOG_MS * self.lead.per_ms;
+        for l in &mut self.lanes {
+            let settled = l.feed.talking_since_ms.is_some_and(|since| now_ms - since > SETTLED_AFTER_MS);
+            if !settled || l.least == usize::MAX {
+                l.seconds_over = 0;
+            } else if l.most + slack < lead {
+                l.seconds_over = 0;
+                l.feed.ease_by(-((lead - l.most) as isize));
+            } else if l.least > lead + slack {
+                l.seconds_over += 1;
+                if l.seconds_over >= EASE_AFTER_SECONDS || l.least > lead + backlog {
+                    l.seconds_over = 0;
+                    l.feed.ease_by((l.least - lead) as isize);
+                }
+            } else {
+                l.seconds_over = 0;
+            }
+            (l.least, l.most) = (usize::MAX, 0);
+        }
+    }
+}
+
 fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Result<Vec<cpal::Stream>, Box<dyn std::error::Error>> {
     let host = cpal::default_host();
     let name = |d: &cpal::Device| d.description().map(|d| d.name().to_string()).unwrap_or_default();
@@ -389,8 +579,97 @@ fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Resul
 }
 
 #[cfg(test)]
+#[path = "playsim.rs"]
+mod playsim;
+
+#[cfg(test)]
 mod tests {
+    use super::playsim::{rows, simulate, Score, Way};
     use super::*;
+
+    /// The product's `Playback` against a copy of the loop it replaced (`Way::Before`), on made-up clocks,
+    /// row by row. `examples/feedsim.rs` does the same for hours.
+    #[test]
+    fn one_lead_has_no_more_holes_than_two_margins_had_and_less_delay() {
+        let run = |way: Way, scene| {
+            let mut sum = Score::default();
+            (1..=2).for_each(|seed| sum.add(&simulate(way, scene, seed, 60)));
+            sum
+        };
+        let rows = rows();
+        std::thread::scope(|s| {
+            // Four threads: live audio may be playing on this PC.
+            for some in rows.chunks(3) {
+                s.spawn(move || some.iter().for_each(|scene| {
+                    let (before, now) = (run(Way::Before, scene), run(Way::Product { room_ms: 60 }, scene));
+                    assert!(now.holes <= before.holes, "{}: {} holes, it was {}", scene.name, now.holes, before.holes);
+                    assert_eq!(now.cuts, 0, "{}: nothing is ever cut", scene.name);
+                    assert!(now.delay_ms() < before.delay_ms(), "{}: {:.1} ms of delay, it was {:.1}", scene.name, now.delay_ms(), before.delay_ms());
+                    let refused = run(Way::Product { room_ms: 22 }, scene);
+                    assert!(refused.holes <= before.holes, "{}: {} holes on an output without the room, it was {}", scene.name, refused.holes, before.holes);
+                }));
+            }
+        });
+    }
+
+    #[test]
+    fn late_wakes_deepen_the_lead_once_a_second_and_the_end_of_a_sound_does_not() {
+        let mut p = Playback::new(1, 48_000, 1, 10, 48 * 60);
+        let (mut held, mut now) = (0usize, 0u64);
+        // One wake `ms` after the last, with that much sound waiting, or none.
+        let mut wake = |p: &mut Playback, ms: u64, sound: bool| {
+            now += ms;
+            held = held.saturating_sub(48 * ms as usize);
+            if sound {
+                p.take_in(0, now, &vec![0.1; 48 * ms as usize]);
+            }
+            let space = p.space(now, ms as f64, held, 48 * 60);
+            p.mix_into(&mut vec![0.0; space], now, held);
+            held += space;
+        };
+        let lead = |p: &Playback| p.lead.depth / 48;
+        for _ in 0..20 {
+            (0..100).for_each(|_| wake(&mut p, 10, true));
+            (0..30).for_each(|_| wake(&mut p, 10, false));
+        }
+        assert_eq!(lead(&p), 22, "twenty sounds began and ended");
+        for deeper in [32, 42, 52, 52] {
+            for _ in 0..3 {
+                wake(&mut p, 60, true); // more than any lead covers
+                (0..27).for_each(|_| wake(&mut p, 10, true));
+            }
+            wake(&mut p, 10, true); // and that was a second
+            assert!(lead(&p) <= deeper && lead(&p) + 10 >= deeper, "{} ms, about {deeper} by now", lead(&p));
+        }
+        assert_eq!(lead(&p), 52);
+        (0..6200).for_each(|_| wake(&mut p, 10, true));
+        assert_eq!(lead(&p), 42, "a quiet minute takes one step back");
+        assert_eq!(Playback::new(1, 48_000, 1, 20, 48 * 90).lead.depth / 48, 42, "two of a slower device's periods");
+    }
+
+    #[test]
+    fn a_sound_that_starts_while_the_output_is_low_waits_for_the_whole_lead() {
+        let mut p = Playback::new(2, 48_000, 1, 10, 48 * 60);
+        let (mut held, mut now) = (0usize, 0u64);
+        let mut wake = |p: &mut Playback, packets: [usize; 2]| {
+            now += 10;
+            held = held.saturating_sub(480);
+            for (lane, n) in packets.into_iter().enumerate() {
+                (0..n).for_each(|_| p.take_in(lane, now, &[0.1; 480]));
+            }
+            let space = p.space(now, 10.0, held, 48 * 60);
+            p.mix_into(&mut vec![0.0; space], now, held);
+            held += space;
+        };
+        (0..100).for_each(|_| wake(&mut p, [1, 0]));
+        wake(&mut p, [0, 0]); // channel one's packet is a moment late: the output is a period low
+        wake(&mut p, [2, 1]);
+        assert!(!p.lanes[1].feed.primed, "with 12 ms in hand its next late packet would be a hole");
+        wake(&mut p, [1, 1]);
+        assert!(p.lanes[1].feed.primed, "one wake later it has the lead");
+        let has = p.lanes[1].queued(&p.tuning) + p.in_hand;
+        assert!((1526..=1536).contains(&has), "and all of its sound, less what easing read faster: {has} of 1536");
+    }
 
     const TICK_MS: u64 = 10;
     const PACKET: usize = 480; // 10 ms of mono at 48 kHz
@@ -505,7 +784,8 @@ mod tests {
     /// delay it leaves behind eases out on its own once the next second shows it wasn't needed.
     #[test]
     fn a_dry_second_deepens_the_cushion_and_quiet_minutes_take_it_back() {
-        let mut cushion = Cushion::new(48);
+        const CUSHION_MAX_MS: usize = CUSHION_MS + 20;
+        let mut cushion = Cushion::new(48, CUSHION_MS, CUSHION_MAX_MS);
         assert_eq!(cushion.after_second(0), 48 * CUSHION_MS);
         assert_eq!(cushion.after_second(2), 48 * (CUSHION_MS + CUSHION_STEP_MS), "one step per dry second");
         assert_eq!(cushion.after_second(1), 48 * CUSHION_MAX_MS);

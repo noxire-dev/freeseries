@@ -1,8 +1,15 @@
 //! Playback and mic path against synthetic clocks: how much delay each way of buffering costs and how
-//! often it leaves a hole. Opens no audio device. The `Feed` and `Cushion` in here are the product's own,
-//! compiled in from `src/`; the loops around them are copies of the ones in `native.rs` and `mic.rs`.
+//! often it leaves a hole. Opens no audio device.
 //!
-//!   cargo run --release -j 4 --example feedsim          # the buffering table
+//!   cargo run --release -j 4 --example feedsim          # playback: the product's own `Playback` against the loop it replaced
+//!   cargo run --release -j 4 --example feedsim play 96  # the same with more runs of 4 minutes per row (24 if not said)
+//!   cargo run --release -j 4 --example feedsim play 200 "a packet a minute"   # only the rows called that
+//!
+//! That one is `src/playsim.rs`, which the unit tests run too. The rest is what `Playback` was chosen from on
+//! 2026-12-27, and the mic path: `Feed` and `Cushion` are the product's, the loops around them copies of the
+//! ones in `mic.rs` and in `native.rs` as it was ("today" is that day's).
+//!
+//!   cargo run --release -j 4 --example feedsim table    # the buffering table
 //!   cargo run --release -j 4 --example feedsim focus    # (or `held`, `stall`: parts of it) the candidates against today, more runs, stalled channels, late wakes
 //!   cargo run --release -j 4 --example feedsim cost     # allocations, silence, log line, device lookup
 //!
@@ -20,6 +27,8 @@ mod eq;
 mod level;
 #[path = "../src/native.rs"]
 mod native;
+#[path = "../src/playsim.rs"]
+mod playsim;
 #[path = "../src/probe.rs"]
 mod probe;
 #[path = "../src/spectrum.rs"]
@@ -172,7 +181,7 @@ fn simulate(way: Way, scene: &Scene, seed: u64, seconds: usize, channels: usize)
         })
         .collect();
     let mut tuning = Tuning { cushion: CUSHION_MS * MS, slack: 2 * MS, frame: 1, per_ms: MS };
-    let (mut cushion, mut dry, mut played) = (Cushion::new(MS), 0, 0usize);
+    let (mut cushion, mut dry, mut played) = (Cushion::new(MS, CUSHION_MS, CUSHION_MS + 20), 0, 0usize);
     let (mut primed, mut quiet) = (false, 0u32);
     let (base, deepest) = match way {
         Way::Pooled { lead, deepen, .. } | Way::Today { ahead: lead, deepen } => (lead * MS, deepen.max(lead) * MS),
@@ -454,6 +463,30 @@ fn focus(only: &str) {
     }
 }
 
+fn play(seeds: u64, only: &str) {
+    use playsim::{rows, simulate, Score, Way};
+    let ways = [("before", Way::Before), ("one lead", Way::Product { room_ms: 60 }), ("one lead, 22 ms output", Way::Product { room_ms: 22 })];
+    let (mut rows, seconds) = (rows(), 240);
+    rows.retain(|r| r.name.contains(only));
+    let jobs: Vec<(usize, usize, u64)> = (0..rows.len()).flat_map(|r| (0..ways.len()).flat_map(move |w| (1..=seeds).map(move |s| (r, w, s)))).collect();
+    let (next, sums) = (AtomicU64::new(0), Mutex::new(vec![vec![Score::default(); ways.len()]; rows.len()]));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| while let Some(&(r, w, seed)) = jobs.get(next.fetch_add(1, Relaxed) as usize) {
+                let score = simulate(ways[w].1, &rows[r], seed, seconds);
+                sums.lock().unwrap()[r][w].add(&score);
+            });
+        }
+    });
+    println!("{seeds} runs of {seconds} s per row ({:.1} h), two channels; counts are totals, delay is channel one's", seeds as f64 * seconds as f64 / 3600.0);
+    for (scene, scores) in rows.iter().zip(sums.lock().unwrap().iter()) {
+        println!("\n{}\n  {:<24} {:>8} {:>8} {:>12} {:>9} {:>6}", scene.name, "", "delay ms", "holes", "channel one", "silent ms", "cuts");
+        for ((name, _), s) in ways.iter().zip(scores) {
+            println!("  {name:<24} {:>8.1} {:>8} {:>12} {:>9.0} {:>6}", s.delay_ms(), s.holes, s.holes_one, s.hole_ms, s.cuts);
+        }
+    }
+}
+
 fn spread(what: &str, mut us: Vec<f64>) {
     us.sort_by(f64::total_cmp);
     println!("{what}: median {:.1} us, p99 {:.1}, worst {:.1} ({} times)", us[us.len() / 2], us[us.len() * 99 / 100], us[us.len() - 1], us.len());
@@ -538,6 +571,7 @@ fn main() {
         Some("cost") => cost(),
         Some("focus") => focus("all"),
         Some(only @ ("held" | "stall")) => focus(only),
-        _ => table(),
+        Some("table") => table(),
+        _ => play(std::env::args().nth(2).and_then(|n| n.parse().ok()).unwrap_or(24), &std::env::args().nth(3).unwrap_or_default()),
     }
 }

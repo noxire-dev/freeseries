@@ -9,10 +9,9 @@
 
 use crate::engine::{AudioBackend, ChannelDsp, DeviceInfo, Dsp, Mix};
 use crate::strip::{fit, Master, Strip};
-use crate::wasapi::{join_pro_audio, Cushion, Feed, Tuning, CUSHION_MS, SETTLED_AFTER_MS, SILENT_AFTER_MS};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use crate::wasapi::{join_pro_audio, Playback, SETTLED_AFTER_MS};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
 use std::time::Instant;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -29,8 +28,12 @@ const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 /// 200 ms, in the 100 ns units WASAPI counts in.
 pub(crate) const CAPTURE_BUFFER_HNS: i64 = 2_000_000;
-/// We keep two 10 ms periods in the device: a wake later than that found it empty.
-const LATE_WAKE_MS: f64 = 20.0;
+/// The output holds two 10 ms periods after a wake, so it is empty about three after it.
+const LATE_WAKE_MS: f64 = 30.0;
+/// A wake later than this is the PC back from sleep.
+const ASLEEP_MS: f64 = 5000.0;
+/// Every endpoint seen so far runs 10 ms periods. A shorter one keeps this lead all the same: nobody has tried less.
+const PERIOD_MS: usize = 10;
 /// The channel whose device is the Windows default.
 const MAIN: &str = "main";
 
@@ -165,9 +168,7 @@ struct Capture {
     in_ch: usize,
     strip: Strip,
     dsp: Arc<ChannelDsp>,
-    feed: Feed,
     scratch: Vec<f32>,
-    last_packet_ms: Arc<AtomicU64>,
     woke_ms: u64,
     /// The device position the next packet starts at, if nothing is lost in between.
     next_position: u64,
@@ -225,26 +226,41 @@ struct Running {
     event: HANDLE,
     out_size: u32,
     out_ch: usize,
-    rate: u32,
     captures: Vec<Capture>,
     master: Master,
-    tuning: Tuning,
+    /// Its lanes are the captures, in the same order.
+    playback: Playback,
+}
+
+/// How often the endpoint's engine runs, in whole ms, and never less than `PERIOD_MS`.
+unsafe fn period_ms(client: &IAudioClient) -> usize {
+    let mut hns = 0i64;
+    let _ = client.GetDevicePeriod(Some(&mut hns), None);
+    (hns.max(0) as usize).div_ceil(10_000).max(PERIOD_MS)
 }
 
 unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
-    let render: IAudioClient = device(&mix.to)?.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+    let to = device(&mix.to)?;
+    let mut render: IAudioClient = to.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
     let (out, out_format) = format_of(&render)?;
     // Everything runs at the channels' rate (the virtual device's); the output is converted to it.
     let first = mix.sources.iter().find_map(|s| device(&s.from).ok()?.Activate::<IAudioClient>(CLSCTX_ALL, None).ok().and_then(|c| format_of(&c).ok()));
     let (rate, out_ch) = (first.map_or(out.rate, |(f, _)| f.rate), out.channels);
-    let ms = |n: usize| rate as usize * out_ch * n / 1000;
+    let mut period = period_ms(&render);
 
     // The output before the channels: one that refuses costs the session that is playing nothing.
     let convert = at_rate(&out_format, rate);
     if convert != 0 {
         log::info!("output runs at {} Hz: Windows converts from {rate} Hz", out.rate);
     }
-    render.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | convert, 0, 0, out_format.0, None).map_err(|e| format!("output: {e}"))?;
+    // Room for the deepest lead (60 ms; the default is 22). Room is not delay: only the lead is ever filled.
+    let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | convert;
+    let room_hns = (Playback::deepest_ms(period) + 8) as i64 * 10_000;
+    if let Err(e) = render.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, room_hns, 0, out_format.0, None) {
+        log::info!("output: no room for {} ms ({e}), taking what it gives", room_hns / 10_000);
+        render = to.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?; // a client that failed once is not asked again
+        render.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, out_format.0, None).map_err(|e| format!("output: {e}"))?;
+    }
 
     let mut captures = Vec::new();
     for source in &mix.sources {
@@ -270,8 +286,7 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
         }
         let reader: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
         let channel = dsp.channel(&source.channel);
-        let last_packet_ms = Arc::new(AtomicU64::new(0));
-        let queue = Arc::new(Mutex::new(VecDeque::with_capacity(ms(200))));
+        period = period.max(period_ms(&client));
         let awake = keep_awake(&from).map_err(|e| log::warn!("channel {}: not kept awake, a sound starting on it may stall audio: {e}", source.channel)).ok();
         let windows_volume = from.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).map_err(|e| log::warn!("channel {}: Windows' volume for it is not followed: {e}", source.channel)).ok();
         captures.push(Capture {
@@ -280,8 +295,6 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
             awake,
             channel: source.channel.clone(),
             strip: Strip::new(channel.clone(), rate, out_ch),
-            feed: Feed::new(queue, last_packet_ms.clone()),
-            last_packet_ms,
             woke_ms: 0,
             next_position: 0,
             client,
@@ -302,31 +315,27 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
     let writer: IAudioRenderClient = render.GetService().map_err(|e| e.to_string())?;
     let out_size = render.GetBufferSize().map_err(|e| e.to_string())?;
     let master = Master::new(dsp, rate, out_ch);
-    let tuning = Tuning { cushion: ms(CUSHION_MS), slack: ms(2), frame: out_ch, per_ms: ms(1) };
+    let playback = Playback::new(captures.len(), rate as usize, out_ch, period, out_size as usize);
     for c in &captures {
         c.client.Start().map_err(|e| e.to_string())?;
     }
     render.Start().map_err(|e| e.to_string())?;
-    Ok(Running { render, writer, event, out_size, out_ch, rate, captures, master, tuning })
+    Ok(Running { render, writer, event, out_size, out_ch, captures, master, playback })
 }
 
-/// Drains everything the device has for this channel into its queue.
-/// `master` is Main's Windows volume. Main is the Windows default, so it is what the volume keys,
-/// the taskbar slider and mute move, and they are expected to move everything you hear.
-unsafe fn drain(c: &mut Capture, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap_ms: f64, max_queued: usize, master: f32) -> windows::core::Result<()> {
-    let own = c.windows_volume.as_ref().map_or(1.0, |v| windows_gain(v));
-    let windows = if c.channel == MAIN { own } else { own * master };
+/// Drains everything the device has for channel `lane` into its queue. `windows` is the gain Windows' own
+/// volumes ask for: the channel's, times Main's.
+unsafe fn drain(c: &mut Capture, playback: &mut Playback, lane: usize, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap_ms: f64, windows: f32) -> windows::core::Result<()> {
     loop {
         if c.reader.GetNextPacketSize()? == 0 {
             return Ok(());
         }
         let (mut data, mut got, mut flags, mut position) = (std::ptr::null_mut::<u8>(), 0u32, 0u32, 0u64);
         c.reader.GetBuffer(&mut data, &mut got, &mut flags, Some(&mut position), None)?;
-        let waking = now_ms - c.last_packet_ms.load(Relaxed) >= SILENT_AFTER_MS;
+        let waking = playback.lanes[lane].silent(now_ms);
         if waking {
             c.woke_ms = now_ms;
         }
-        c.last_packet_ms.store(now_ms, Relaxed);
         if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 && !waking && now_ms - c.woke_ms >= SETTLED_AFTER_MS {
             // Frames the device counted that never reached us. None: Windows' own engine hiccuped upstream.
             let lost = position.saturating_sub(c.next_position);
@@ -350,12 +359,7 @@ unsafe fn drain(c: &mut Capture, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap
             c.heard = gain;
         }
         c.dsp.meter.feed(&c.scratch);
-        {
-            let mut q = c.feed.queue.lock().unwrap();
-            q.extend(c.scratch.iter());
-            let excess = q.len().saturating_sub(max_queued);
-            q.drain(..excess);
-        }
+        playback.take_in(lane, now_ms, &c.scratch);
         c.reader.ReleaseBuffer(got)?;
     }
 }
@@ -363,18 +367,8 @@ unsafe fn drain(c: &mut Capture, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap
 unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), String> {
     join_pro_audio();
     let started = Instant::now();
-    let max_queued = s.tuning.per_ms * 100; // hard ceiling on a channel's delay
-    let window = s.tuning.per_ms * 1000;
-    let mut played = 0usize;
-    // The device tells us how much of its buffer it has left each time it wakes us. Filling all of
-    // the rest is the whole 22 ms buffer of delay on a device that empties it between wakes (the
-    // Arctis reads 30-40 ms added where the monitor reads 9); two periods ahead is enough for any
-    // wake jitter seen (3 ms) and keeps the render side at roughly one period.
-    let period = s.rate as usize / 100; // frames; every endpoint on this PC runs 10 ms periods
-    let ahead = (2 * period) as u32;
     let mut stats = (u32::MAX, 0u32, 0u64, 0u32); // padding at wake: min, max, sum, count, over the first seconds
     let (mut last_wake, mut late) = (Instant::now(), (0u32, 0f64)); // late wakes this second: how many, the worst
-    let (mut cushion, mut dry) = (Cushion::new(s.tuning.per_ms), 0u32); // the cushion follows how often playback ran dry
     let result = loop {
         if stop.load(Relaxed) {
             break Ok(());
@@ -389,15 +383,21 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
         let now_ms = started.elapsed().as_millis() as u64;
         let gap_ms = last_wake.elapsed().as_secs_f64() * 1000.0;
         last_wake = Instant::now();
-        if gap_ms > LATE_WAKE_MS {
+        if gap_ms > LATE_WAKE_MS && gap_ms < ASLEEP_MS {
             late = (late.0 + 1, late.1.max(gap_ms));
         }
         for a in s.captures.iter().filter_map(|c| c.awake.as_ref()) {
             top_up(a);
         }
+        // Main is the Windows default, so it is what the volume keys, the taskbar slider and mute move, and
+        // they are expected to move everything you hear.
         // ponytail: Main is assumed to be the Windows default (FreeSeries makes it so); follow the actual default if users move it.
         let master = s.captures.iter().find(|c| c.channel == MAIN).and_then(|c| c.windows_volume.as_ref()).map_or(1.0, |v| windows_gain(v));
-        if let Some(e) = s.captures.iter_mut().find_map(|c| drain(c, dsp, s.out_ch, now_ms, gap_ms, max_queued, master).err().map(|e| format!("{} capture: {e}", c.channel))) {
+        let playback = &mut s.playback;
+        if let Some(e) = s.captures.iter_mut().enumerate().find_map(|(lane, c)| {
+            let own = if c.channel == MAIN { 1.0 } else { c.windows_volume.as_ref().map_or(1.0, |v| windows_gain(v)) };
+            drain(c, playback, lane, dsp, s.out_ch, now_ms, gap_ms, own * master).err().map(|e| format!("{} capture: {e}", c.channel))
+        }) {
             break Err(e);
         }
 
@@ -411,7 +411,7 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
                 log::info!("output buffer {} frames; at wake the device still held {}..{} frames, {} on average", s.out_size, stats.0, stats.1, stats.2 / 500);
             }
         }
-        let space = (s.out_size - padding).min(ahead.saturating_sub(padding));
+        let space = s.playback.space(now_ms, gap_ms, padding as usize, s.out_size as usize) as u32;
         if space == 0 {
             continue;
         }
@@ -421,15 +421,7 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
         };
         let data = std::slice::from_raw_parts_mut(buffer as *mut f32, space as usize * s.out_ch);
         data.fill(0.0);
-        played += data.len();
-        let second_over = played >= window;
-        for c in s.captures.iter_mut() {
-            dry += c.feed.mix_into(data, now_ms, second_over, &s.tuning);
-        }
-        if second_over {
-            played = 0;
-            s.tuning.cushion = cushion.after_second(dry);
-            dry = 0;
+        if s.playback.mix_into(data, now_ms, padding as usize) {
             // The device plays out what it holds while it waits for us: a wake this late is a hole in the sound,
             // whoever held it up (a stalled USB controller, a PC too busy to run this thread).
             if late.0 > 0 {
