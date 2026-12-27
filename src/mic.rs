@@ -296,6 +296,7 @@ unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<
     // one to the other without changing the sum (2026-11-13: the feed eased that "excess" out of the
     // queue on its own, the cable came up 10 ms short, the mic was stretched back, every 10-30 s).
     let mut least_lead = usize::MAX;
+    let mut patience = Patience::default();
     let mut most_lead = 0usize; // and the most: one wake without a packet is not a second of being short
     let mut input = Input::default();
     let mut pending: Vec<f32> = Vec::with_capacity(FRAME * 4); // mono, waiting for a whole RNNoise frame
@@ -390,7 +391,7 @@ unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<
             primed = false;
         }
         let ready = feed.ready(&tuning) as u32;
-        if !primed && ready < ahead {
+        if !primed && ready + 1 < ahead { // `ready` keeps a frame back; without the 1 this waited for a fourth packet
             continue;
         }
         if !primed && !ever_primed {
@@ -415,7 +416,7 @@ unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<
         (least_lead, most_lead) = (least_lead.min(lead), most_lead.max(lead));
         if second_over {
             played = 0;
-            match steer(least_lead, most_lead, ahead as usize, tuning.slack / s.out_ch, period) {
+            match patience.after_second(steer(least_lead, most_lead, ahead as usize, tuning.slack / s.out_ch, period)) {
                 Steer::Stretch(n) => {
                     log::info!("mic: {} ms short of three periods all second: stretching the mic over it", n * 1000 / s.rate as usize);
                     feed.ease_by(-(n as isize));
@@ -531,9 +532,54 @@ fn steer(least_lead: usize, most_lead: usize, ahead: usize, slack: usize, period
     }
 }
 
+/// How many seconds in a row of extra lead it takes before it is eased out.
+const EXTRA_SECONDS: u32 = 30;
+
+/// Extra lead for a second or two is the mic's packets sliding past the cable's wakes. Eased out at once, it was missing
+/// at the next slide and stretched back in: 13,857 corrections in a month of log, for nothing (2026-12-27).
+#[derive(Default)]
+struct Patience {
+    seconds: u32,
+    /// The least extra in any of them: that much really wasn't needed.
+    least: usize,
+}
+
+impl Patience {
+    fn after_second(&mut self, steer: Steer) -> Steer {
+        let Steer::Ease(extra) = steer else {
+            *self = Patience::default();
+            return steer;
+        };
+        self.least = if self.seconds == 0 { extra } else { self.least.min(extra) };
+        self.seconds += 1;
+        if self.seconds < EXTRA_SECONDS {
+            return Steer::Hold;
+        }
+        Steer::Ease(std::mem::take(self).least)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_lead_is_eased_out_only_once_it_stays() {
+        let mut patience = Patience::default();
+        for _ in 0..3 {
+            for _ in 0..EXTRA_SECONDS - 1 {
+                assert_eq!(patience.after_second(Steer::Ease(480)), Steer::Hold);
+            }
+            assert_eq!(patience.after_second(Steer::Hold), Steer::Hold, "gone by itself: start over");
+        }
+        assert_eq!(patience.after_second(Steer::Ease(300)), Steer::Hold);
+        for _ in 0..EXTRA_SECONDS - 2 {
+            patience.after_second(Steer::Ease(480));
+        }
+        assert_eq!(patience.after_second(Steer::Ease(480)), Steer::Ease(300), "no more than was always there");
+        assert_eq!(patience.after_second(Steer::Stretch(480)), Steer::Stretch(480), "too little is made up for at once");
+        assert_eq!(patience.after_second(Steer::Cut(5000)), Steer::Cut(5000));
+    }
 
     #[test]
     fn a_mic_on_the_second_input_is_found_and_the_first_one_wins() {
