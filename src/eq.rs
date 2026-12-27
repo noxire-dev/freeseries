@@ -179,6 +179,7 @@ impl Limiter {
 #[derive(Clone)]
 struct Curve {
     preamp: f64,
+    bands: Vec<Band>,
     coeffs: Vec<Coeffs>,
     /// Transposed direct form II state, indexed `[band * channels + channel]`.
     state: Vec<[f64; 2]>,
@@ -228,7 +229,7 @@ pub struct Eq {
 
 impl Eq {
     pub fn new(preset: &Preset, sample_rate: f64, channels: usize) -> Self {
-        let mut eq = Eq { channels, sample_rate, preset: preset.clone(), loud: false, on: true, curve: Curve { preamp: 1.0, coeffs: Vec::new(), state: Vec::new() }, leaving: None };
+        let mut eq = Eq { channels, sample_rate, preset: preset.clone(), loud: false, on: true, curve: Curve { preamp: 1.0, bands: Vec::new(), coeffs: Vec::new(), state: Vec::new() }, leaving: None };
         eq.rebuild();
         eq.leaving = None; // nothing has been heard yet
         eq
@@ -238,12 +239,19 @@ impl Eq {
         let next = if self.on {
             let db = if self.loud { self.preset.preamp_db.max(0.0) } else { self.preset.preamp_db };
             let coeffs: Vec<Coeffs> = self.preset.bands.iter().map(|&b| coeffs(b, self.sample_rate)).collect();
-            // The same bands moved a little go on from where they were.
-            let size = coeffs.len() * self.channels;
-            let state = if self.curve.state.len() == size { self.curve.state.clone() } else { vec![[0.0; 2]; size] };
-            Curve { preamp: 10f64.powf(db / 20.0), coeffs, state }
+            // A band moved a little goes on from where it was. One that is another filter now starts from nothing:
+            // with a treble filter's memory a bass filter rings louder than the sound.
+            let mut state = vec![[0.0; 2]; coeffs.len() * self.channels];
+            let bands = self.preset.bands.clone();
+            for (i, (new, old)) in bands.iter().zip(&self.curve.bands).enumerate() {
+                if new.kind == old.kind && (new.fc / old.fc).max(old.fc / new.fc) < 1.5 {
+                    let of_band = i * self.channels..(i + 1) * self.channels;
+                    state[of_band.clone()].copy_from_slice(&self.curve.state[of_band]);
+                }
+            }
+            Curve { preamp: 10f64.powf(db / 20.0), bands, coeffs, state }
         } else {
-            Curve { preamp: 1.0, coeffs: Vec::new(), state: Vec::new() }
+            Curve { preamp: 1.0, bands: Vec::new(), coeffs: Vec::new(), state: Vec::new() }
         };
         let old = std::mem::replace(&mut self.curve, next);
         self.leaving.get_or_insert(old); // two changes before the next packet: it is the first that was heard
@@ -275,8 +283,13 @@ impl Eq {
                 }
             }
         } else if self.on {
-            for frame in interleaved.chunks_exact_mut(channels) {
-                for (ch, sample) in frame.iter_mut().enumerate() {
+            for ch in 0..channels {
+                // Silence into settled filters is silence: an idle channel, or the sides of a 7.1 output nothing plays on.
+                let settled = self.curve.state.iter().skip(ch).step_by(channels).all(|s| *s == [0.0; 2]);
+                if settled && interleaved.iter().skip(ch).step_by(channels).all(|x| *x == 0.0) {
+                    continue;
+                }
+                for sample in interleaved.iter_mut().skip(ch).step_by(channels) {
                     *sample = self.curve.step(*sample, ch, channels) as f32;
                 }
             }
@@ -418,5 +431,52 @@ mod tests {
         let mut next = [0.5; 960];
         eq.process(&mut next);
         assert!(next.iter().all(|x| x.is_finite()), "and a band above the sample rate or without a width stays in bounds");
+    }
+
+    /// The filters of a preset with as many bands took over the old ones' memory, wherever those were: a bass filter
+    /// handed a treble filter's memory rang at +20 dBFS (2026-12-27).
+    #[test]
+    fn a_preset_with_as_many_bands_does_not_thump() {
+        let one = |kind, fc, gain_db| Preset { preamp_db: 0.0, bands: vec![Band { kind, fc, gain_db, q: 1.0 }] };
+        for (what, from, to) in [
+            ("treble to bass", one(Kind::Peak, 8000.0, 6.0), one(Kind::Peak, 40.0, 3.0)),
+            ("mids to bass", one(Kind::Peak, 3000.0, 6.0), one(Kind::Peak, 60.0, 3.0)),
+            ("shelf to peak", one(Kind::HighShelf, 3000.0, 6.0), one(Kind::Peak, 3000.0, 3.0)),
+            ("a slider dragged", one(Kind::Peak, 1000.0, 3.0), one(Kind::Peak, 1100.0, 3.5)),
+            ("boost to cut", one(Kind::LowShelf, 100.0, 9.0), one(Kind::LowShelf, 100.0, -9.0)),
+        ] {
+            let peak = |s: &[f32]| s.iter().fold(0f32, |m, x| m.max(x.abs()));
+            let tone = |from: usize| (from..from + 480).map(|n| 0.25 * (2.0 * PI * from_hz(what) * n as f64 / 48000.0).sin() as f32).collect::<Vec<_>>();
+            let mut eq = Eq::new(&from, 48000.0, 1);
+            let (mut before, mut after) = (0f32, 0f32);
+            for i in 0..200 {
+                if i == 100 {
+                    eq.retune(&to);
+                }
+                let mut packet = tone(i * 480);
+                eq.process(&mut packet);
+                if i >= 100 { after = after.max(peak(&packet)) } else if i >= 50 { before = before.max(peak(&packet)) }
+            }
+            assert!(after < before.max(0.25) * 1.25, "{what}: {before} before, {after} after");
+        }
+        fn from_hz(what: &str) -> f64 {
+            match what { "treble to bass" => 8000.0, "boost to cut" => 60.0, "a slider dragged" => 1000.0, _ => 3000.0 }
+        }
+    }
+
+    /// A stereo sound on a 7.1 output: six sides of silence cost as much as six of music.
+    #[test]
+    fn silent_sides_are_skipped_and_nothing_else_changes() {
+        let preset = Preset { preamp_db: -3.0, bands: vec![Band { kind: Kind::LowShelf, fc: 100.0, gain_db: 6.0, q: 0.7 }, Band { kind: Kind::Peak, fc: 3000.0, gain_db: -4.0, q: 1.0 }] };
+        let sound = |n: usize| if n < 960 { (n as f32 * 0.13).sin() * 0.5 } else { 0.0 };
+        let mut wide = Eq::new(&preset, 48000.0, 8);
+        let mut mono = Eq::new(&preset, 48000.0, 1);
+        for packet in 0..6 {
+            let mut eight: Vec<f32> = (0..480).flat_map(|i| { let mut f = [0.0; 8]; f[1] = sound(packet * 480 + i); f }).collect();
+            let mut one: Vec<f32> = (0..480).map(|i| sound(packet * 480 + i)).collect();
+            wide.process(&mut eight);
+            mono.process(&mut one);
+            assert!(eight.chunks_exact(8).zip(&one).all(|(f, x)| f[1] == *x && f[0] == 0.0 && f[7] == 0.0), "packet {packet}: what rings on after the sound is still heard");
+        }
     }
 }

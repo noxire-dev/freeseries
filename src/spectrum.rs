@@ -34,8 +34,10 @@ impl Tap {
     pub fn push(&mut self, interleaved: &[f32], channels: usize, sample_rate: f32) {
         self.sample_rate = sample_rate;
         self.last_push = Some(Instant::now());
+        // The sound is in the front two; the other sides of a surround output are silent (`strip::fit`).
+        let heard = channels.min(2);
         for frame in interleaved.chunks_exact(channels) {
-            self.ring[self.next] = frame.iter().sum::<f32>() / channels as f32;
+            self.ring[self.next] = frame[..heard].iter().sum::<f32>() / heard as f32;
             self.next = (self.next + 1) % FFT_SIZE;
         }
     }
@@ -141,5 +143,17 @@ mod tests {
         let loudest = spectrum.iter().cloned().fold(FLOOR_DB, f32::max);
         assert!(loudest > -6.0, "a full-scale 40 Hz tone should be near 0 dBFS somewhere, loudest band is {loudest}");
         assert!((0..96).max_by(|a, b| spectrum[*a].total_cmp(&spectrum[*b])).unwrap().abs_diff(band_of(40.0, 96)) <= 1);
+    }
+
+    #[test]
+    fn a_stereo_sound_reads_the_same_on_a_surround_output() {
+        let level = |channels: usize| {
+            let mut tap = Tap::default();
+            let s: Vec<f32> = (0..FFT_SIZE).flat_map(|n| (0..channels).map(move |ch| if ch < 2 { (2.0 * PI * 1000.0 * n as f32 / 48_000.0).sin() } else { 0.0 })).collect();
+            tap.push(&s, channels, 48_000.0);
+            tap.spectrum(96)[band_of(1000.0, 96)]
+        };
+        assert!((level(8) - level(2)).abs() < 0.01, "{} against {}", level(8), level(2));
+        assert!((level(1) - level(2)).abs() < 0.01);
     }
 }

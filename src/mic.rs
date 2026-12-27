@@ -7,11 +7,11 @@
 
 use crate::engine::{DeviceInfo, PeakMeter, PresetCell};
 use crate::eq::{self, Eq};
-use crate::native::{at_rate, device, enumerator, format_of, id_of, CAPTURE_BUFFER_HNS, ID_PREFIX};
+use crate::native::{at_rate, device, enumerator, format_of, id_of, ramp, CAPTURE_BUFFER_HNS, ID_PREFIX};
 use crate::spectrum::Tap;
 use crate::wasapi::{join_pro_audio, Feed, Tuning};
 use crate::level::Leveller;
-use crate::voice::{Cleaner, Gate, FRAME, RATE as RNNOISE_RATE};
+use crate::voice::{MicCleaner, FRAME, RATE as RNNOISE_RATE};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -85,7 +85,11 @@ impl Settings {
 
     /// dBFS per log-spaced band of the voice as it leaves (noise removed, EQ applied), or `None` while the analyser is off.
     pub fn spectrum(&self, bands: usize) -> Option<Vec<f32>> {
-        self.analysing.load(Relaxed).then(|| self.tap.lock().unwrap().spectrum(bands))
+        if !self.analysing.load(Relaxed) {
+            return None;
+        }
+        let tap = self.tap.lock().unwrap().clone(); // the mic thread skips what arrives while this is locked
+        Some(tap.spectrum(bands))
     }
 
     /// For the mic thread. Never blocks: a frame that arrives while the UI reads is skipped.
@@ -295,8 +299,8 @@ unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<
     let mut most_lead = 0usize; // and the most: one wake without a packet is not a second of being short
     let mut input = Input::default();
     let mut pending: Vec<f32> = Vec::with_capacity(FRAME * 4); // mono, waiting for a whole RNNoise frame
-    let mut cleaner = Cleaner::default();
-    let mut gate = Gate::default();
+    let mut cleaner = MicCleaner::default();
+    let mut heard = settings.gain(); // the volume last applied, to ramp from
     let mut leveller = Leveller::new(s.rate as f32, 1);
     let mut clean = [0f32; FRAME];
     let mut eq = Eq::new(&settings.eq.get(), s.rate as f64, 1);
@@ -351,15 +355,11 @@ unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<
         let mut q = queue.lock().unwrap();
         let mut taken = 0;
         for frame in pending.chunks_exact(FRAME) {
-            if strength > 0.0 {
-                let voice = cleaner.process(frame, &mut clean, strength);
-                gate.process([&mut clean], voice, strength);
-            } else {
-                clean.copy_from_slice(frame);
-            }
+            cleaner.process(frame, &mut clean, strength);
             leveller.process(&mut clean, even_out);
-            if gain != 1.0 {
-                clean.iter_mut().for_each(|x| *x *= gain);
+            if gain != 1.0 || heard != 1.0 {
+                ramp(&mut clean, 1, heard, gain);
+                heard = gain;
             }
             eq.process(&mut clean);
             eq::limit(&mut clean);

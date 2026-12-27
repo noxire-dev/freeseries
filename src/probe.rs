@@ -43,7 +43,7 @@ struct Band {
 
 impl Band {
     fn new(hz: f32, db: f32, rate: f32) -> Band {
-        let w0 = 2.0 * PI * hz / rate;
+        let w0 = 2.0 * PI * hz.min(0.49 * rate) / rate; // at half the rate and above there is no such filter
         let alpha = w0.sin() / (2.0 * Q);
         let a0 = 1.0 + alpha;
         // Uniform noise in [-1, 1] has power 1/3 across 0..rate/2; this is the share of it this very filter lets through.
@@ -159,5 +159,12 @@ mod tests {
 
         let loud = Probe::new(Tone { hz: 1000.0, db: 0.0, reference_db: 6.0 }, rate);
         assert_eq!((loud.tone.db, loud.tone.reference_db), (MAX_DB, MAX_DB), "clamped to the ceiling");
+    }
+
+    #[test]
+    fn a_band_the_device_cannot_play_is_still_a_number() {
+        let mut out = [0.0; 32_000];
+        Probe::new(Tone { hz: 10_000.0, db: -30.0, reference_db: -30.0 }, 16_000.0).fill(&mut out, 1);
+        assert!(out.iter().all(|x| x.is_finite() && x.abs() < 1.0));
     }
 }

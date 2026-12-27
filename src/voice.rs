@@ -25,12 +25,18 @@ impl Default for Cleaner {
 impl Cleaner {
     /// Cleans `frame` into `out`; `strength` 0 is the raw voice, 1 all RNNoise can. Returns how sure it is that somebody talks.
     pub fn process(&mut self, frame: &[f32], out: &mut [f32], strength: f32) -> f32 {
-        self.scaled.iter_mut().zip(frame).for_each(|(s, x)| *s = x * 32767.0); // it counts in 16-bit units
+        // A NaN is undefined behaviour in the library, and stays in its memory for ever.
+        let sound = |x: &f32| if x.is_finite() { *x } else { 0.0 };
+        for (i, (s, x)) in self.scaled.iter_mut().zip(frame).enumerate() {
+            // It counts in 16-bit units. The hair on top (-210 dBFS) keeps its filters from fading into numbers so small
+            // that every step takes the CPU a hundred times as long: a muted mic cost 4 % of a core.
+            *s = sound(x) * 32767.0 + if i % 2 == 0 { 1e-6 } else { -1e-6 };
+        }
         let voice = self.state.process_frame(out, &self.scaled);
         for (c, raw) in out.iter_mut().zip(&self.dry) {
             *c = raw + strength * (*c / 32767.0 - raw);
         }
-        self.dry.copy_from_slice(frame);
+        self.dry.iter_mut().zip(frame).for_each(|(d, x)| *d = sound(x));
         voice
     }
 }
@@ -63,6 +69,47 @@ impl Gate {
             self.gain = if self.hold > 0 { 1.0 } else { (self.gain * Self::RELEASE).max(floor) };
             sides.iter_mut().for_each(|s| s[i] *= self.gain);
         }
+    }
+}
+
+/// The mic's voice, whole frames of it. Off, it passes as it is, with no delay and at no cost. Switched on or off it
+/// fades over within a frame, because the cleaned voice is 10 ms behind the raw one and a jump between them is a click.
+#[derive(Default)]
+pub struct MicCleaner {
+    /// Only while it is on, or on its way out.
+    on: Option<(Cleaner, Gate)>,
+    /// Frames since it was switched on.
+    age: usize,
+    /// How much of the clean voice is heard, 0 or 1 at the end of a frame.
+    mix: f32,
+    strength: f32,
+}
+
+impl MicCleaner {
+    pub fn process(&mut self, frame: &[f32], out: &mut [f32], strength: f32) {
+        if strength > 0.0 {
+            self.strength = strength;
+            if self.on.is_none() {
+                (self.on, self.age) = (Some(Default::default()), 0);
+            }
+        } else if self.mix == 0.0 {
+            self.on = None;
+        }
+        let Some((cleaner, gate)) = &mut self.on else {
+            out.copy_from_slice(frame);
+            return;
+        };
+        let voice = cleaner.process(frame, out, self.strength);
+        gate.process([out], voice, self.strength);
+        self.age += 1;
+        let (from, to) = (self.mix, if strength > 0.0 && self.age * FRAME > SETTLE { 1.0 } else { 0.0 });
+        if from < 1.0 || to < 1.0 {
+            for (i, (clean, raw)) in out.iter_mut().zip(frame).enumerate() {
+                let part = from + (to - from) * (i + 1) as f32 / FRAME as f32;
+                *clean = raw + (*clean - raw) * part;
+            }
+        }
+        self.mix = to;
     }
 }
 
@@ -238,5 +285,52 @@ mod tests {
         for i in 0..n {
             assert!((sound[i * 2] - sine(i)).abs() < 1e-3 && (sound[i * 2 + 1] + sine(i)).abs() < 1e-3, "sample {i}: {} against {}", sound[i * 2], sine(i));
         }
+    }
+
+    /// In exact silence RNNoise's filters fade into numbers the CPU is a hundred times slower with: a muted mic cost 4 %
+    /// of a core, more than anything else in the engine (2026-12-27).
+    #[test]
+    fn silence_costs_no_more_than_a_voice() {
+        let (mut cleaner, mut out) = (Cleaner::default(), [0f32; FRAME]);
+        // The fastest of many frames: what else the PC does can only make one slower.
+        let mut fastest = |frame: &[f32], frames: usize| {
+            (0..frames).map(|_| { let t = std::time::Instant::now(); cleaner.process(frame, &mut out, 1.0); t.elapsed() }).min().unwrap()
+        };
+        let voice: Vec<f32> = (0..FRAME).map(|i| 0.3 * (TAU * 200.0 * i as f32 / RATE as f32).sin()).collect();
+        let talking = fastest(&voice, 100);
+        fastest(&[0.0; FRAME], 200); // two seconds in
+        let silent = fastest(&[0.0; FRAME], 50);
+        println!("voice {talking:?}, silence {silent:?}");
+        assert!(silent * 2 < talking * 3, "voice {talking:?}, silence {silent:?}");
+    }
+
+    #[test]
+    fn a_broken_sample_does_not_silence_the_mic_for_good() {
+        let (mut cleaner, mut out) = (Cleaner::default(), [0f32; FRAME]);
+        let mut broken = hiss(FRAME);
+        (broken[7], broken[9]) = (f32::NAN, f32::INFINITY);
+        cleaner.process(&broken, &mut out, 0.8);
+        for frame in hiss(FRAME * 5).chunks_exact(FRAME) {
+            cleaner.process(frame, &mut out, 0.8);
+            assert!(out.iter().all(|x| x.is_finite()));
+        }
+    }
+
+    /// The raw voice is 10 ms ahead of the cleaned one, so going from one to the other was a jump of half of full scale.
+    #[test]
+    fn switching_the_mics_noise_removal_does_not_click_and_off_is_raw() {
+        // 210 Hz: the 10 ms between the two are not a whole number of periods.
+        let sound: Vec<f32> = (0..FRAME * 100).map(|i| 0.5 * (TAU * 210.0 * i as f32 / RATE as f32).sin()).collect();
+        let (mut voice, mut played) = (MicCleaner::default(), Vec::new());
+        for (i, frame) in sound.chunks_exact(FRAME).enumerate() {
+            let mut out = [0f32; FRAME];
+            voice.process(frame, &mut out, if (20..60).contains(&i) { 1e-6 } else { 0.0 }); // next to nothing: only the switching is heard
+            played.extend(out);
+        }
+        let steepest = |s: &[f32]| s.windows(2).fold(0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(steepest(&played) < steepest(&sound) * 1.5, "{} against {}", steepest(&played), steepest(&sound));
+        assert_eq!(played[..FRAME * 20], sound[..FRAME * 20]);
+        assert_eq!(played[FRAME * 62..], sound[FRAME * 62..], "and it is off again, with no delay left");
+        assert_ne!(played[FRAME * 40..FRAME * 41], sound[FRAME * 40..FRAME * 41], "it was on in between");
     }
 }
