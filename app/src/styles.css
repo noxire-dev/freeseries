@@ -228,6 +228,11 @@ a,
   stroke-linejoin: round;
 }
 
+.nav small.is-news {
+  font-weight: 600;
+  color: var(--amber);
+}
+
 .nav-label {
   flex: none;
 }
@@ -1580,6 +1585,10 @@ select.cell {
   padding: 4px 0;
 }
 
+.row-title small.is-problem {
+  color: var(--amber);
+}
+
 .row-title small {
   display: block;
   font-size: 12px;
@@ -1804,6 +1813,42 @@ select.cell {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.choices {
+  display: grid;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+
+.choice input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+
+.choice small {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.choices:disabled,
+.choice:has(input:disabled) {
+  color: var(--faint);
+}
+
+.choice + .button,
+.step-state + .button {
+  margin-top: 12px;
 }
 
 .step-state {

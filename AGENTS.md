@@ -10,7 +10,7 @@ A free Sonar alternative for Windows: parametric EQ that sits after the user's o
 | `app/src-tauri/` | The Tauri 2 shell: commands, setup, autostart, the MCP server, handing the Windows default back. |
 | `app/src/` | The React UI. `App.tsx` holds the state, `views.tsx` the pages, `Flyout.tsx` the panel over the tray icon, `backup.ts` the settings file, `api.ts` the Tauri and mock backends. |
 | `examples/` | Hardware probes and measurement tools (`latency.rs`, `soak.rs`, `wakes.rs`, `miclatency.rs`). |
-| `tools/` | PowerShell for load and stall tests, and `readme-shots.mjs` for the README screenshots. |
+| `tools/` | PowerShell for load and stall tests, `readme-shots.mjs` for the README screenshots, `fresh-pc/` for the install test in CI. |
 | `docs/roadmap.md` | A dated log of what was built, what was measured and what is still unproven. Read it before trusting a number. |
 
 ## Trying a change without touching the live setup
@@ -43,7 +43,15 @@ cd app/src-tauri && cargo test --lib  # the shell: token auth, elevation, defaul
 
 `.githooks/pre-commit` runs it. In a new clone: `git config core.hooksPath .githooks`, then `npm ci` in `app/`.
 
-CI (`.github/workflows/build.yml`) runs the tests on every push to master and builds the NSIS installer. A release is still a manual `gh release`.
+CI (`.github/workflows/build.yml`) runs the tests on every push to master and builds the NSIS installer. A manual run (`gh workflow run build`) also puts it on a fresh PC: `tools/fresh-pc` installs the real app, clicks through setup, updates it from an older version, kills it, uninstalls it, and checks each time what Windows plays into. Those scripts refuse to run outside CI.
+
+## Releasing
+
+1. The version in `app/src-tauri/tauri.conf.json`, `app/src-tauri/Cargo.toml` (and its lock), `app/package.json` (and its lock), and a `## <version>` section in `CHANGELOG.md`, which becomes the release notes.
+2. Push master, run the workflow by hand, and wait for the fresh-PC job.
+3. `git tag v<version> && git push origin v<version>`. CI repeats all of it and publishes the release with `latest.json`, which installed copies ask for. Publishing is public: ask the owner first.
+
+Updates are signed with a key that is only in the owner's `~/.tauri/freeseries.key` and in the repository secret `TAURI_SIGNING_PRIVATE_KEY`. Without that key installed copies can never be updated again. Don't mark a release as a pre-release: GitHub's "latest" skips those.
 
 Never skip, delete or loosen a check to get a pass. If a check is wrong, say so and show why.
 

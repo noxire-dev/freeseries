@@ -1,5 +1,6 @@
-# Builds the Windows installer on every push to master and every v* tag, after the checks pass.
-# The installer is an artifact of the run; publishing a release stays a manual `gh release`.
+# Every push to master and every v* tag: the checks, then the Windows installer.
+# A tag or a manual run also puts that installer on a fresh PC (tools/fresh-pc): install, setup, update, uninstall.
+# A tag that gets through all of it becomes a release, which installed copies then offer as an update.
 name: build
 on:
   push:
@@ -7,11 +8,24 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      # Absent in a fork: its installer builds without the signature an update needs.
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
     steps:
       - uses: actions/checkout@v4
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $version = (Get-Content app/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "tag $env:GITHUB_REF_NAME, but tauri.conf.json says $version" }
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -30,14 +44,83 @@ jobs:
         working-directory: app
       - run: cargo test --release --lib
         working-directory: app/src-tauri
-      - run: npx tauri build --bundles nsis
-        working-directory: app
-      - name: Checksum
+      - name: Installer
         shell: pwsh
+        working-directory: app
         run: |
-          $exe = Get-ChildItem app/src-tauri/target/release/bundle/nsis/*-setup.exe
-          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() + "  " + $exe.Name | Out-File -Encoding ascii "$($exe.FullName).sha256"
+          $signed = if ($env:TAURI_SIGNING_PRIVATE_KEY) { '--config', 'src-tauri/tauri.release.conf.json' }
+          npx tauri build --bundles nsis @signed
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory ../out | Out-Null
+          $made = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe
+          # The same name every time, so releases/latest/download/FreeSeries-setup.exe is always the newest one.
+          Move-Item $made ../out/FreeSeries-setup.exe
+          if ($signed) { Move-Item "$made.sig" ../out/FreeSeries-setup.exe.sig }
+          (Get-FileHash ../out/FreeSeries-setup.exe -Algorithm SHA256).Hash.ToLower() + "  FreeSeries-setup.exe" | Out-File -Encoding ascii ../out/FreeSeries-setup.exe.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: FreeSeries-installer
-          path: app/src-tauri/target/release/bundle/nsis/*-setup.exe*
+          path: out/*
+      - name: The same app as version 0.0.1, to update from
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        working-directory: app
+        run: npx tauri build --bundles nsis --config ../tools/fresh-pc/old.conf.json
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        with:
+          name: old-installer
+          path: app/src-tauri/target/release/bundle/nsis/*-setup.exe
+          retention-days: 3
+
+  fresh-pc:
+    needs: windows
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+      - name: Something to listen on
+        shell: pwsh
+        run: tools/fresh-pc/speakers.ps1
+      - name: Install, set up, update, uninstall
+        shell: pwsh
+        run: |
+          $version = (Get-Content app/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          tools/fresh-pc/run.ps1 -Old (Get-ChildItem installers/old-installer/*-setup.exe).FullName -New (Resolve-Path installers/FreeSeries-installer/FreeSeries-setup.exe) -Version $version
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fresh-pc
+          path: fresh-pc/
+
+  release:
+    needs: [windows, fresh-pc]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: FreeSeries-installer
+          path: out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '/^## /{on=($2==v); next} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md says nothing about $version"; exit 1; }
+          jq -n --arg v "$version" --arg sig "$(cat out/FreeSeries-setup.exe.sig)" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/FreeSeries-setup.exe" \
+            '{version: $v, platforms: {"windows-x86_64": {signature: $sig, url: $url}}}' > out/latest.json
+          # Not marked as a pre-release: GitHub's "latest" skips those, and installed copies ask for latest.
+          gh release create "$GITHUB_REF_NAME" --title "FreeSeries $version (beta)" --notes-file notes.md \
+            out/FreeSeries-setup.exe out/FreeSeries-setup.exe.sha256 out/latest.json

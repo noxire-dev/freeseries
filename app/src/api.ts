@@ -1,3 +1,4 @@
+import type { UpdateApi } from "./updates";
 import type { ExtraChannel } from "./devices";
 import type { FlyoutState, TrayItem } from "./tray";
 import type { HotkeyAction } from "./shortcuts";
@@ -21,7 +22,12 @@ export interface Plan {
 /** A preset from an Equalizer APO file, and the filters in it that we have no band for, by their code ("HP", "NO"). */
 export interface Import { preset: Preset; skipped: string[] }
 export type Status = { state: "stopped" } | { state: "running"; output: string } | { state: "reconnecting"; error: string };
-export interface Snapshot { status: Status; bypass: boolean }
+export interface Snapshot {
+  status: Status;
+  bypass: boolean;
+  /** Outputs that should be playing and that Windows won't open, by id. */
+  refused: Record<string, { name: string; error: string }>;
+}
 
 /** A polled value comes back from the backend as a fresh object every call, so React would
  *  re-render for a value that never changed. Use with the updating form of a setter:
@@ -58,6 +64,8 @@ export interface WindowApi {
   minimize(): void;
   toggleMaximize(): void;
   close(): void;
+  /** Brings the window back from the tray. */
+  show(): void;
 }
 
 export interface SetupApi {
@@ -67,6 +75,8 @@ export interface SetupApi {
   nameDevice(known: Record<string, string>): Promise<string[]>;
   /** Installs the virtual device for that channel. Windows asks for permission. */
   addChannelDevice(channel: ExtraChannel): Promise<string[]>;
+  /** Windows plays into the FreeSeries device from now on. */
+  makeDefault(): Promise<void>;
   openSoundSettings(): Promise<void>;
   /** Id of the output Windows plays to by default. */
   defaultOutput(): Promise<string | null>;
@@ -232,6 +242,8 @@ export interface MicApi {
   /** dBFS per log-spaced band (20 Hz to 20 kHz) of the voice as it leaves. Null while the analyser is off. */
   spectrum(bands: number): Promise<number[] | null>;
   snapshot(): Promise<MicSnapshot>;
+  /** Whether a microphone that didn't open would now. */
+  opens(id: string): Promise<boolean>;
   /** Peak of the cleaned-up voice since the last call, linear: 1 is full scale. */
   level(): Promise<number>;
   openCableSite(): Promise<void>;
@@ -292,6 +304,7 @@ export async function tauriSetup(): Promise<SetupApi> {
     installDevice: () => invoke("install_device"),
     nameDevice: (known) => invoke("name_device", { known }),
     addChannelDevice: (channel) => invoke("add_channel_device", { channel }),
+    makeDefault: () => invoke("make_default"),
     openSoundSettings: () => invoke("open_sound_settings"),
     defaultOutput: () => invoke("default_output"),
   };
@@ -300,6 +313,39 @@ export async function tauriSetup(): Promise<SetupApi> {
 export async function tauriInfo(): Promise<InfoApi> {
   const { invoke } = await import("@tauri-apps/api/core");
   return { about: () => invoke("about"), idleSeconds: () => invoke("idle_seconds") };
+}
+
+export async function tauriUpdates(): Promise<UpdateApi> {
+  const { Channel, invoke } = await import("@tauri-apps/api/core");
+  const { openUrl } = await import("@tauri-apps/plugin-opener");
+  return {
+    check: () => invoke("check_update"),
+    install: (onProgress) => {
+      const progress = new Channel<number>();
+      progress.onmessage = onProgress;
+      return invoke("install_update", { progress });
+    },
+    openNotes: (version) => openUrl(`https://github.com/noxire-dev/freeseries/releases/tag/v${version}`),
+  };
+}
+
+/** `?update` previews a newer version, `?offline` a check that fails. The download breaks off the first time. */
+export function mockUpdates(): UpdateApi {
+  let tries = 0;
+  return {
+    check: async () => {
+      await wait(400);
+      if (location.search.includes("offline")) throw new Error("error sending request for url (https://github.com/noxire-dev/freeseries/releases/latest/download/latest.json)");
+      return location.search.includes("update") ? "9.9.9" : null;
+    },
+    install: async (onProgress) => {
+      for (let part = 0; part <= 1; part += 0.1) (onProgress(part), await wait(120));
+      if (!tries++) throw new Error("connection closed before message completed");
+      location.reload();
+      await wait(60_000);
+    },
+    openNotes: async (version) => void window.open(`https://github.com/noxire-dev/freeseries/releases/tag/v${version}`, "_blank"),
+  };
 }
 
 export async function tauriHotkeys(): Promise<HotkeyApi> {
@@ -367,8 +413,9 @@ export async function tauriLog(): Promise<LogApi> {
 
 export async function tauriWindow(): Promise<WindowApi> {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const { invoke } = await import("@tauri-apps/api/core");
   const w = getCurrentWindow();
-  return { minimize: () => void w.minimize(), toggleMaximize: () => void w.toggleMaximize(), close: () => void w.close() };
+  return { minimize: () => void w.minimize(), toggleMaximize: () => void w.toggleMaximize(), close: () => void w.close(), show: () => void invoke("open_app") };
 }
 
 // Browser preview state. `?fresh` previews a PC where nothing is set up yet, `?lostname` one where Media lost its name.
@@ -387,13 +434,15 @@ export const mockSetup = (): SetupApi => ({
     preview[channel] = true;
     return ["driver installed", `endpoint: 'Speakers' -> 'FreeSeries ${channel === "chat" ? "Chat" : "Media"}'`];
   },
+  makeDefault: async () => void (preview.isDefault = true),
   openSoundSettings: async () => void wait(2500).then(() => (preview.isDefault = true)), // "the user" picks it
   defaultOutput: async () => (preview.installed && preview.isDefault ? "wasapi:fx" : "wasapi:rtk"),
 });
 
 /** Browser preview: a fake engine with the devices of a typical setup. */
 export function mockEngine(): EngineApi {
-  let state: Snapshot = { status: { state: "stopped" }, bypass: false };
+  let state: Snapshot = { status: { state: "stopped" }, bypass: false, refused: {} };
+  const stuck = location.search.includes("stuck"); // the headset is listed and won't open
   const kinds: Record<string, Kind> = { PK: "peak", LSC: "lowShelf", LS: "lowShelf", HSC: "highShelf", HS: "highShelf" };
   return {
     listOutputs: async () => [
@@ -406,7 +455,16 @@ export function mockEngine(): EngineApi {
       ...(location.search.includes("nocable") ? [] : [{ id: "wasapi:cable", name: "FreeSeries Mic Feed - do not pick (VB-Audio Virtual Cable)", channels: 2, sampleRate: 48000 }]),
     ],
     snapshot: async () => state,
-    setPlan: async (plan) => void (state = { ...state, status: plan?.outputs.length ? { state: "running", output: plan.outputs[0].id } : { state: "stopped" } }),
+    setPlan: async (plan) => {
+      const opens = plan?.outputs.filter((o) => !stuck || o.id !== "wasapi:arctis") ?? [];
+      const above = stuck && plan?.outputs[0]?.id === "wasapi:arctis";
+      const error = "The device did not answer. (0x887C003A)";
+      state = {
+        ...state,
+        status: opens.length ? { state: "running", output: opens[0].id } : above ? { state: "reconnecting", error } : { state: "stopped" },
+        refused: above ? { "wasapi:arctis": { name: "Headphones (Arctis Nova Pro Wireless)", error } } : {},
+      };
+    },
     setPreset: async () => {},
     setBypass: async (bypass) => void (state = { ...state, bypass }),
     setLoud: async () => {},
@@ -616,7 +674,7 @@ export const mockLog = (): LogApi => ({
   openFolder: async () => {},
 });
 
-export const mockWindow = (): WindowApi => ({ minimize() {}, toggleMaximize() {}, close() {} });
+export const mockWindow = (): WindowApi => ({ minimize() {}, toggleMaximize() {}, close() {}, show() {} });
 
 export async function tauriMic(): Promise<MicApi> {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -630,6 +688,7 @@ export async function tauriMic(): Promise<MicApi> {
     setAnalysing: (on) => invoke("set_mic_analysing", { on }),
     spectrum: (bands) => invoke("mic_spectrum", { bands }),
     snapshot: () => invoke("mic_snapshot"),
+    opens: (id) => invoke("mic_opens", { id }),
     level: () => invoke("mic_level"),
     openCableSite: () => invoke("open_cable_site"),
   };
@@ -638,13 +697,21 @@ export async function tauriMic(): Promise<MicApi> {
 /** Browser preview: the mics of this PC and a voice that moves. `?nocable` previews a PC without VB-CABLE. */
 export function mockMic(): MicApi {
   let running = false;
+  let error: string | null = null;
+  // `?stuck`: the headset's mic is listed and won't open, until window.unstick().
+  let stuck = location.search.includes("stuck");
+  (window as any).unstick = () => (stuck = false);
   return {
     listMics: async () => [
       { id: "mic:cable", name: "FreeSeries Mic (VB-Audio Virtual Cable)", channels: 2, sampleRate: 48000 },
       { id: "mic:arctis", name: "Microphone (7- Arctis Nova Pro Wireless)", channels: 1, sampleRate: 48000 },
       { id: "mic:rtk", name: "Microphone Array (Realtek(R) Audio)", channels: 2, sampleRate: 48000 },
     ],
-    setMic: async (route) => void (running = route !== null),
+    setMic: async (route) => {
+      error = stuck && route?.from === "mic:arctis" ? "mic: The device did not answer. (0x887C003A)" : null;
+      running = route !== null && !error;
+    },
+    opens: async (id) => !(stuck && id === "mic:arctis"),
     setStrength: async () => {},
     setVolume: async () => {},
     setEvenOut: async () => {},
@@ -652,7 +719,7 @@ export function mockMic(): MicApi {
     setAnalysing: async () => {},
     // A voice: energy from 100 Hz to 4 kHz, a room below and hiss above.
     spectrum: async (bands) => (running ? Array.from({ length: bands }, (_, i) => -70 + 30 * Math.exp(-(((i / bands) * 10 - 4) ** 2) / 4) + 6 * Math.sin(i * 1.3 + performance.now() / 150)) : null),
-    snapshot: async () => ({ running, error: null }),
+    snapshot: async () => ({ running, error }),
     level: async () => (running ? 0.03 + 0.6 * Math.abs(Math.sin(performance.now() / 300)) * Math.abs(Math.sin(performance.now() / 1700)) : 0),
     openCableSite: async () => void window.open("https://vb-audio.com/Cable/", "_blank"),
   };

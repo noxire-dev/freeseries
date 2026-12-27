@@ -1,0 +1,51 @@
+//! New versions come from the GitHub releases of this repo: `latest.json` there names the newest one, and Tauri's
+//! updater only runs an installer signed with our key (the public half is in tauri.conf.json).
+
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, State};
+use tauri_plugin_updater::{Update, UpdaterExt};
+
+/// The newer version the last check found.
+#[derive(Default)]
+pub struct Found(Mutex<Option<Update>>);
+
+/// The version number of a newer release, or null when this is the newest.
+#[tauri::command]
+pub async fn check_update(app: AppHandle, found: State<'_, Found>) -> Result<Option<String>, String> {
+    // Just before the installer starts, which ends this process without going through Quit.
+    let leaving = app.clone();
+    let updater = app.updater_builder().timeout(Duration::from_secs(20)).on_before_exit(move || crate::let_go(&leaving)).build().map_err(|e| e.to_string())?;
+    let mut update = updater.check().await.map_err(|e| e.to_string())?;
+    if let Some(update) = &mut update {
+        update.timeout = None; // that was for asking; a slow line may take minutes to download
+    }
+    let version = update.as_ref().map(|u| u.version.clone());
+    *found.0.lock().unwrap() = update;
+    Ok(version)
+}
+
+/// Downloads what `check_update` found and runs its installer, which closes this app and starts the new one.
+/// `progress`: how much is here, 0 to 1. Only ever returns with an error.
+#[tauri::command]
+pub async fn install_update(found: State<'_, Found>, progress: Channel<f64>) -> Result<(), String> {
+    let update = found.0.lock().unwrap().clone().ok_or("Look for a new version first.")?;
+    log::info!("updating to {}", update.version);
+    let mut have = 0;
+    let result = update
+        .download_and_install(
+            |chunk, total| {
+                have += chunk;
+                if let Some(total) = total.filter(|&t| t > 0) {
+                    let _ = progress.send(have as f64 / total as f64);
+                }
+            },
+            || {},
+        )
+        .await;
+    result.map_err(|e| {
+        log::warn!("the update to {} failed: {e}", update.version);
+        e.to_string()
+    })
+}

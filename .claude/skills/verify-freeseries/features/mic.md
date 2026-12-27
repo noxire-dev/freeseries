@@ -16,6 +16,7 @@ Turn the cleaned-up mic on, or be told VB-CABLE is missing.
 Preconditions: none for `mic-nocable`; `mic` starts audio first.
 
 - `journeys mic`
+- `journeys stuck`: a headset that is listed and won't open (`?stuck`, `window.unstick()`): the rail, both lists, the next mic, and back.
 - `journeys mic-nocable`
 - `journeys mic-even`: Even out loudness
 

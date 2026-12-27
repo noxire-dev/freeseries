@@ -16,10 +16,10 @@ The EQ sits after Dolby Atmos for Headphones or DTS Headphone:X, so you keep the
 - **An EQ per game**: tie a preset to an app. It loads when the app opens, and the channel goes back to the sound it had when the app closes. The spatial sound can go with it.
 - **Mixer**: Game, Media and Chat channels, each with its own volume and EQ. Drag Discord onto Chat and Spotify onto Media; FreeSeries pins them there and puts them back after a restart. The volume keys, the taskbar slider and mute move everything FreeSeries plays, because they act on FreeSeries Main, the Windows default; a channel's own slider in the Windows mixer moves that channel alone.
 - **Headphone correction** per output from the AutoEq database, downloaded when you pick your model. Your presets sit on top of it.
-- **Outputs that follow you**: an ordered list of headphones and speakers. Headset off, audio moves to the monitor and its EQ; headset back, audio moves back. An output can also load a preset of its own into a channel whenever it starts playing ("On this device" in the preset menu).
+- **Outputs that follow you**: an ordered list of headphones and speakers. Headset off, audio moves to the monitor and its EQ; headset back, audio moves back. One that Windows lists but won't open is named, and the next one plays meanwhile. An output can also load a preset of its own into a channel whenever it starts playing ("On this device" in the preset menu).
 - **Blind A/B**: two presets as 1 and 2 in a random order, the louder one turned down to match, swapped with Space. Louder nearly always sounds better, so this is the fair way to pick.
 - **Ear test** (Devices): noise bands against a 1 kHz reference, matched by ear, compared with how a typical ear hears (ISO 226). It measures your headset on your ears, pads and all, and the result can be saved as a preset.
-- **Microphone**: the same ordered list as the outputs. Pin the one you want, or let it fall to the next when a headset goes off. RNNoise removes background noise, with a strength slider, mic volume from -12 to +12 dB (Windows' slider on FreeSeries Mic stays at 100 %), a mic EQ and "hear yourself". Discord and games read a virtual microphone called FreeSeries Mic.
+- **Microphone**: the same ordered list as the outputs. Pin the one you want, or let it fall to the next when a headset goes off or won't open. RNNoise removes background noise, with a strength slider, mic volume from -12 to +12 dB (Windows' slider on FreeSeries Mic stays at 100 %), a mic EQ and "hear yourself". Discord and games read a virtual microphone called FreeSeries Mic.
 - **Headset plugins**: the Arctis Nova Pro Wireless base station shows battery, mute and the dial, and its OLED can show the time, the battery and the preset you have on.
 - **Tray, hotkeys, start with Windows.** Click the tray icon for a small panel with the outputs, the channel volumes, the mic and the EQ switch. Right-click it for presets and the rest. Shortcuts for the next or previous Game preset and the EQ work inside games, on keys you choose. The built-in presets can be hidden from the menus and the shortcuts.
 - **Backup**: your settings out to a file and back in, with an undo.
@@ -56,7 +56,17 @@ Added latency, measured with `examples/latency.rs` in `render` mode: about 35 ms
 
 ## Install
 
-There is no release build yet. Build it from source on Windows 11:
+1. Download [FreeSeries-setup.exe](https://github.com/noxire-dev/freeseries/releases/latest/download/FreeSeries-setup.exe) (made for Windows 11; Windows 10 is untested) and run it. It installs for your user only and asks for no administrator rights.
+2. The installer isn't code-signed yet, so Windows shows "Windows protected your PC". Choose **More info**, then **Run anyway**. If you'd rather check first: the SHA-256 is next to the download on the [release page](https://github.com/noxire-dev/freeseries/releases/latest), and GitHub builds the installer from this source in the open.
+3. FreeSeries opens on a setup page with two steps. **Install** adds the virtual audio device; Windows asks for permission once. Then choose what you listen on and press **Start**.
+
+For the microphone, install [VB-CABLE](https://vb-audio.com/Cable/) and restart Windows; FreeSeries renames its ends so the right one is obvious. Leave spatial sound off on your real headphones and on for the FreeSeries device. If you use FxSound, quit it while FreeSeries runs: both want to be the Windows output. Its own device is left alone.
+
+**Updates.** FreeSeries asks GitHub once a day whether there is a new version and says so in Settings and in the tray menu. Nothing installs until you click Update; your settings stay. The daily look can be switched off. The only other time it goes online is for a headphone correction you search for.
+
+**Removing it.** Uninstall it in Windows Settings; Windows gets your old output back. The audio device stays, because removing a driver needs administrator rights: Device Manager lists it as "FxSound Audio Enhancer" under Sound, video and game controllers.
+
+### From source
 
 ```
 # needs Rust (stable), Node 22+ and the Tauri 2 prerequisites (WebView2 ships with Windows 11)
@@ -64,8 +74,6 @@ cd app
 npm install
 npm run tauri build      # installer under app/src-tauri/target/release/bundle/nsis
 ```
-
-Run the installer, open FreeSeries and let Setup install the virtual audio device (one admin prompt). For the microphone, install [VB-CABLE](https://vb-audio.com/Cable/) and reboot; FreeSeries renames its ends so the right one is obvious. Leave spatial sound off on your real headphones and on for the FreeSeries device.
 
 `npm run upgrade` builds and installs a new version over the old one, keeping your settings.
 
@@ -84,7 +92,7 @@ The layout: `src/` is the audio engine crate (`cargo run` is a CLI for it), `app
 
 ## Status
 
-Used daily on one PC with an Arctis Nova Pro Wireless, a monitor and Realtek speakers. Version 0.3.0. The screenshots show the December 2026 interface. Things that are built but not yet proven on hardware are marked in the roadmap. Other headsets need a plugin table; see [docs/headsets.md](docs/headsets.md) for how to add one.
+Used daily on one PC with an Arctis Nova Pro Wireless, a monitor and Realtek speakers. Version 0.4.0, a beta. What changed is in [CHANGELOG.md](CHANGELOG.md). The screenshots show the December 2026 interface. Things that are built but not yet proven on hardware are marked in the roadmap. Other headsets need a plugin table; see [docs/headsets.md](docs/headsets.md) for how to add one.
 
 ## License
 

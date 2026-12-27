@@ -1,6 +1,6 @@
 [package]
 name = "freeseries-app"
-version = "0.3.0"
+version = "0.4.0"
 description = "EQ for the spatial sound you already own"
 edition = "2021"
 license = "AGPL-3.0-or-later"
@@ -28,6 +28,7 @@ log = "0.4.34"
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
+tauri-plugin-updater = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

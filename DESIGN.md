@@ -315,7 +315,13 @@ How much of something a channel gets (Even out loudness, Remove noise): a 12px l
 A 320px window over the tray icon, Surface with a Line-2 border, as high as its content. Outputs and mics are 36px rows with a check on the one in use; each channel is its swatch, name, a slider filled in the channel's hue, the number and a mute that turns amber. Nothing in it opens a second level: that is what the app is for.
 
 ### Setup steps
-One panel; 24px round step marks (Line 2 fill with the number in Dim; done fills Running Green with a dark check), 15px/600 titles, 18px vertical padding with Line rules between steps.
+One panel; 24px round step marks (Line 2 fill with the number in Dim; done fills Running Green with a dark check), 15px/600 titles, 18px vertical padding with Line rules between steps. The second step's outputs are radio rows; the one Windows plays on now is picked and says so. One primary button at a time, on the step that is next.
+
+### An update
+Settings opens with one row: the version, what the last look found, "What's new" and one button. The rail's Settings entry says "Update" in amber while there is one. Nothing pops up.
+
+### A device that won't open
+Its row gets the red dot and one amber line that says what to do. The rail names it in amber under the output that plays instead.
 
 ## Do's and Don'ts
 

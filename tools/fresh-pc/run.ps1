@@ -1,0 +1,89 @@
+# Does a stranger get from the installer to a working FreeSeries, and from an old version to the new one?
+# Installs, clicks through setup, updates and uninstalls the REAL app on this machine, driver included. For a throwaway
+# PC only: `.github/workflows/build.yml` runs it on a fresh one. It refuses to run anywhere else.
+#
+#   -Old   the installer to start from. Its version asks http://127.0.0.1:8123/latest.json for updates.
+#   -New   the installer of this build, with its .sig beside it
+param([Parameter(Mandatory)][string]$Old, [Parameter(Mandatory)][string]$New, [Parameter(Mandatory)][string]$Version, [string]$Out = "fresh-pc")
+$ErrorActionPreference = 'Stop'
+if (-not $env:GITHUB_ACTIONS) { throw "This installs a driver and takes over the Windows sound. It only runs on a CI machine." }
+New-Item -ItemType Directory -Force $Out | Out-Null
+$exe = "$env:LOCALAPPDATA\FreeSeries\freeseries-app.exe"
+
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Collections.Generic;
+public static class Sound {
+  [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class E {}
+  [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IE { [PreserveSig] int Enum(int flow, int mask, out IC c); [PreserveSig] int Default(int flow, int role, out ID d); }
+  [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IC { [PreserveSig] int Count(out int n); [PreserveSig] int Item(int i, out ID d); }
+  [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface ID { [PreserveSig] int Activate(ref Guid g, int c, IntPtr p, out IntPtr o); [PreserveSig] int Store(int access, out IS s); [PreserveSig] int Id([MarshalAs(UnmanagedType.LPWStr)] out string id); }
+  [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IS { [PreserveSig] int Count(out int n); [PreserveSig] int At(int i, out K k); [PreserveSig] int Get(ref K k, out V v); [PreserveSig] int Set(ref K k, ref V v); [PreserveSig] int Commit(); }
+  [StructLayout(LayoutKind.Sequential)] struct K { public Guid f; public int p; }
+  [StructLayout(LayoutKind.Sequential)] struct V { public ushort t; ushort a, b, c; public IntPtr p, q; }
+  static string Name(ID d) { IS s; d.Store(0, out s); var k = new K { f = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), p = 14 }; V v; s.Get(ref k, out v); return v.t == 31 ? Marshal.PtrToStringUni(v.p) : ""; }
+  public static string DefaultOutput() { ID d; return ((IE)new E()).Default(0, 0, out d) == 0 ? Name(d) : "(none)"; }
+  public static string[] Outputs() { IC c; ((IE)new E()).Enum(0, 1, out c); int n; c.Count(out n); var r = new List<string>(); for (int i = 0; i < n; i++) { ID d; c.Item(i, out d); r.Add(Name(d)); } return r.ToArray(); }
+  /// Gives every output of `driver` the name `to`, and its driver too.
+  public static void Disguise(string driver, string to) {
+    IC c; ((IE)new E()).Enum(0, 1, out c); int n; c.Count(out n);
+    for (int i = 0; i < n; i++) {
+      ID d; c.Item(i, out d); if (Name(d).IndexOf(driver) < 0) continue;
+      IS s; Marshal.ThrowExceptionForHR(d.Store(2, out s));
+      var v = new V { t = 31, p = Marshal.StringToCoTaskMemUni(to) };
+      var device = new K { f = new Guid("026e516e-b814-414b-83cd-856d6fef4822"), p = 2 }; var endpoint = new K { f = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), p = 2 };
+      Marshal.ThrowExceptionForHR(s.Set(ref device, ref v)); Marshal.ThrowExceptionForHR(s.Set(ref endpoint, ref v)); Marshal.ThrowExceptionForHR(s.Commit());
+    }
+  }
+}
+'@
+function Check([string]$what, [scriptblock]$test) {
+    for ($i = 0; $i -lt 60; $i++) { if (& $test) { Write-Host "ok   $what"; return }; Start-Sleep -Milliseconds 500 }
+    throw "FAILED: $what. Default: $([Sound]::DefaultOutput()). Outputs: $([Sound]::Outputs() -join '; ')"
+}
+
+# The CI machine has no speakers. A VB-CABLE (installed by the workflow) stands in, under another name, because FreeSeries
+# knows a cable when it sees one and wouldn't offer it.
+[Sound]::Disguise('VB-Audio Virtual Cable', 'Test Speakers')
+Check "there is something to listen on" { [Sound]::DefaultOutput() -match 'Test Speakers' }
+
+# So the page inside the app can be driven like the browser preview is.
+$policy = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+New-Item -Force $policy | Out-Null
+Set-ItemProperty $policy 'freeseries-app.exe' '--remote-debugging-port=9333'
+
+try {
+    Start-Process $Old -ArgumentList '/S' -Wait
+    if (-not (Test-Path $exe)) { throw "the installer left no $exe" }
+    Start-Process $exe
+    node "$PSScriptRoot/drive.mjs" setup $Out
+    if ($LASTEXITCODE) { throw "setup failed" }
+    Check "Windows plays into FreeSeries" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
+
+    # The old version finds the new one, downloads it, checks the signature and installs it.
+    $feed = Join-Path $env:RUNNER_TEMP feed
+    New-Item -ItemType Directory -Force $feed | Out-Null
+    Copy-Item $New (Join-Path $feed 'setup.exe')
+    @{ version = $Version; platforms = @{ 'windows-x86_64' = @{ signature = (Get-Content "$New.sig" -Raw); url = 'http://127.0.0.1:8123/setup.exe' } } } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $feed 'latest.json')
+    $server = Start-Process python -ArgumentList '-m', 'http.server', '8123', '--bind', '127.0.0.1', '--directory', $feed -PassThru -WindowStyle Hidden
+    node "$PSScriptRoot/drive.mjs" update $Out $Version
+    if ($LASTEXITCODE) { throw "the update failed" }
+    Stop-Process -InputObject $server
+    Check "Windows plays into FreeSeries again" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
+
+    # Ended the hard way, the sound goes back by itself; and so it does when the app is uninstalled while it plays.
+    Get-CimInstance Win32_Process -Filter "Name='freeseries-app.exe'" | Where-Object CommandLine -notmatch 'watchdog' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Check "a crash gives the sound back" { [Sound]::DefaultOutput() -match 'Test Speakers' }
+    Start-Process $exe
+    Check "and the next start takes it again" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
+    Start-Process "$env:LOCALAPPDATA\FreeSeries\uninstall.exe" -ArgumentList '/S' -Wait
+    Check "uninstalling gives the sound back" { [Sound]::DefaultOutput() -match 'Test Speakers' }
+    Check "and removes the app" { -not (Test-Path $exe) }
+} finally {
+    Get-ChildItem "$env:LOCALAPPDATA\dev.freeseries.app\logs" -ErrorAction SilentlyContinue | Copy-Item -Destination $Out
+    Write-Host "--- outputs: $([Sound]::Outputs() -join '; '); default: $([Sound]::DefaultOutput())"
+    Get-ChildItem $Out -Filter *.log | ForEach-Object { Write-Host "--- $($_.Name)"; Get-Content $_ -Tail 80 }
+}

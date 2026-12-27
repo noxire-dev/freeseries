@@ -20,8 +20,13 @@ export const isCableUnnamed = (device: Device): boolean => /^cable /i.test(devic
 // setup named plain "freeseries"; "freeseries Media" and the like are not what apps play into by default.
 const MAIN = /^freeseries \(/i;
 
-export const findVirtualDevice = (devices: Device[]): Device | undefined =>
-  devices.find((d) => MAIN.test(d.name)) ?? devices.find((d) => VIRTUAL.test(d.name) && !/^freeseries /i.test(d.name));
+/** `known`: device id by channel, from when the names were right. One without our name that we don't know is FxSound's own. */
+export const findVirtualDevice = (devices: Device[], known: Record<string, string> = {}): Device | undefined =>
+  devices.find((d) => MAIN.test(d.name)) ?? devices.find((d) => VIRTUAL.test(d.name) && d.id === known.main);
+
+/** The device FxSound, the app, plays through: the same driver as ours, without our name. */
+export const isFxSounds = (device: Device, known: Record<string, string>): boolean =>
+  VIRTUAL.test(device.name) && !/^freeseries\b/i.test(device.name) && !Object.values(known).includes(device.id);
 
 /**
  * "Headphones (8- Arctis Nova Pro Wireless)" -> "Arctis Nova Pro Wireless": the bracketed part tells devices apart.
@@ -38,11 +43,11 @@ export const isBroadcast = (name: string | undefined): boolean => !!name?.includ
 /**
  * The microphone to use: the pinned one, then the list in order, the first that is there. `away`: the
  * model of a headset that is switched off, whose mic Windows lists all the same. With none there it is
- * the preferred one, which the mic path keeps trying and reports on.
+ * the preferred one, which the mic path keeps trying and reports on. `refused`: listed, but Windows won't open them.
  */
-export function pickMic(mic: { list: { id: string; name: string }[]; chosen: string | null; autoSwitch: boolean }, listed: Device[], away: string | null): string | null {
+export function pickMic(mic: { list: { id: string; name: string }[]; chosen: string | null; autoSwitch: boolean }, listed: Device[], away: string | null, refused: string[] = []): string | null {
   const ordered = [...mic.list.filter((m) => m.id === mic.chosen), ...mic.list.filter((m) => m.id !== mic.chosen)];
-  const here = (id: string) => listed.some((d) => d.id === id && !(away && d.name.includes(away)));
+  const here = (id: string) => !refused.includes(id) && listed.some((d) => d.id === id && !(away && d.name.includes(away)));
   return ((mic.autoSwitch && ordered.find((m) => here(m.id))) || ordered[0])?.id ?? null;
 }
 
@@ -63,12 +68,12 @@ export const balanceChannel = (channels: VirtualChannel[], wanted: ExtraChannel)
   channels.find((c) => c.key === wanted) ?? channels[1];
 
 /** The channels that exist on this PC: one per freeseries virtual device, Game, Media, Chat, then any other. */
-export function virtualChannels(devices: Device[]): VirtualChannel[] {
+export function virtualChannels(devices: Device[], known: Record<string, string> = {}): VirtualChannel[] {
   const rank = (key: string) => ["media", "chat"].indexOf(key) >>> 0; // unknown ones last
-  const main = findVirtualDevice(devices);
+  const main = findVirtualDevice(devices, known);
   if (!main) return [];
   const extras = devices
-    .filter((d) => d.id !== main.id && isVirtualDevice(d))
+    .filter((d) => d.id !== main.id && isVirtualDevice(d) && !isFxSounds(d, known))
     .map((device) => {
       const label = device.name.match(/^freeseries (\w+) \(/i)?.[1];
       return { key: label?.toLowerCase() ?? device.id, label: label ?? shortName(device.name), device };

@@ -24,6 +24,8 @@ export interface TrayState {
   micInUse?: string | null;
   /** null when there is no cable or no microphone picked: nothing to switch on. */
   micOn: boolean | null;
+  /** A newer version of the app. */
+  update?: string | null;
 }
 
 /** The items between Open and Quit. A click comes back as the id; `trayPick` reads it. */
@@ -36,6 +38,7 @@ export function trayMenu(s: TrayState): TrayItem[] {
   if (s.micOn !== null && s.mics.length > 1) items.push({ id: "mics", label: "Talk into", items: s.mics.map((m) => ({ id: `usemic:${m.id}`, label: m.name, checked: m.id === s.micInUse })) });
   if (s.micOn !== null) items.push({ id: "mic", label: "Mic on", checked: s.micOn });
   items.push({ id: "running", label: "Audio processing", checked: s.running });
+  if (s.update) items.push({ id: "update", label: `Update to ${s.update}…` });
   return items;
 }
 

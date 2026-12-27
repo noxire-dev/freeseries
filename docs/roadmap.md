@@ -342,3 +342,16 @@ Surfaces: pages, tray panel, agent (`set_channel_cleanup`, `set_mic` even_out, `
 **Shortcuts you choose** (Settings, `shortcuts.ts`). Click the keys, press new ones; Esc keeps the old, the x leaves an action without any. A shortcut is taken from every app, so combinations that type, copy or close a window are refused with the reason. Ours are let go while recording, or Windows would keep them from the page. Checked: the rules, that Windows' parser takes every key offered, and the flow as journey `shortcuts`. **Not pressed in the real app.**
 
 **A shorter preset menu.** One's own presets come first. App rules, the device's preset, comparing and importing are folded, one open at a time, and a closed fold says what is set in it. "Hide" takes the built-in presets out of the menu and its lists, the tray menu and the next / previous shortcuts (`offered` in `store.ts`). The one in use stays listed; rules and the agent still find them all by name. Shown by default. Without them the menu fits 860x600; with them it fits the channel page at 1040x700 but still scrolls a little in the Mixer. Journey `preset-hide`.
+
+**Install, updates and a round of engine fixes (2026-12-27, for 0.4.0).** People find the repository on GitHub, and there was nothing to download.
+
+- Setup is two steps: install the device, choose what you listen on. Start then points Windows at FreeSeries itself. Installing a device no longer lets Windows move its default onto it, and FxSound's own device is left alone.
+- Updates: `tauri-plugin-updater`, signed, from the latest GitHub release. One look a day, installed only on a click. `tools/fresh-pc` tries it all in CI on a fresh Windows (see AGENTS.md, Releasing).
+- Quit, sign-out, shutdown, an update and uninstalling hand the Windows default back before the app ends.
+- Engine: EQ changes crossfade over 10 ms; volume and mute ramp; a channel at another sample rate is converted instead of dropped; mono and 5.1/7.1 outputs get the right channels; a leak in every device listing is closed; a lost device is noticed when its events just stop; denormals and NaN can't stay in a filter.
+- An output that Windows lists but won't open is named in the rail, on Devices, in the tray and in one notification, and is tried less and less often (2 s to 30 s) while another plays. It used to be dropped without a word: on this PC the Arctis answered 0x887C003A after a resume from sleep until it was replugged. A mic that won't open hands over to the next in the list and is taken back when it opens.
+- Mic: a microphone on an interface's second input is found, and "hear yourself" comes back after its output was gone.
+- Ear test: its noise bands were up to 2.3 dB too quiet in the treble. **Results saved before 0.4.0 carry that error; the test has to be done again.**
+- Setup no longer switches System Restore on where it was off.
+
+**Not proven on hardware:** handing back at sign-out and shutdown, FxSound beside us, mixed sample rates, 5.1 and mono outputs, a second-input mic, the crossfades by ear, the mic falling over to the next one with a real stuck headset. Known and left: the audio thread still writes to the log when something glitches.

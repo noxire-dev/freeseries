@@ -52,6 +52,7 @@ const CHECKS: Record<keyof Kept, Check> = {
   loud: yes,
   library: list(shape(named)),
   hideBuiltin: yes,
+  lookForUpdates: yes,
   assignments: each(text),
   appPresets: each(text),
   appSpatial: each(text),

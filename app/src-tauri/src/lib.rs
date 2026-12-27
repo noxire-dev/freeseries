@@ -4,6 +4,7 @@ mod files;
 mod flyout;
 mod handback;
 mod setup;
+mod update;
 
 use autostart::{Autostart, TaskScheduler};
 use setup::{ScriptSetup, Setup};
@@ -96,6 +97,8 @@ fn set_agent(app: State<App>, bridge: State<std::sync::Arc<UiBridge>>, enabled: 
 struct Snapshot {
     status: Status,
     bypass: bool,
+    /// Outputs that should be playing and don't open, by id.
+    refused: std::collections::HashMap<String, freeseries::engine::Refused>,
 }
 
 #[tauri::command(async)] // off the UI thread: listing activates every endpoint, which blocks while a USB device drops off
@@ -108,6 +111,7 @@ fn snapshot(app: State<App>) -> Snapshot {
     Snapshot {
         status: app.engine.status(),
         bypass: app.engine.dsp.bypassed(),
+        refused: app.engine.refused(),
     }
 }
 
@@ -176,10 +180,21 @@ fn default_output() -> Option<String> {
     Wasapi.default_output_id()
 }
 
+/// Points Windows at our device: the last step of setup, once the engine is there to play what arrives.
+#[tauri::command(async)]
+fn make_default() -> Result<(), String> {
+    use freeseries::default_output::{DefaultOutput, WindowsDefaults, ROLES};
+    if cfg!(debug_assertions) {
+        return Err("The Windows default belongs to the installed app, not to a development build.".into());
+    }
+    let main = main_virtual_device(&virtual_devices()).ok_or("The FreeSeries audio device isn't there.")?;
+    ROLES.into_iter().try_for_each(|role| WindowsDefaults.set(role, &main))
+}
+
 /// Installs the virtual audio device. Shows a UAC prompt; blocks until setup is done.
 #[tauri::command(async)]
 fn install_device(setup: State<Box<dyn Setup>>) -> Result<Vec<String>, String> {
-    setup.install_device()
+    keeping_the_default(|| setup.install_device())
 }
 
 /// Names the virtual device's endpoint "FreeSeries". No prompt. `known`: the channel ("main", "media", "chat") each
@@ -192,7 +207,7 @@ fn name_device(setup: State<Box<dyn Setup>>, known: std::collections::BTreeMap<S
 /// Installs the virtual device behind one more channel, "media" or "chat". Shows a UAC prompt.
 #[tauri::command(async)]
 fn add_channel_device(setup: State<Box<dyn Setup>>, channel: String) -> Result<Vec<String>, String> {
-    setup.add_channel_device(&channel)
+    keeping_the_default(|| setup.add_channel_device(&channel))
 }
 
 /// The apps that are playing, or ready to play, audio.
@@ -399,6 +414,12 @@ fn mic_apply(mic: &std::sync::Arc<MicShared>, generation: u64) {
     }
 }
 
+/// Whether a microphone that didn't open would now.
+#[tauri::command(async)]
+fn mic_opens(id: String) -> bool {
+    freeseries::mic::opens(&id)
+}
+
 #[tauri::command(async)]
 fn list_mics() -> Result<Vec<DeviceInfo>, String> {
     freeseries::mic::mics()
@@ -458,7 +479,8 @@ fn mic_spectrum(mic: State<Mic>, bands: usize) -> Option<Vec<f32>> {
     mic.0.settings.spectrum(bands.clamp(8, 256))
 }
 
-#[tauri::command]
+// Async: it waits while the mic is being opened, and the window must not.
+#[tauri::command(async)]
 fn mic_snapshot(mic: State<Mic>) -> MicSnapshot {
     let s = mic.0.state.lock().unwrap();
     MicSnapshot { running: s.session.is_some() && mic.0.alive.load(std::sync::atomic::Ordering::Relaxed), error: s.error.clone() }
@@ -530,9 +552,31 @@ fn set_starts_with_windows(app: State<App>, enabled: bool) -> Result<(), String>
     Ok(())
 }
 
-/// Our virtual devices: every endpoint of the FxSound driver.
+/// Our virtual devices: the endpoints of the FxSound driver that carry our name. Someone who uses FxSound itself has one
+/// more, which is none of our business. With no name left at all (a Windows update can take them) they all count.
 fn virtual_devices() -> Vec<DeviceInfo> {
-    Wasapi.outputs().unwrap_or_default().into_iter().filter(|d| d.name.to_lowercase().contains("fxsound")).collect()
+    let driver: Vec<DeviceInfo> = Wasapi.outputs().unwrap_or_default().into_iter().filter(|d| d.name.to_lowercase().contains("fxsound")).collect();
+    let named: Vec<DeviceInfo> = driver.iter().filter(|d| d.name.to_lowercase().starts_with("freeseries")).cloned().collect();
+    if named.is_empty() { driver } else { named }
+}
+
+/// What can be listened on without us: no virtual device, no end of the mic cable.
+fn real_outputs() -> Vec<String> {
+    let virtual_one = |name: &str| ["fxsound", "vb-audio virtual cable"].iter().any(|v| name.to_lowercase().contains(v));
+    Wasapi.outputs().unwrap_or_default().into_iter().filter(|d| !virtual_one(&d.name)).map(|d| d.id).collect()
+}
+
+fn ids(devices: Vec<DeviceInfo>) -> Vec<String> {
+    devices.into_iter().map(|d| d.id).collect()
+}
+
+/// Runs an installation of ours without letting Windows move its default onto the new device.
+fn keeping_the_default<T>(install: impl FnOnce() -> T) -> T {
+    use freeseries::default_output::{undo_grab, DefaultOutput, WindowsDefaults, ROLES};
+    let before: Vec<_> = ROLES.into_iter().filter_map(|role| Some((role, WindowsDefaults.get(role)?))).collect();
+    let result = install();
+    undo_grab(&WindowsDefaults, &ids(virtual_devices()), &before);
+    result
 }
 
 /// The playback ends of VB-CABLE: what goes in there comes out as a microphone, not as sound.
@@ -597,12 +641,15 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
         use tauri_plugin_notification::NotificationExt;
         let handback = WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file) };
         let mut playing_on: Option<String> = None;
-        let (mut output, mut mic) = (Failing::default(), Failing::default());
+        let (mut output, mut better, mut mic) = (Failing::default(), Failing::default(), Failing::default());
         let mut tooltip = String::new();
         loop {
             let now = std::time::Instant::now();
             let status = app.state::<App>().engine.status();
             let (output_problem, tell_output) = output.update(match &status { Status::Reconnecting { error } => Some(format!("No sound: {error}")), _ => None }, now);
+            // Playing, but not where it should: the headset is there and Windows won't open it.
+            let refused = app.state::<App>().engine.refused().into_values().next().filter(|_| matches!(status, Status::Running { .. }));
+            let (better_problem, tell_better) = better.update(refused.map(|r| format!("{} won't open, so the sound is on another output. Replug it, or switch it off and on.", r.name)), now);
             let mic_error = app.state::<Mic>().0.state.lock().unwrap().error.clone(); // set only while the mic is on
             let (mic_problem, tell_mic) = mic.update(mic_error.map(|e| format!("Mic off: {e}")), now);
 
@@ -616,26 +663,26 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
                 let ours = virtual_devices();
                 match &target {
                     Some(output) => {
-                        handback.running(output, main_virtual_device(&ours).as_deref());
+                        handback.running(output, main_virtual_device(&ours).as_deref(), &real_outputs());
                         if freeseries::default_output::calls_off_cable(&handback.defaults, &cables()) {
                             log::info!("the Windows device for calls was the mic cable: calls play where everything else does now");
                         }
                     }
                     None => {
                         release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
-                        handback.away(&ours.into_iter().map(|d| d.id).collect::<Vec<_>>());
+                        handback.away(&ids(ours), &real_outputs());
                     }
                 }
             }
             playing_on = target;
 
-            for (problem, tell) in [(&output_problem, tell_output), (&mic_problem, tell_mic)] {
+            for (problem, tell) in [(&output_problem, tell_output), (&better_problem, tell_better), (&mic_problem, tell_mic)] {
                 if let (true, Some(problem)) = (tell, problem) {
                     log::warn!("telling the user: {problem}");
                     let _ = app.notification().builder().title("FreeSeries").body(problem.as_str()).show();
                 }
             }
-            let problems: Vec<String> = [output_problem, mic_problem].into_iter().flatten().collect();
+            let problems: Vec<String> = [output_problem, better_problem, mic_problem].into_iter().flatten().collect();
             let text = std::iter::once(app.package_info().name.clone()).chain(problems.iter().cloned()).collect::<Vec<_>>().join("
 ");
             if text != tooltip {
@@ -652,8 +699,7 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
 /// `--watchdog <pid> <state file>`: waits for the app to be gone, then makes sure Windows isn't left playing into our device.
 fn watchdog(pid: &str, state_file: &str) {
     freeseries::default_output::wait_for_exit(pid.parse().unwrap_or(0));
-    let ours: Vec<String> = virtual_devices().into_iter().map(|d| d.id).collect();
-    WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file.into()) }.away(&ours);
+    WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file.into()) }.away(&ids(virtual_devices()), &real_outputs());
     release_apps(&WindowsRouting);
 }
 
@@ -663,12 +709,25 @@ fn watchdog(pid: &str, state_file: &str) {
 /// where they belong and puts them back when FreeSeries runs again. The same goes for Stop, an
 /// engine that stays down, and a crash (the watchdog).
 fn release_apps(routing: &dyn AppRouting) {
-    let ours: Vec<String> = virtual_devices().into_iter().map(|d| d.id).collect();
+    let ours = ids(virtual_devices());
     match freeseries::routing::release(routing, &ours) {
         Ok(released) if !released.is_empty() => log::info!("audio stopped: handed back to the Windows default: {}", released.join(", ")),
         Ok(_) => {}
         Err(e) => log::warn!("audio stopped: couldn't hand apps back to the Windows default: {e}"),
     }
+}
+
+/// The app is about to end (Quit, an update, Windows shutting down): the Windows default, the apps and the headset's dial
+/// go back to where they were. The default first: at a shutdown there may be no time for the rest, and a PC that comes up
+/// with our device as its default is silent until somebody starts us.
+fn let_go(app: &tauri::AppHandle) {
+    if !cfg!(debug_assertions) {
+        if let Ok(dir) = app.path().app_data_dir() {
+            WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(dir.join(HANDBACK_FILE)) }.away(&ids(virtual_devices()), &real_outputs());
+        }
+        release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
+    }
+    app.state::<Headset>().stop();
 }
 
 const TRAY: &str = "main";
@@ -735,17 +794,7 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main(app),
-            "quit" => {
-                release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
-                if !cfg!(debug_assertions) {
-                    if let Ok(dir) = app.path().app_data_dir() {
-                        let ours: Vec<String> = virtual_devices().into_iter().map(|d| d.id).collect();
-                        WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(dir.join(HANDBACK_FILE)) }.away(&ours);
-                    }
-                }
-                app.state::<Headset>().stop(); // gives the dial back to the hardware
-                app.exit(0);
-            }
+            "quit" => app.exit(0),
             // The UI's items: it knows what they mean.
             id => {
                 let _ = app.emit("tray", id);
@@ -800,6 +849,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             // No shortcuts yet: the UI switches them on (set_hotkeys) once it knows the user's setting.
             tauri_plugin_global_shortcut::Builder::new()
@@ -831,6 +881,7 @@ pub fn run() {
         .manage(Mic::default())
         .manage(flyout::Flyout::default())
         .manage(Hotkeys::default())
+        .manage(update::Found::default())
         .invoke_handler(tauri::generate_handler![
             list_outputs,
             snapshot,
@@ -854,6 +905,9 @@ pub fn run() {
             starts_with_windows,
             set_starts_with_windows,
             default_output,
+            make_default,
+            update::check_update,
+            update::install_update,
             install_device,
             name_device,
             add_channel_device,
@@ -878,6 +932,7 @@ pub fn run() {
             agent_reply,
             list_mics,
             set_mic,
+            mic_opens,
             set_mic_strength,
             set_mic_volume,
             set_mic_even_out,
@@ -924,8 +979,14 @@ pub fn run() {
                 _ => {}
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            // Quit ends up here, and so does Windows signing out or shutting down.
+            if let tauri::RunEvent::Exit = event {
+                let_go(app);
+            }
+        });
 }
 
 #[cfg(test)]

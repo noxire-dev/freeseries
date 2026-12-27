@@ -8,4 +8,4 @@ Baseline for every recipe: a fresh profile (the driver clears storage), mock bac
 - [Microphone](./mic.md)
 - [Settings file and tray panel](./settings.md)
 
-Not mapped yet: blind A/B, ear test, headset plugins, the rest of Settings, setup on a fresh PC (`?fresh`).
+Not mapped yet: blind A/B, ear test, headset plugins, the rest of Settings.

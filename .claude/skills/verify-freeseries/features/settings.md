@@ -7,6 +7,7 @@
 
 ## Driving it with drive.mjs
 
+- `journeys update`, `update-offline`, `update-newest`: every answer Check now can give, and a download that breaks off (`?update`, `?offline`).
 - `journeys shortcuts`: new keys, refused keys, taken keys, none, reset. `window.shortcuts` has the ones held.
 - `journeys backup`: export, change something, a bad file, import, undo.
 - `journeys unreadable`: stored settings that can't be parsed.

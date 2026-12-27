@@ -11,5 +11,10 @@
   ${If} $UpdateMode <> 1
     nsExec::Exec 'schtasks.exe /Delete /TN "freeseries" /F'
     Pop $0
+    ; People uninstall while the app runs. Closing it from here ends its watchdog too, so Windows would go on playing into
+    ; a device nobody listens to. The app is ended first, then a watchdog of our own hands the output back; it waits for
+    ; process 0, which is never there.
+    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --watchdog 0 "$APPDATA\${BUNDLEID}\handback.json"'
   ${EndIf}
 !macroend

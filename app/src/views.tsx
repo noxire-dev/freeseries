@@ -14,6 +14,7 @@ import type { Spatial } from "./spatial";
 import { ACTIONS, DEFAULT_SHORTCUTS, readPress } from "./shortcuts";
 import type { HotkeyAction, Shortcuts } from "./shortcuts";
 import type { ScreenMode, ScreenSettings } from "./screen";
+import type { UpdateState } from "./updates";
 
 const KINDS: { kind: Kind; label: string }[] = [
   { kind: "lowShelf", label: "Low shelf" },
@@ -1152,6 +1153,8 @@ function DeviceOrder<T extends { id: string; name: string }>(p: {
   );
 }
 
+const WontOpen = () => <small className="is-problem">Windows won't open it. Replug it, or switch it off and on.</small>;
+
 export function Devices(p: {
   devices: Device[];
   detected: Device | undefined;
@@ -1165,6 +1168,8 @@ export function Devices(p: {
   onChoose(id: string | null): void;
   /** The headset's model name while it says it is switched off: its output stays listed by Windows, but nothing plays there. */
   headsetAway: string | null;
+  /** Listed by Windows, which won't open them. */
+  refused: string[];
   status: Status;
   onAutoSwitch(enabled: boolean): void;
   onSource(id: string): void;
@@ -1267,7 +1272,7 @@ export function Devices(p: {
         <DeviceOrder
           items={p.outputs}
           nameOf={nameOf}
-          stateOf={(o) => (o.id === p.activeId ? "active" : online(o) ? "online" : "offline")}
+          stateOf={(o) => (o.id === p.activeId ? "active" : online(o) && !p.refused.includes(o.id) ? "online" : "offline")}
           onItems={p.onOutputs}
           chosen={p.chosen}
           unused={(o) => !p.autoSwitch && o.id !== first}
@@ -1280,16 +1285,19 @@ export function Devices(p: {
             if (!p.running) p.onRunning(true);
           }}
           onUnpin={() => p.onChoose(null)}
-          detail={(o) =>
-            Object.entries(o.presets ?? {}).map(([key, name]) => (
-              <small key={key}>
-                Loads {name} on {key === "main" ? "Game" : key[0].toUpperCase() + key.slice(1)}{" "}
-                <button className="link" onClick={() => p.onRule(o.id, key)}>
-                  Remove
-                </button>
-              </small>
-            ))
-          }
+          detail={(o) => (
+            <>
+              {p.refused.includes(o.id) && <WontOpen />}
+              {Object.entries(o.presets ?? {}).map(([key, name]) => (
+                <small key={key}>
+                  Loads {name} on {key === "main" ? "Game" : key[0].toUpperCase() + key.slice(1)}{" "}
+                  <button className="link" onClick={() => p.onRule(o.id, key)}>
+                    Remove
+                  </button>
+                </small>
+              ))}
+            </>
+          )}
         />
       )}
       <p className="hint hint-below">
@@ -1483,9 +1491,46 @@ function ShortcutRow(p: { label: string; keys: string | null; off: boolean; refu
   );
 }
 
+/** What is known about newer versions, and the one button that goes with it. */
+function UpdateRow(p: { version: string; update: UpdateState; check(): void; install(): void; onNotes(version: string): void }) {
+  const u = p.update;
+  const says =
+    u.state === "checking" ? "Looking…"
+    : u.state === "newest" ? `This is the newest version. Checked at ${u.at}`
+    : u.state === "found" ? (u.error ? "The update didn't work. Your version is still here" : `${u.version} is out. Sound stops for a few seconds while it installs`)
+    : u.state === "installing" ? (u.part < 1 ? `Downloading ${u.version}, ${Math.floor(u.part * 100)} %` : `Installing ${u.version}. FreeSeries comes back by itself`)
+    : u.state === "failed" ? "Couldn't ask GitHub. Are you online?"
+    : "Not checked yet";
+  const version = "version" in u ? u.version : null;
+  return (
+    <li className="row">
+      <span className="row-title" role="status">
+        FreeSeries {p.version}
+        <small>{says}</small>
+      </span>
+      {version && (
+        <button className="link" onClick={() => p.onNotes(version)}>
+          What's new
+        </button>
+      )}
+      {version ? (
+        <button className="button button-primary" onClick={p.install} disabled={u.state === "installing"}>
+          {u.state === "installing" ? "Updating…" : "Update"}
+        </button>
+      ) : (
+        <button className="button" onClick={p.check} disabled={u.state === "checking"}>
+          Check now
+        </button>
+      )}
+    </li>
+  );
+}
+
 export function Settings(p: {
   startup: StartupApi;
   info: InfoApi;
+  /** Null: a development build. */
+  updates: { update: UpdateState; check(): void; install(): void; onNotes(version: string): void; look: boolean; onLook(on: boolean): void } | null;
   problems: number;
   hotkeys: boolean;
   onHotkeys(enabled: boolean): void;
@@ -1531,6 +1576,22 @@ export function Settings(p: {
 
   return (
     <div className="page">
+      {p.updates && (
+        <>
+          <h2>Updates</h2>
+          <ul className="group">
+            <UpdateRow version={about?.version ?? ""} {...p.updates} />
+            <li>
+              <label className="row">
+                <span className="row-title">Look for a new version once a day</span>
+                <input type="checkbox" role="switch" className="switch" checked={p.updates.look} onChange={(e) => p.updates!.onLook(e.target.checked)} />
+              </label>
+            </li>
+          </ul>
+          {"error" in p.updates.update && p.updates.update.error && <p className="notice">{p.updates.update.error}</p>}
+        </>
+      )}
+
       <h2>Startup</h2>
       <ul className="group">
         <li>
@@ -1707,27 +1768,53 @@ export function Settings(p: {
         </li>
       </ul>
       <p className="hint hint-below">
-        No account and no telemetry. FreeSeries only goes online to fetch a headphone preset when you search for one.
+        No account and no telemetry. FreeSeries only goes online for a headphone preset you search for and, if you let it, to ask GitHub for a new version.
       </p>
     </div>
   );
 }
 
-export function Setup(p: { setup: SetupApi; detected: Device | undefined; hasOutputs: boolean; onRefresh(): void; onDone(): void }) {
+export function Setup(p: {
+  setup: SetupApi;
+  startup: StartupApi;
+  detected: Device | undefined;
+  devices: Device[];
+  /** FxSound itself is on this PC. */
+  fxSound: boolean;
+  /** What the engine plays on, or is about to. Null: not started. */
+  listening: string | null;
+  playing: boolean;
+  onRefresh(): void;
+  onStart(output: Device): void;
+  onDone(): void;
+}) {
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string>();
   const [defaultId, setDefaultId] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string>();
+  const [withWindows, setWithWindows] = useState(true);
+  /** Start was pressed: Windows is pointed at us as soon as the engine is there to play what arrives. */
+  const [starting, setStarting] = useState(false);
 
-  // The second step happens in Windows' own settings, so watch for it rather than ask.
+  // Headphones get plugged in, and the default can change, while this page is open.
   useEffect(() => {
-    const check = () => p.setup.defaultOutput().then(setDefaultId, () => {});
+    const check = () => {
+      p.setup.defaultOutput().then(setDefaultId, () => {});
+      p.onRefresh();
+    };
     check();
     const poll = setInterval(check, 1500);
     return () => clearInterval(poll);
-  }, [p.setup]);
+  }, [p.setup]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const installed = p.detected !== undefined;
   const isDefault = installed && defaultId === p.detected!.id;
+  const outputs = p.devices.filter((d) => !isVirtualDevice(d) && !isCable(d));
+  // What Windows plays on now is what they are listening to. Kept from before we became the default.
+  const wasDefault = useRef<string>(undefined);
+  if (outputs.some((d) => d.id === defaultId)) wasDefault.current = defaultId!;
+  const choice = outputs.find((d) => d.id === (picked ?? wasDefault.current)) ?? outputs[0];
+
   const install = () => {
     setInstalling(true);
     setError(undefined);
@@ -1735,6 +1822,21 @@ export function Setup(p: { setup: SetupApi; detected: Device | undefined; hasOut
       .installDevice()
       .then(p.onRefresh, (e) => setError(String(e)))
       .finally(() => setInstalling(false));
+  };
+
+  const makeDefault = () => p.setup.makeDefault().then(() => p.setup.defaultOutput()).then(setDefaultId, (e) => setError(String(e)));
+  useEffect(() => {
+    if (!starting || !p.playing) return;
+    setStarting(false);
+    void makeDefault();
+  }, [starting, p.playing]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const start = () => {
+    if (!choice) return;
+    setError(undefined);
+    setStarting(true);
+    p.onStart(choice);
+    if (withWindows) p.startup.setStartsWithWindows(true).catch((e) => setError(`Couldn't switch on “Start with Windows”: ${e}`));
   };
 
   const step = (done: boolean, title: string, body: React.ReactNode) => (
@@ -1754,19 +1856,14 @@ export function Setup(p: { setup: SetupApi; detected: Device | undefined; hasOut
 
   return (
     <div className="page">
-      <p className="hint">
-        FreeSeries sits between your apps and your headphones. Three steps get it there; the first one is the only one that needs your
-        permission.
-      </p>
+      <p className="hint">FreeSeries sits between your apps and your headphones. Two steps get it there.</p>
+      {p.fxSound && <p className="notice">FxSound is on this PC too. Quit it while you use FreeSeries: both want to be the Windows output. Its device stays as it is.</p>}
       <ol className="steps">
         {step(
           installed,
           "Install the FreeSeries audio device",
           <>
-            <p className="hint">
-              Your apps play into this device, and FreeSeries passes the sound on to your headphones with your EQ applied. It's a driver signed
-              by Microsoft, so Windows will ask for permission once.
-            </p>
+            <p className="hint">Your apps play into it, and FreeSeries passes the sound on with your EQ. The driver is signed by Microsoft. Windows asks for permission once.</p>
             {installed ? (
               <p className="step-state">Installed as {p.detected!.name}</p>
             ) : (
@@ -1774,38 +1871,54 @@ export function Setup(p: { setup: SetupApi; detected: Device | undefined; hasOut
                 {installing ? "Waiting for Windows…" : "Install"}
               </button>
             )}
-            {error && <p className="notice">{error}</p>}
           </>,
         )}
         {step(
-          isDefault,
-          "Make it your default output",
-          <>
-            <p className="hint">In Sound settings, under Output, choose the FreeSeries device. This page notices when you've done it. You do this once: from then on FreeSeries gives the default back when it stops and takes it again when it starts. Sound pauses until you press Start in step 3.</p>
-            {isDefault ? (
-              <p className="step-state">Windows is playing into FreeSeries</p>
-            ) : (
-              <button className="button" onClick={() => p.setup.openSoundSettings()} disabled={!installed}>
-                Open Sound settings
+          p.playing && isDefault,
+          "Choose what you listen on",
+          !p.listening ? (
+            <>
+              {outputs.length === 0 ? (
+                <p className="hint">Windows doesn't see any headphones or speakers. Plug some in and they show up here.</p>
+              ) : (
+                <fieldset className="choices" disabled={!installed}>
+                  <legend className="visually-hidden">Output</legend>
+                  {outputs.map((d) => (
+                    <label key={d.id} className="choice">
+                      <input type="radio" name="output" checked={d === choice} onChange={() => setPicked(d.id)} />
+                      <span>{shortName(d.name)}</span>
+                      {d.id === wasDefault.current && <small>in use now</small>}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+              <label className="choice">
+                <input type="checkbox" checked={withWindows} disabled={!installed} onChange={(e) => setWithWindows(e.target.checked)} />
+                <span>Start with Windows, in the tray</span>
+              </label>
+              <button className={`button${installed ? " button-primary" : ""}`} onClick={start} disabled={!installed || !choice}>
+                Start
               </button>
-            )}
-          </>,
-        )}
-        {step(
-          p.hasOutputs,
-          "Choose what you listen on and press Start",
-          <>
-            <p className="hint">
-              Add your headphones in Devices, then press Start there. For surround in games, pick a spatial sound for Game in the Mixer
-              and leave it off for your headphones, so it's only applied once. Dolby Atmos and DTS Headphone:X work if you own them; Windows Sonic
-              for Headphones is built in and free.
-            </p>
-            <button className={`button${isDefault && !p.hasOutputs ? " button-primary" : ""}`} onClick={p.onDone} disabled={!installed}>
-              Open Devices
-            </button>
-          </>,
+            </>
+          ) : (
+            <>
+              <p className="step-state">
+                {!p.playing ? `Starting on ${p.listening}…` : isDefault || starting ? `Playing on ${p.listening}` : `Playing on ${p.listening}, but Windows plays past FreeSeries`}
+              </p>
+              {p.playing && !isDefault && !starting ? (
+                <button className="button button-primary" onClick={() => (setError(undefined), void makeDefault())}>
+                  Send Windows' sound through FreeSeries
+                </button>
+              ) : (
+                <button className="button button-primary" onClick={p.onDone} disabled={!p.playing || starting}>
+                  Open the Mixer
+                </button>
+              )}
+            </>
+          ),
         )}
       </ol>
+      {error && <p className="notice">{error}</p>}
     </div>
   );
 }
@@ -2452,6 +2565,8 @@ export function Mic(p: {
   inUse: string | null;
   /** The headset's model name while it is switched off: Windows still lists its mic. */
   headsetAway: string | null;
+  /** Listed by Windows, which won't open them. */
+  refused: string[];
   status: MicSnapshot;
   level(): Promise<number>;
   onMic(mic: SavedMic): void;
@@ -2506,7 +2621,7 @@ export function Mic(p: {
         <DeviceOrder
           items={p.mic.list}
           nameOf={(m) => shortName(nameOf(m)) || "Unknown microphone"}
-          stateOf={(m) => (m.id === p.inUse && running ? "active" : online(m) ? "online" : "offline")}
+          stateOf={(m) => (m.id === p.inUse && running ? "active" : online(m) && !p.refused.includes(m.id) ? "online" : "offline")}
           onItems={(list) => p.onMic({ ...p.mic, list, chosen: list.some((m) => m.id === p.mic.chosen) ? p.mic.chosen : null, on: p.mic.on && list.length > 0 })}
           chosen={p.mic.chosen}
           unused={(m) => !p.mic.autoSwitch && m.id !== p.inUse}
@@ -2516,6 +2631,7 @@ export function Mic(p: {
           canUse={p.mic.list.length > 1}
           onUse={(m) => p.onMic({ ...p.mic, chosen: m.id })}
           onUnpin={() => p.onMic({ ...p.mic, chosen: null })}
+          detail={(m) => p.refused.includes(m.id) && <WontOpen />}
         />
       )}
       <p className="hint hint-below">

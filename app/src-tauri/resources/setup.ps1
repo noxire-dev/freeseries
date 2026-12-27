@@ -138,7 +138,8 @@ public static class Endpoint {
   /// the others get the name `known` ("name=id") says they had, or else the first one still free. Once anything is known, an endpoint it doesn't say anything about keeps its own name. With `apply` off it only reports.
   /// (A bool rather than null names: PowerShell hands C# an empty string for $null, and an empty
   /// name is a valid rename.)
-  public static string[] Rename(string driver, string[] names, string[] known, bool apply) {
+  /// `foreign`: ids that are never touched.
+  public static string[] Rename(string driver, string[] names, string[] known, string[] foreign, bool apply) {
     foreach (var n in names) if (String.IsNullOrWhiteSpace(n)) throw new ArgumentException("an endpoint name cannot be empty");
     var done = new List<string>();
     var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
@@ -149,6 +150,8 @@ public static class Endpoint {
       IMMDevice device; devices.Item(i, out device);
       IPropertyStore read; Marshal.ThrowExceptionForHR(device.OpenPropertyStore(0, out read)); // STGM_READ
       if (Read(read, InterfaceName).IndexOf(driver, StringComparison.OrdinalIgnoreCase) < 0) continue;
+      string endpoint; Marshal.ThrowExceptionForHR(device.GetId(out endpoint));
+      if (Array.Exists(foreign, f => String.Equals(f, endpoint, StringComparison.OrdinalIgnoreCase))) continue;
       ours.Add(device); current.Add(Read(read, DeviceDesc));
     }
     var free = new List<string>(names);
@@ -179,6 +182,22 @@ public static class Endpoint {
       done.Add("'" + old + "' -> '" + newName + "'");
     }
     return done.ToArray();
+  }
+
+  /// "name=id" of every active render endpoint of `driver`.
+  public static string[] List(string driver) {
+    var found = new List<string>();
+    var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+    IMMDeviceCollection devices; Marshal.ThrowExceptionForHR(all.EnumAudioEndpoints(0, 1, out devices));
+    int count; devices.GetCount(out count);
+    for (int i = 0; i < count; i++) {
+      IMMDevice device; devices.Item(i, out device);
+      IPropertyStore read; Marshal.ThrowExceptionForHR(device.OpenPropertyStore(0, out read));
+      if (Read(read, InterfaceName).IndexOf(driver, StringComparison.OrdinalIgnoreCase) < 0) continue;
+      string id; Marshal.ThrowExceptionForHR(device.GetId(out id));
+      found.Add(Read(read, DeviceDesc) + "=" + id);
+    }
+    return found.ToArray();
   }
 
   /// The active endpoint of `driver` (flow 0 render, 1 capture) whose name is one of `names`.
@@ -221,6 +240,15 @@ public static class Endpoint {
 }
 '@
 
+    # Someone who uses FxSound itself has the same driver. Its endpoint stays FxSound's: we add one of our own beside it.
+    $foreign = @()
+    if (Test-Path (Join-Path $env:ProgramFiles 'FxSound LLC')) {
+        $mine = @($Known -split ';')
+        $foreign = @([Endpoint]::List('FxSound') | Where-Object { $_ -notlike 'FreeSeries*' } | ForEach-Object { $_.Substring($_.LastIndexOf('=') + 1) } | Where-Object { $id = $_; -not ($mine | Where-Object { $_ -like "*=$id" }) })
+        Say "FxSound is installed; its own device is left alone: $($foreign.Count)"
+        if ($foreign.Count -gt 0 -and -not ([Endpoint]::List('FxSound') | Where-Object { $_ -like 'FreeSeries=*' })) { $AddInstance = $true }
+    }
+
     $present = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\FXVAD' -and $_.Status -eq 'OK' })
     if ($RenameOnly) {
         Say "install skipped (rename only)"
@@ -230,18 +258,23 @@ public static class Endpoint {
         Say "would install $(Join-Path $Pkg 'fxvad.inf') as Root\FXVAD"
     } else {
         try {
-            Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop
             Checkpoint-Computer -Description "before freeseries audio device" -RestorePointType DEVICE_DRIVER_INSTALL -ErrorAction Stop
             Say "restore point created"
         } catch { Say "restore point not created: $($_.Exception.Message)" }
         $reboot = [RootDev]::Install((Join-Path $Pkg 'fxvad.inf'), 'Root\FXVAD')
         Say "driver installed (reboot requested: $reboot)"
-        Start-Sleep -Seconds 2 # let the audio service publish the new endpoint before naming it
+        # The audio service publishes the new endpoint when it gets to it: 2 seconds here, longer on a slow PC.
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Seconds 1
+            $free = @([Endpoint]::List('FxSound') | Where-Object { $e = $_; $_ -notlike 'FreeSeries*' -and -not ($foreign | Where-Object { $e -like "*=$_" }) })
+            if ($free.Count -gt 0) { break }
+        }
+        if ($free.Count -eq 0) { Finish 'FAILED: The driver is installed, but Windows does not show the device yet. Restart the PC, then press Install again.' }
     }
 
     # The rename is a nicety: never let it turn a successful install into a failure.
     try {
-        $renamed = [Endpoint]::Rename('FxSound', $Names, @($Known -split ';' | Where-Object { $_ }), (-not $DryRun))
+        $renamed = [Endpoint]::Rename('FxSound', $Names, @($Known -split ';' | Where-Object { $_ }), [string[]]$foreign, (-not $DryRun))
         if ($renamed.Count -eq 0) { Say "no endpoint to name yet" } else { $renamed | ForEach-Object { Say "endpoint: $_" } }
     } catch { Say "endpoint not renamed: $($_.Exception.Message)" }
 

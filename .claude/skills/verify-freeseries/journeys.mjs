@@ -12,6 +12,14 @@ const playing = ["go /", "click button.link::Add", "click button.link::Add", "cl
 
 export const journeys = {
   start: [...playing, "see section[aria-label=\"Output\"]", "shot start-mixer", "go /", "see button.status::Playing on"],
+  // A stranger's first minute: install the device, take what Windows plays on, start. Then no more setup.
+  setup: ["go /?fresh", "see h3::Install the FreeSeries audio device", "shot setup-1", "click button::Install", "see .step.is-done::Installed as", "see .choice small::in use now", "shot setup-2",
+    "size 860x600", "wait 300", "shot setup-2-small", "size 1040x700", "click button::Start", "see .step.is-done::Playing on", "shot setup-3", "click button::Open the Mixer", "see button.status::Playing on"],
+  // The download breaks off the first time in the mock: the version you have stays, and Update is there again.
+  update: ["go /?update", ...playing.slice(1), "click button.nav::Settings", "click button::Check now", "see .row small::9.9.9 is out", "see button.nav::Update", "shot update-found",
+    "click button.button-primary::Update", "see .row small::Downloading", "shot update-loading", "see .row small::The update didn't work", "shot update-failed", "size 860x600", "wait 300", "shot update-failed-small"],
+  "update-offline": ["go /?offline", "click button.nav::Settings", "click button::Check now", "see .row small::Couldn't ask GitHub", "shot update-offline"],
+  "update-newest": ["go /", "click button.nav::Settings", "click button::Check now", "see .row small::This is the newest version", "gone button.button-primary::Update", "shot update-newest"],
   preset: [...playing, "click button.nav::Everything", "click button.preset-trigger", "see [role=dialog]", "shot preset-picker",
     "click button.preset-row::Footsteps", "see .preset-trigger-name::Footsteps", "shot preset-loaded",
     "go /", "see button.nav::Footsteps"],
@@ -107,6 +115,11 @@ export const journeys = {
   // The mic is live whether or not anything plays: "Stopped" alone read as "nobody hears me".
   "mic-alone": ["go /", "click button.nav::Mic", "click button.link::Add", "see input[role=switch]:disabled", "click input[aria-label=\"Mic on\"]", "see button.status::Mic live", "see button.status::Playback stopped", "shot mic-alone",
     "click input[aria-label=\"Mic on\"]", "see .mic-level .hint::hear silence", "gone button.status::Mic live"],
+  // The headset is listed and refuses to open: the app played on the monitor, had no mic at all, and said nothing (2026-12-27).
+  stuck: ["go /?stuck", "click button.link::Add", "click button.link::Add", "click button.link::Add", "click button[aria-label^=\"Move Headphones (Arctis\"][aria-label$=\"up\"]", "click button[aria-label^=\"Move Headphones (Arctis\"][aria-label$=\"up\"]", "click button.button-primary::Start", "see button.status::Won't open: Arctis", "shot stuck-mixer",
+    "click button.nav::Devices", "see .row small::Windows won't open it", "shot stuck-devices",
+    "click button.nav::Mic", "click button.link::Add", "click button.link::Add", "click input[aria-label=\"Mic on\"]", "see button.status::Mic failed", "wait 4500", "see button.status::Realtek", "see .toolbar-switch::Live in FreeSeries Mic", "see .row small::Windows won't open it", "shot stuck-mic",
+    "call window.unstick()", "wait 5500", "see button.status::Mic live", "gone .row small::Windows won't open it", "shot stuck-mic-back"],
   "mic-nocable": ["go /?nocable", "click button.nav::Mic", "see button::Get VB-CABLE", "gone .toolbar-switch", "shot mic-nocable"],
   // Long pages have failed to scroll, and clicks have been swallowed, before.
   log: ["go /", "click button.nav::Settings", "click button.button::View log", "see h2.toolbar-title::Log", "shot log"],

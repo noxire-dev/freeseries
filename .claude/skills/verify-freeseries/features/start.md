@@ -4,6 +4,7 @@ Pick what you listen on and start audio.
 
 ## Sub-features
 
+- `setup` is the first start on a PC without the device: install, choose, start (`?fresh`).
 - `start-add` adds outputs in order of preference.
 - `start-run` starts audio; the sidebar says "Playing on <device>".
 - `start-restore` comes back playing after a reload.
@@ -16,6 +17,7 @@ Pick what you listen on and start audio.
 
 Preconditions: fresh profile.
 
+- `journeys setup`: the whole first start in the mock. The real one, driver included, runs in CI (`tools/fresh-pc`).
 - `journeys start`: clicks `Add` twice, then `Start`. Expect `button.status::Playing on`, the Mixer's Output strip, and the same status after `go /`.
 
 ## Gotchas
