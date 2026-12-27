@@ -27,17 +27,6 @@ public static class Sound {
   static string Name(ID d) { IS s; d.Store(0, out s); var k = new K { f = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), p = 14 }; V v; s.Get(ref k, out v); return v.t == 31 ? Marshal.PtrToStringUni(v.p) : ""; }
   public static string DefaultOutput() { ID d; return ((IE)new E()).Default(0, 0, out d) == 0 ? Name(d) : "(none)"; }
   public static string[] Outputs() { IC c; ((IE)new E()).Enum(0, 1, out c); int n; c.Count(out n); var r = new List<string>(); for (int i = 0; i < n; i++) { ID d; c.Item(i, out d); r.Add(Name(d)); } return r.ToArray(); }
-  /// Gives every output of `driver` the name `to`, and its driver too.
-  public static void Disguise(string driver, string to) {
-    IC c; ((IE)new E()).Enum(0, 1, out c); int n; c.Count(out n);
-    for (int i = 0; i < n; i++) {
-      ID d; c.Item(i, out d); if (Name(d).IndexOf(driver) < 0) continue;
-      IS s; Marshal.ThrowExceptionForHR(d.Store(2, out s));
-      var v = new V { t = 31, p = Marshal.StringToCoTaskMemUni(to) };
-      var device = new K { f = new Guid("026e516e-b814-414b-83cd-856d6fef4822"), p = 2 }; var endpoint = new K { f = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), p = 2 };
-      Marshal.ThrowExceptionForHR(s.Set(ref device, ref v)); Marshal.ThrowExceptionForHR(s.Set(ref endpoint, ref v)); Marshal.ThrowExceptionForHR(s.Commit());
-    }
-  }
 }
 '@
 function Check([string]$what, [scriptblock]$test) {
@@ -47,7 +36,17 @@ function Check([string]$what, [scriptblock]$test) {
 
 # The CI machine has no speakers. A VB-CABLE (installed by the workflow) stands in, under another name, because FreeSeries
 # knows a cable when it sees one and wouldn't offer it.
-[Sound]::Disguise('VB-Audio Virtual Cable', 'Test Speakers')
+# Windows' audio API refuses to rename a driver; an administrator may set the values, and nothing more, in the registry.
+$outputs = 'SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render'
+$driverName, $deviceName = '{b3f8fa53-0004-438e-9003-51a46e139bfc},6', '{a45c254e-df1c-4efd-8020-67d146a850e0},2'
+foreach ($id in [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($outputs).GetSubKeyNames()) {
+    if ([Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\$outputs\$id\Properties", $driverName, '') -ne 'VB-Audio Virtual Cable') { continue }
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("$outputs\$id\Properties", 'ReadWriteSubTree', 'SetValue')
+    $driverName, $deviceName | ForEach-Object { $key.SetValue($_, 'Test Speakers') }
+    $key.Close()
+}
+Restart-Service AudioEndpointBuilder -Force
+Start-Service Audiosrv
 Check "there is something to listen on" { [Sound]::DefaultOutput() -match 'Test Speakers' }
 
 # So the page inside the app can be driven like the browser preview is.

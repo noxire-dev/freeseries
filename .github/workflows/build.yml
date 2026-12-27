@@ -7,12 +7,17 @@ on:
     branches: [master]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      installers:
+        description: Run id whose installers go on the fresh PC, instead of building new ones
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
   windows:
+    if: ${{ !inputs.installers }}
     runs-on: windows-latest
     env:
       # Absent in a fork: its installer builds without the signature an update needs.
@@ -74,7 +79,10 @@ jobs:
 
   fresh-pc:
     needs: windows
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    if: ${{ !failure() && !cancelled() && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      actions: read
+      contents: read
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -85,6 +93,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: installers
+          run-id: ${{ inputs.installers || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Something to listen on
         shell: pwsh
         run: tools/fresh-pc/speakers.ps1
