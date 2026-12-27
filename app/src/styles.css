@@ -1231,24 +1231,60 @@ select.cell {
   font-size: 12px;
 }
 
+.popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.popover-head .link {
+  font-size: 12px;
+}
+
+.folds {
+  margin-bottom: -8px;
+}
+
 .fold {
-  padding-top: 10px;
   border-top: 1px solid var(--line-2);
 }
 
 .fold summary {
-  color: var(--dim);
-  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  list-style: none;
   font-weight: 500;
-  cursor: pointer;
 }
 
-.fold summary:hover {
-  color: var(--ink);
+.fold summary > span {
+  flex: 1;
 }
 
-.fold > :not(summary) {
-  margin-top: 10px;
+.fold summary small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--dim);
+}
+
+.fold summary:hover .chevron {
+  stroke: var(--ink);
+}
+
+.fold[open] .chevron {
+  rotate: 180deg;
+}
+
+.fold-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 2px 0 14px;
 }
 
 .compare-form {

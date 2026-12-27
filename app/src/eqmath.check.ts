@@ -1,6 +1,6 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, peakDb, totalGainDb, parseValue } from "./eqmath.ts";
-import { EMPTY, FLAT, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
+import { EMPTY, FLAT, offered, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
 import { muteId, pickedVolume, trayMenu, trayPick, volumeId } from "./tray.ts";
 import { DEFAULT_SHORTCUTS, isShortcut, readPress } from "./shortcuts.ts";
 import { exportSettings, importSettings } from "./backup.ts";
@@ -416,6 +416,9 @@ const gameOpen = followApps({ main: { ...ch("Flat"), evenOut: 0.4 } }, {}, ["G"]
 if (gameOpen.channels.main.evenOut !== 0.4 || "evenOut" in gameOpen.held.main[0].before) throw new Error("a game's preset keeps evenOut");
 if (followApps({ main: { ...gameOpen.channels.main, evenOut: 0.7 } }, gameOpen.held, [], {}, () => "main", look, [])!.channels.main.evenOut !== 0.7) throw new Error("closing the game keeps what was set meanwhile");
 }
+// Hidden built-in presets are out of the tray and the shortcuts, but never the one that is playing.
+const names = (hide: boolean, inUse: string) => offered([{ name: "Mine", preset: FLAT }], hide, inUse).map((n) => n.name).join();
+if (names(true, "Mine") !== "Flat,Mine" || names(true, "Footsteps (edited)") !== "Flat,Footsteps,Mine" || !names(false, "Mine").startsWith("Flat,Footsteps,Bass boost")) throw new Error(`offered: ${names(true, "Footsteps (edited)")}`);
 console.log("settings ok");
 
 // Shortcuts are taken from every app, so nothing that types, copies or closes a window gets through.

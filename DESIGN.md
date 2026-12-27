@@ -294,7 +294,7 @@ Surface fill, 1px Line border, 10px radius. Settings groups pad 0 16px with Line
 Rail entries are 34px, inset 10px from the rail edges with 12px padding and a 6px radius, Dim text, 2px apart. Hover: Ink text on Surface. Current: Ink text on Raise. Channel entries carry their 10px swatch and the current preset name in 11px Faint, truncated.
 
 ### Preset picker
-The trigger is a default button reading "Preset" (12px Faint) then the preset name and a chevron. It opens a 380px popover (Popover fill, Line 2 border, 10px radius, 14px padding, the soft shadow): group labels "Built in" and "Yours", 34px rounded rows with the band count right-aligned, Raise on hover, the current row filled Line 2 with weight 600; then a name field with Save, Import file / Copy as text, and a one-line hint linking Devices. The Mixer strips use the same trigger at full strip width.
+The trigger is a default button reading "Preset" (12px Faint) then the preset name and a chevron. It opens a 380px popover (Popover fill, Line 2 border, 10px radius, 14px padding, the soft shadow): Flat, then the groups "Yours" and "Built in" (with a Hide / Show link), 34px rounded rows with the band count right-aligned, Raise on hover, the current row filled Line 2 with weight 600; the name field with Save closes "Yours". What is needed rarely sits below in 38px folds with a chevron, one open at a time: When an app opens, On this device, Compare two presets blind, Import or copy. A fold says in Dim what is set in it ("1 app"). The Mixer strips use the same trigger at full strip width.
 
 ### Notice
 Something to act on: an amber-tinted box (0.07 amber fill, 0.3 amber border, 8px radius, 10px 14px padding) with pale amber text and an optional link. No icon.

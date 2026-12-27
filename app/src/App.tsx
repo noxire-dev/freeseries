@@ -9,7 +9,7 @@ import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
 import { useScreen } from "./screen";
 import type { AgentHost } from "./agent";
-import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, freeName, keepUnsaved, pushUndo } from "./store";
+import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, freeName, offered, keepUnsaved, pushUndo } from "./store";
 import type { NamedPreset, Saved, SavedChannel, SavedMic, SavedOutput, SettingsStore, UndoStep } from "./store";
 import { levelMatch } from "./eqmath";
 import { OFF, spatialError, spatialName } from "./spatial";
@@ -101,6 +101,7 @@ export default function App(p: {
   const eqOff = bypass && !testing;
   const toggleBypass = () => !testing && setBypass(!bypass);
   const [library, setLibrary] = useState(saved.library);
+  const [hideBuiltin, setHideBuiltin] = useState(saved.hideBuiltin);
   const [removed, setRemoved] = useState(saved.removed);
   // Where each channel's sound (and the mic's EQ) was before the last changes. For this run of the app only.
   const [undoSteps, setUndoSteps] = useState<Record<string, UndoStep[]>>({});
@@ -150,10 +151,10 @@ export default function App(p: {
     return () => clearInterval(poll);
   }, [engine]);
 
-  const current: Saved = { source, outputs, removed, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, shortcuts, channels: mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
+  const current: Saved = { source, outputs, removed, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, shortcuts, channels: mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
   useEffect(
     () => settings.save(current),
-    [source, outputs, removed, running, autoSwitch, chosenOutput, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
+    [source, outputs, removed, running, autoSwitch, chosenOutput, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   // The mic path follows its settings; the backend keeps it open and reopens it by itself.
@@ -251,7 +252,7 @@ export default function App(p: {
     return c.muted ? 0 : (c.volume * (1 + pull)) ** 2;
   };
   const sounds = [...BUILTIN, ...library];
-  // What the tray, the hotkeys and the rules choose from.
+  // Everything that can be loaded by name; `offered` is the part the menus and the hotkeys go through.
   const loadable: NamedPreset[] = [{ name: "Flat", preset: FLAT }, ...sounds];
   const matchDb = comparison ? levelMatch(comparison.presets[0].preset, comparison.presets[1].preset, loud) : null;
   const plannedChannels = channels.map((c) => {
@@ -549,8 +550,9 @@ export default function App(p: {
   onHotkey.current = (action) => {
     if (action === "bypass") toggleBypass();
     else if (channels[0] && !testing) {
-      const at = loadable.findIndex((n) => n.name === mainSound.presetName.replace(/ \(edited\)$/, "")); // -1: an agent's curve, "next" starts at Flat
-      loadPreset(channels[0].key, loadable[action === "next-sound" ? (at + 1) % loadable.length : (Math.max(at, 0) + loadable.length - 1) % loadable.length]);
+      const choices = offered(library, hideBuiltin, mainSound.presetName);
+      const at = choices.findIndex((n) => n.name === mainSound.presetName.replace(/ \(edited\)$/, "")); // -1: an agent's curve, "next" starts at Flat
+      loadPreset(channels[0].key, choices[action === "next-sound" ? (at + 1) % choices.length : (Math.max(at, 0) + choices.length - 1) % choices.length]);
     }
   };
   useEffect(() => {
@@ -562,7 +564,7 @@ export default function App(p: {
   const trayItems = trayMenu({
     outputs: outputs.map((o) => ({ id: o.id, name: shortName(o.name) })),
     listening,
-    sounds: loadable.map((n) => n.name),
+    sounds: offered(library, hideBuiltin, mainSound.presetName).map((n) => n.name),
     sound: mainSound.presetName,
     spatial: spatialOf("main") ? { format: spatialOf("main")!.format, choices: [OFF, ...spatialOf("main")!.available].map((id) => ({ id, name: spatialName(id) })) } : null,
     bypass,
@@ -716,6 +718,8 @@ export default function App(p: {
         open={pickerOpen === key}
         onOpen={(open) => setPickerOpen(open ? key : null)}
         builtin={BUILTIN}
+        hideBuiltin={hideBuiltin}
+        onHideBuiltin={setHideBuiltin}
         library={library}
         current={sound.presetName}
         sound={sound.preset}

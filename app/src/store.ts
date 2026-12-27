@@ -98,6 +98,8 @@ export interface Saved {
   /** Play presets at full level, without their headroom cut; the limiter keeps the peaks in. */
   loud: boolean;
   library: NamedPreset[];
+  /** Leave the presets that ship with the app out of the menus and the preset shortcuts. */
+  hideBuiltin: boolean;
   /** Which channel an app belongs on, by app name. Apps on the main channel aren't listed: that is where everything plays anyway. */
   assignments: Record<string, string>;
   /** A preset per app name, loaded into the app's channel while the app is open. */
@@ -132,7 +134,7 @@ export interface SettingsStore {
   dismissUnreadable(): void;
 }
 
-export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, shortcuts: DEFAULT_SHORTCUTS, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, appPresets: {}, held: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
+export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, shortcuts: DEFAULT_SHORTCUTS, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], hideBuiltin: false, assignments: {}, appPresets: {}, held: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {
@@ -173,6 +175,10 @@ export const nameCustomFlat = (channels: Record<string, SavedChannel>) =>
 
 /** Names a preset of one's own can't have: a lookup by name finds the built-in first, and "(edited)" means unsaved. */
 export const reservedName = (name: string) => / \(edited\)$/.test(name) || ["Flat", ...BUILTIN.map((n) => n.name)].some((n) => n.toLowerCase() === name.toLowerCase());
+
+/** The presets the menus and the shortcuts go through: Flat, the built-in ones unless they are hidden, one's own. The one in use is always there. */
+export const offered = (library: NamedPreset[], hideBuiltin: boolean, inUse: string): NamedPreset[] =>
+  [{ name: "Flat", preset: FLAT }, ...BUILTIN.filter((n) => !hideBuiltin || n.name === baseName(inUse)), ...library];
 
 /** `name`, or "name 2", "name 3" when it is taken. */
 export function freeName(library: NamedPreset[], name: string): string {

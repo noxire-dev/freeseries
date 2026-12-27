@@ -633,6 +633,20 @@ export function Equalizer(p: {
   );
 }
 
+/** A part of the preset menu that is out of the way until it is wanted. Opening one closes the others. `detail`: what is set in it. */
+function Fold(p: { title: string; detail?: string; children: React.ReactNode }) {
+  return (
+    <details className="fold" name="preset-menu">
+      <summary>
+        <span>{p.title}</span>
+        {p.detail && <small>{p.detail}</small>}
+        <svg className="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
+      </summary>
+      <div className="fold-body">{p.children}</div>
+    </details>
+  );
+}
+
 /**
  * The channel's presets, opened from its toolbar: pick one, save the current sound, import, copy.
  * A popover rather than a page, so choosing a sound never takes you away from the curve it changes.
@@ -645,6 +659,8 @@ export function PresetPicker(p: {
   open: boolean;
   onOpen(open: boolean): void;
   builtin: NamedPreset[];
+  hideBuiltin: boolean;
+  onHideBuiltin(hide: boolean): void;
   library: NamedPreset[];
   current: string;
   sound: Preset;
@@ -668,8 +684,11 @@ export function PresetPicker(p: {
 }) {
   const [name, setName] = useState("");
   const all: NamedPreset[] = [{ name: "Flat", preset: { preampDb: 0, bands: [] } }, ...p.builtin, ...p.library];
+  // Hidden built-in presets are out of the lists too, but never one that a list has selected.
+  const listed = (...selected: string[]) => all.filter((n) => !p.hideBuiltin || !p.builtin.includes(n) || selected.includes(n.name));
   const firstPick = all.find((n) => n.name === p.current.replace(/ \(edited\)$/, ""))?.name ?? "Flat";
-  const [pair, setPair] = useState<[string, string]>([firstPick, all.find((n) => n.name !== firstPick)!.name]);
+  const secondPick = (listed().find((n) => n.name !== firstPick) ?? all.find((n) => n.name !== firstPick)!).name;
+  const [pair, setPair] = useState<[string, string]>([firstPick, secondPick]);
   const [error, setError] = useState<string>();
   const [copied, setCopied] = useState(false);
   const [app, setApp] = useState("");
@@ -698,7 +717,7 @@ export function PresetPicker(p: {
   useEffect(() => {
     if (!p.open) return;
     setError(undefined);
-    setPair([firstPick, all.find((n) => n.name !== firstPick)!.name]);
+    setPair([firstPick, secondPick]);
     (box.current?.querySelector<HTMLElement>(".preset-row.is-current") ?? box.current?.querySelector<HTMLElement>(".preset-row"))?.focus();
     const outside = (e: PointerEvent) => box.current?.contains(e.target as Node) || trigger.current?.contains(e.target as Node) || close(false);
     const key = (e: KeyboardEvent) => e.key === "Escape" && close();
@@ -716,6 +735,7 @@ export function PresetPicker(p: {
   const base = p.current.replace(/ \(edited\)$/, "");
   const editedOwn = p.current !== base && p.library.some((n) => n.name === base);
   const flat = p.current === "Flat";
+  const builtin = p.hideBuiltin ? p.builtin.filter((n) => n.name === base) : p.builtin; // the one in use stays to be seen
   /** What is loaded is a preset as it was saved, so a rule can name it. */
   const saved = p.current === base && (flat || [...p.builtin, ...p.library].some((n) => n.name === base));
   const addable = (p.apps.open ?? []).filter((name) => !p.apps.rules.some((rule) => rule.app === name));
@@ -756,7 +776,6 @@ export function PresetPicker(p: {
       {p.open && (
         // Tabbing out closes it: left open it would cover the page the keyboard is now on.
         <div ref={box} className="popover" role="dialog" aria-label={`Presets for ${p.label}`} onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== trigger.current && close(false)}>
-          <h3 className="cap">Built in</h3>
           <ul className="preset-list">
             <li className="preset-item">
               <button
@@ -771,7 +790,6 @@ export function PresetPicker(p: {
                 <span className="row-detail">{onFlat && !flat ? "edited" : "no change"}</span>
               </button>
             </li>
-            {p.builtin.map((named) => row(named, false))}
           </ul>
           <h3 className="cap">Yours</h3>
           {p.library.length > 0 ? <ul className="preset-list">{p.library.map((named) => row(named, true))}</ul> : <p className="hint">Nothing saved yet. Tune a curve, then name it below.</p>}
@@ -812,164 +830,173 @@ export function PresetPicker(p: {
               That name belongs to a built-in preset. Add a word, like “{freeName(p.library, `My ${name.trim().replace(/ \(edited\)$/, "")}`)}”.
             </p>
           )}
-          <h3 className="cap">When an app opens</h3>
-          {p.apps.rules.length > 0 && (
-            <ul className="app-rules">
-              {p.apps.rules.map(({ app, preset, spatial }) => (
-                <li key={app}>
-                  <span className="row-title" title={app}>{app}</span>
-                  <button type="button" className="icon-button is-danger" onClick={() => p.onAppRule(app, { preset: null, spatial: null })} aria-label={`Load nothing for ${app}`} title="Load nothing for it">
-                    <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+          <div className="popover-head">
+            <h3 className="cap">Built in</h3>
+            <button className="link" aria-label={p.hideBuiltin ? "Show built-in presets" : "Hide built-in presets"} title="Here, in the tray menu and for the preset shortcuts" onClick={() => p.onHideBuiltin(!p.hideBuiltin)}>
+              {p.hideBuiltin ? "Show" : "Hide"}
+            </button>
+          </div>
+          {builtin.length > 0 && <ul className="preset-list">{builtin.map((named) => row(named, false))}</ul>}
+          <div className="folds">
+            <Fold title="When an app opens" detail={p.apps.rules.length ? `${p.apps.rules.length} ${p.apps.rules.length === 1 ? "app" : "apps"}` : undefined}>
+              {p.apps.rules.length > 0 && (
+                <ul className="app-rules">
+                  {p.apps.rules.map(({ app, preset, spatial }) => (
+                    <li key={app}>
+                      <span className="row-title" title={app}>{app}</span>
+                      <button type="button" className="icon-button is-danger" onClick={() => p.onAppRule(app, { preset: null, spatial: null })} aria-label={`Load nothing for ${app}`} title="Load nothing for it">
+                        <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+                      </button>
+                      {/* One of the two always says something: a rule that loads nothing is no rule. */}
+                      <select aria-label={`Preset for ${app}`} value={preset ?? ""} onChange={(e) => p.onAppRule(app, { preset: e.target.value || null })}>
+                        <option value="" disabled={!spatial}>Same preset</option>
+                        {listed(preset ?? "").map((n) => (
+                          <option key={n.name}>{n.name}</option>
+                        ))}
+                      </select>
+                      <select aria-label={`Spatial sound for ${app}`} value={spatial ?? ""} onChange={(e) => p.onAppRule(app, { spatial: e.target.value || null })}>
+                        <option value="" disabled={!preset}>Same spatial</option>
+                        {[...new Set([OFF, ...p.apps.formats, ...(spatial ? [spatial] : [])])].map((format) => (
+                          <option key={format} value={format}>{spatialLabel(format)}</option>
+                        ))}
+                      </select>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {addable.length > 0 && saved && (
+                <form
+                  className="app-rule-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (addable.includes(app)) p.onAppRule(app, { preset: base });
+                    setApp("");
+                  }}
+                >
+                  <select aria-label={`App that loads ${base}`} value={addable.includes(app) ? app : ""} onChange={(e) => setApp(e.target.value)}>
+                    <option value="" disabled>
+                      Choose an app
+                    </option>
+                    {addable.map((name) => (
+                      <option key={name}>{name}</option>
+                    ))}
+                  </select>
+                  <button className="button" disabled={!addable.includes(app)}>
+                    Load {base}
                   </button>
-                  {/* One of the two always says something: a rule that loads nothing is no rule. */}
-                  <select aria-label={`Preset for ${app}`} value={preset ?? ""} onChange={(e) => p.onAppRule(app, { preset: e.target.value || null })}>
-                    <option value="" disabled={!spatial}>Same preset</option>
-                    {all.map((n) => (
+                </form>
+              )}
+              <p className="hint">
+                {!saved
+                  ? "Save this sound as a preset first: an app loads a saved preset."
+                  : !p.apps.open
+                    ? "Start audio to pick an app."
+                    : addable.length > 0 || p.apps.rules.length > 0
+                      ? `Closing the app brings back the sound ${p.label} had before.`
+                      : `Open the game first. Apps on ${p.label} show up here once they make sound.`}
+              </p>
+            </Fold>
+            <Fold title="On this device" detail={p.device?.rule ? `Loads ${p.device.rule}` : undefined}>
+              {!p.device ? (
+                <p className="hint">Start audio to give the device it plays on a preset of its own.</p>
+              ) : (
+                (() => {
+                  const on = p.device.rule === base;
+                  return (
+                    <>
+                      <label className={`device-rule${!saved && !on ? " is-disabled" : ""}`}>
+                        <span className="row-title">
+                          Load {base} whenever {p.device.name} plays
+                        </span>
+                        <input type="checkbox" role="switch" className="switch" checked={on} disabled={!saved && !on} onChange={(e) => p.onRule(e.target.checked ? base : null)} />
+                      </label>
+                      <p className="hint">
+                        {p.device.rule && !on ? (
+                          <>
+                            {p.device.name} loads {p.device.rule} now. Switching this on replaces it, or{" "}
+                            <button className="link" onClick={() => p.onRule(null)}>
+                              stop loading it
+                            </button>
+                            .
+                          </>
+                        ) : on && !saved ? (
+                          "Your edit stays until another preset loads."
+                        ) : saved ? (
+                          "To give another device its own preset, press Play here on it in Devices, then come back."
+                        ) : (
+                          "Save this sound as a preset first: a device loads a saved preset."
+                        )}
+                      </p>
+                    </>
+                  );
+                })()
+              )}
+            </Fold>
+            <Fold title="Compare two presets blind">
+              <form
+                className="compare-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const [a, b] = pair.map((n) => all.find((x) => x.name === n));
+                  if (a && b && a !== b) p.onCompare(a, b);
+                }}
+              >
+                {[0, 1].map((i) => (
+                  <select key={i} aria-label={i ? "Second preset" : "First preset"} value={pair[i]} onChange={(e) => setPair(i ? [pair[0], e.target.value] : [e.target.value, pair[1]])}>
+                    {listed(...pair).map((n) => (
                       <option key={n.name}>{n.name}</option>
                     ))}
                   </select>
-                  <select aria-label={`Spatial sound for ${app}`} value={spatial ?? ""} onChange={(e) => p.onAppRule(app, { spatial: e.target.value || null })}>
-                    <option value="" disabled={!preset}>Same spatial</option>
-                    {[...new Set([OFF, ...p.apps.formats, ...(spatial ? [spatial] : [])])].map((format) => (
-                      <option key={format} value={format}>{spatialLabel(format)}</option>
-                    ))}
-                  </select>
-                </li>
-              ))}
-            </ul>
-          )}
-          {addable.length > 0 && saved && (
-            <form
-              className="app-rule-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (addable.includes(app)) p.onAppRule(app, { preset: base });
-                setApp("");
-              }}
-            >
-              <select aria-label={`App that loads ${base}`} value={addable.includes(app) ? app : ""} onChange={(e) => setApp(e.target.value)}>
-                <option value="" disabled>
-                  Choose an app
-                </option>
-                {addable.map((name) => (
-                  <option key={name}>{name}</option>
                 ))}
-              </select>
-              <button className="button" disabled={!addable.includes(app)}>
-                Load {base}
-              </button>
-            </form>
-          )}
-          <p className="hint">
-            {!saved
-              ? "Save this sound as a preset first: an app loads a saved preset."
-              : !p.apps.open
-                ? "Start audio to pick an app."
-                : addable.length > 0 || p.apps.rules.length > 0
-                  ? `Closing the app brings back the sound ${p.label} had before.`
-                  : `Open the game first. Apps on ${p.label} show up here once they make sound.`}
-          </p>
-          <h3 className="cap">On this device</h3>
-          {!p.device ? (
-            <p className="hint">Start audio to give the device it plays on a preset of its own.</p>
-          ) : (
-            (() => {
-              const on = p.device.rule === base;
-              return (
-                <>
-                  <label className={`device-rule${!saved && !on ? " is-disabled" : ""}`}>
-                    <span className="row-title">
-                      Load {base} whenever {p.device.name} plays
-                    </span>
-                    <input type="checkbox" role="switch" className="switch" checked={on} disabled={!saved && !on} onChange={(e) => p.onRule(e.target.checked ? base : null)} />
-                  </label>
-                  <p className="hint">
-                    {p.device.rule && !on ? (
-                      <>
-                        {p.device.name} loads {p.device.rule} now. Switching this on replaces it, or{" "}
-                        <button className="link" onClick={() => p.onRule(null)}>
-                          stop loading it
-                        </button>
-                        .
-                      </>
-                    ) : on && !saved ? (
-                      "Your edit stays until another preset loads."
-                    ) : saved ? (
-                      "To give another device its own preset, press Play here on it in Devices, then come back."
-                    ) : (
-                      "Save this sound as a preset first: a device loads a saved preset."
-                    )}
-                  </p>
-                </>
-              );
-            })()
-          )}
-          <details className="fold">
-            <summary>Compare two presets blind</summary>
-          <form
-            className="compare-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const [a, b] = pair.map((n) => all.find((x) => x.name === n));
-              if (a && b && a !== b) p.onCompare(a, b);
-            }}
-          >
-            {[0, 1].map((i) => (
-              <select key={i} aria-label={i ? "Second preset" : "First preset"} value={pair[i]} onChange={(e) => setPair(i ? [pair[0], e.target.value] : [e.target.value, pair[1]])}>
-                {all.map((n) => (
-                  <option key={n.name}>{n.name}</option>
-                ))}
-              </select>
-            ))}
-            <button className="button" disabled={pair[0] === pair[1]}>
-              Start
-            </button>
-          </form>
-          {p.current.endsWith(" (edited)") && <p className="hint">Your unsaved edit isn't in these lists. Save it above to compare it.</p>}
-          <p className="hint">Plays the two as 1 and 2 in a random order, at the same loudness, so the louder one can't win by being louder.</p>
-          </details>
-          <details className="fold">
-            <summary>Import or copy</summary>
-          <div className="popover-actions">
-            <label className="button">
-              Import file
-              <input
-                type="file"
-                accept=".txt,text/plain"
-                className="visually-hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = ""; // so picking the same file again still fires
-                  if (!file) return;
-                  setError(undefined);
-                  file.text().then((text) => p.onImport(file.name.replace(/(\s*ParametricEQ)?\.txt$/i, ""), text)).then(
-                    (skipped) => (skipped.length ? setError(`Loaded, without ${skipped.length === 1 ? "one filter" : `${skipped.length} filters`} FreeSeries doesn't have (${[...new Set(skipped)].join(", ")}). It will sound different.`) : close()),
-                    (err) => setError(String(err.message ?? err)),
-                  );
-                }}
-              />
-            </label>
-            <button
-              className="button"
-              onClick={() => navigator.clipboard.writeText(formatPreset(p.sound)).then(() => (setCopied(true), setTimeout(() => setCopied(false), 2000)), (err) => setError(String(err.message ?? err)))}
-            >
-              {copied ? "Copied" : "Copy as text"}
-            </button>
+                <button className="button" disabled={pair[0] === pair[1]}>
+                  Start
+                </button>
+              </form>
+              {p.current.endsWith(" (edited)") && <p className="hint">Your unsaved edit isn't in these lists. Save it above to compare it.</p>}
+              <p className="hint">Plays the two as 1 and 2 in a random order, at the same loudness, so the louder one can't win by being louder.</p>
+            </Fold>
+            <Fold title="Import or copy">
+              <div className="popover-actions">
+                <label className="button">
+                  Import file
+                  <input
+                    type="file"
+                    accept=".txt,text/plain"
+                    className="visually-hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = ""; // so picking the same file again still fires
+                      if (!file) return;
+                      setError(undefined);
+                      file.text().then((text) => p.onImport(file.name.replace(/(\s*ParametricEQ)?\.txt$/i, ""), text)).then(
+                        (skipped) => (skipped.length ? setError(`Loaded, without ${skipped.length === 1 ? "one filter" : `${skipped.length} filters`} FreeSeries doesn't have (${[...new Set(skipped)].join(", ")}). It will sound different.`) : close()),
+                        (err) => setError(String(err.message ?? err)),
+                      );
+                    }}
+                  />
+                </label>
+                <button
+                  className="button"
+                  onClick={() => navigator.clipboard.writeText(formatPreset(p.sound)).then(() => (setCopied(true), setTimeout(() => setCopied(false), 2000)), (err) => setError(String(err.message ?? err)))}
+                >
+                  {copied ? "Copied" : "Copy as text"}
+                </button>
+              </div>
+              <p className="hint">
+                Files and text in Equalizer APO format, the one Peace and AutoEq use. Your headphones' own correction lives in{" "}
+                <button
+                  className="link"
+                  onClick={() => {
+                    close(false);
+                    p.onDevices();
+                  }}
+                >
+                  Devices
+                </button>
+                .
+              </p>
+            </Fold>
           </div>
-          <p className="hint">
-            Files and text in Equalizer APO format, the one Peace and AutoEq use. Your headphones' own correction lives in{" "}
-            <button
-              className="link"
-              onClick={() => {
-                close(false);
-                p.onDevices();
-              }}
-            >
-              Devices
-            </button>
-            .
-          </p>
-          </details>
           {error && <p className="notice" role="status" ref={(el) => el?.scrollIntoView({ block: "nearest" })}>{error}</p>}
         </div>
       )}

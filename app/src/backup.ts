@@ -51,6 +51,7 @@ const CHECKS: Record<keyof Kept, Check> = {
   bypass: yes,
   loud: yes,
   library: list(shape(named)),
+  hideBuiltin: yes,
   assignments: each(text),
   appPresets: each(text),
   appSpatial: each(text),
