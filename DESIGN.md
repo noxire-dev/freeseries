@@ -308,6 +308,12 @@ A Surface panel holding a log-frequency plot over a hairline grid (minor 0.035, 
 ### Band table
 A panel: label row heads (Band, Type, Freq, Gain, Q) at 56px, 38px rows divided by Line, every value a well-filled cell, the selected band's number and cells in the hue, "Add band" as a default button, and Preamp split off by a vertical Line rule.
 
+### Amount
+How much of something a channel gets (Even out loudness, Remove noise): a 12px label, its reading right ("Off", "50 %"), and a full-width slider under both. Sits below the preamp, or beside it while the curve is flat. When it can't work, the slider is dimmed and the reading says why.
+
+### Tray panel
+A 320px window over the tray icon, Surface with a Line-2 border, as high as its content. Outputs and mics are 36px rows with a check on the one in use; each channel is its swatch, name, a slider filled in the channel's hue, the number and a mute that turns amber. Nothing in it opens a second level: that is what the app is for.
+
 ### Setup steps
 One panel; 24px round step marks (Line 2 fill with the number in Dim; done fills Running Green with a dark check), 15px/600 titles, 18px vertical padding with Line rules between steps.
 

@@ -1,0 +1,18 @@
+# Settings file and tray panel
+
+## How to get to it (user POV)
+
+- Settings, Backup: Export and Import.
+- Left click on the tray icon. Here it is a page of its own, `/?flyout`, fed by an app page in the same browser.
+
+## Driving it with drive.mjs
+
+- `journeys backup`: export, change something, a bad file, import, undo.
+- `journeys unreadable`: stored settings that can't be parsed.
+- `journeys lost-name`: `?lostname` takes Media's name away once.
+- `journeys flyout`, `journeys flyout-stopped`: the panel at 320 px, its clicks arriving in an app page in an iframe.
+
+## Gotchas
+
+- `window.files` holds what was "saved" to Downloads.
+- The preview can't prove the window: placing, showing and closing are `flyout.rs`. A hidden webview gets no resize events or frames, so anything the panel needs before it is shown must not wait for them.

@@ -27,10 +27,18 @@ pub struct Preset {
     pub bands: Vec<Band>,
 }
 
+/// A preset read from text, and the codes ("HP", "NO") of filters in it that are on but that FreeSeries has no band for.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
+pub struct Import {
+    pub preset: Preset,
+    pub skipped: Vec<String>,
+}
+
 /// Parses lines like `Preamp: -6.2 dB` and
-/// `Filter 1: ON PK Fc 105 Hz Gain -2.5 dB Q 0.70`. Unknown lines and OFF filters are skipped.
-pub fn parse(text: &str) -> Preset {
-    let mut preset = Preset::default();
+/// `Filter 1: ON PK Fc 105 Hz Gain -2.5 dB Q 0.70`. The number is optional, and a width may be
+/// given in octaves (`BW Oct 0.5`). Comments, unknown lines and OFF filters are ignored.
+pub fn import(text: &str) -> Import {
+    let Import { mut preset, mut skipped } = Import::default();
     for line in text.lines() {
         let t: Vec<&str> = line.split_whitespace().collect();
         let after = |key: &str| {
@@ -41,20 +49,30 @@ pub fn parse(text: &str) -> Preset {
         };
         if t.first().is_some_and(|w| w.eq_ignore_ascii_case("Preamp:")) {
             preset.preamp_db = t.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-        } else if t.first().is_some_and(|w| w.eq_ignore_ascii_case("Filter")) && t.contains(&"ON") {
+        } else if t.first().is_some_and(|w| w.trim_end_matches(':').eq_ignore_ascii_case("Filter")) && t.contains(&"ON") {
+            let code = t.iter().skip_while(|w| **w != "ON").nth(1).copied().unwrap_or("None");
+            if code == "None" {
+                continue; // an empty slot in a Room EQ Wizard export
+            }
             let kind = match t.iter().find(|w| ["PK", "LSC", "HSC", "LS", "HS"].contains(w)) {
                 Some(&"PK") => Kind::Peak,
                 Some(&"LSC") | Some(&"LS") => Kind::LowShelf,
                 Some(&"HSC") | Some(&"HS") => Kind::HighShelf,
-                _ => continue,
+                _ => {
+                    skipped.push(code.to_string());
+                    continue;
+                }
             };
             if let (Some(fc), Some(gain_db)) = (after("Fc"), after("Gain")) {
-                let q = after("Q").unwrap_or(std::f64::consts::FRAC_1_SQRT_2);
+                let octaves = after("Oct").filter(|o| *o > 0.0).map(|o| 2f64.powf(o));
+                let q = after("Q").or(octaves.map(|ratio| ratio.sqrt() / (ratio - 1.0))).unwrap_or(std::f64::consts::FRAC_1_SQRT_2);
                 preset.bands.push(Band { kind, fc, gain_db, q });
+            } else {
+                skipped.push(code.to_string());
             }
         }
     }
-    preset
+    Import { preset, skipped }
 }
 
 /// Normalised biquad coefficients (a0 = 1).
@@ -142,12 +160,13 @@ impl Limiter {
         Limiter { gain: 1.0, recover: 1.0 - (-1.0 / (0.2 * sample_rate)).exp() as f32 }
     }
 
-    pub fn process(&mut self, interleaved: &mut [f32], channels: usize) {
+    /// `ceiling`: the highest peak that gets through, linear.
+    pub fn process(&mut self, interleaved: &mut [f32], channels: usize, ceiling: f32) {
         for frame in interleaved.chunks_exact_mut(channels) {
             self.gain += (1.0 - self.gain) * self.recover;
             let peak = frame.iter().fold(0f32, |m, x| m.max(x.abs()));
-            if peak * self.gain > CEILING {
-                self.gain = CEILING / peak;
+            if peak * self.gain > ceiling {
+                self.gain = ceiling / peak;
             }
             frame.iter_mut().for_each(|x| *x *= self.gain);
         }
@@ -185,8 +204,11 @@ impl Eq {
         }
     }
 
-    pub fn is_loud(&self) -> bool {
-        self.loud
+    /// For the audio callback: takes the switch over if it moved.
+    pub fn follow_loud(&mut self, loud: bool) {
+        if loud != self.loud {
+            self.set_loud(loud);
+        }
     }
 
     pub fn set_loud(&mut self, loud: bool) {
@@ -218,17 +240,32 @@ mod tests {
 
     #[test]
     fn parses_autoeq_format() {
-        let p = parse(
+        let Import { preset: p, skipped } = import(
             "Preamp: -6.2 dB\n\
              Filter 1: ON LSC Fc 105 Hz Gain 6.5 dB Q 0.70\n\
              Filter 2: ON PK Fc 2500 Hz Gain -2.5 dB Q 1.41\n\
              Filter 3: OFF PK Fc 100 Hz Gain 1 dB Q 1\n\
              Filter 4: ON HSC Fc 10000 Hz Gain -3 dB Q 0.70\n",
         );
+        assert!(skipped.is_empty(), "an OFF filter is not a loss: {skipped:?}");
         assert_eq!(p.preamp_db, -6.2);
         assert_eq!(p.bands.len(), 3);
         assert_eq!(p.bands[1], Band { kind: Kind::Peak, fc: 2500.0, gain_db: -2.5, q: 1.41 });
         assert_eq!(p.bands[2].kind, Kind::HighShelf);
+    }
+
+    #[test]
+    fn an_import_says_what_it_left_out() {
+        let i = import(
+            "Filter: ON HPQ Fc 30 Hz Q 0.7\n\
+             Filter: ON PK Fc 2500 Hz Gain -2.5 dB BW Oct 1\n\
+             Filter 3: ON NO Fc 50 Hz\n\
+             Filter 4: ON PK Fc 90 Hz\n\
+             Filter 5: ON None\n",
+        );
+        assert_eq!(i.skipped, ["HPQ", "NO", "PK"], "a peak without a gain is one too, an empty slot isn't");
+        assert_eq!(i.preset.bands.len(), 1, "a line without a number counts");
+        assert!((i.preset.bands[0].q - 1.414).abs() < 0.001, "an octave wide: {}", i.preset.bands[0].q);
     }
 
     /// Steady-state gain of a sine through the EQ, in dB.
@@ -269,7 +306,7 @@ mod tests {
             let amp = 10f64.powf(level_db / 20.0);
             let mut buf: Vec<f32> = (0..96000).map(|n| (amp * (2.0 * PI * freq * (n / 2) as f64 / sr).sin()) as f32).collect(); // stereo, both sides alike
             eq.process(&mut buf);
-            limiter.process(&mut buf, 2);
+            limiter.process(&mut buf, 2, CEILING);
             20.0 * (buf[48000..].iter().fold(0f32, |m, s| m.max(s.abs())) as f64).log10()
         };
         // A voice or a guitar at 1 kHz, -10 dBFS: today 5.5 dB down, loud as it came in.

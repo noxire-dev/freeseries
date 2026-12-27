@@ -41,6 +41,8 @@ export interface SavedMic {
   strength: number;
   /** The mic's volume in dB, -12 to +12. Windows' slider on the virtual mic is held at 100 %. */
   volumeDb: number;
+  /** How far quiet and loud speech are brought together, 0 (off) to 1. */
+  evenOut: number;
   eq: Preset;
   /** Play the voice back on the output in use. */
   monitor: boolean;
@@ -54,6 +56,15 @@ export interface SavedChannel {
   preset: Preset;
   /** An agent set this curve and nobody has saved it. */
   agent?: true;
+  /** How far quiet and loud moments are brought together, 0 (off) to 1. Stays when another preset loads. */
+  evenOut?: number;
+  /** Chat only: how much background noise is removed from the other people's voices, 0 (off) to 1. */
+  noiseRemoval?: number;
+}
+
+/** The channel with another sound. Its mixer settings and its clean-up stay. */
+function withSound({ agent: _, ...channel }: SavedChannel, sound: UndoStep["sound"]): SavedChannel {
+  return { ...channel, ...sound };
 }
 
 export const FLAT: Preset = { preampDb: 0, bands: [] };
@@ -103,15 +114,21 @@ export interface Saved {
   /** Let an AI agent in through the local MCP endpoint. The token is made the first time this is switched on. */
   agent: boolean;
   agentToken: string;
+  /** The id of each channel's device while the names were right, so one that loses its name gets it back. */
+  channelDevices: Record<string, string>;
   mic: SavedMic;
 }
 
 export interface SettingsStore {
   load(): Saved;
   save(saved: Saved): void;
+  /** Settings that could not be read, as they were stored. Null: there are none, or they have been dealt with. */
+  unreadable(): string | null;
+  /** Stop mentioning them. They stay in storage. */
+  dismissUnreadable(): void;
 }
 
-const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, appPresets: {}, held: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
+export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, appPresets: {}, held: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {
@@ -232,7 +249,7 @@ export function followOutput(channels: Record<string, SavedChannel>, rules: Reco
     if (!preset || baseName(sound.presetName) === name) continue;
     library = keepUnsaved(library, sound, "before switching output");
     if (under) holds[key] = [{ ...stack[0], before: { presetName: name, preset } }, ...stack.slice(1)];
-    else next[key] = { volume: channel.volume, muted: channel.muted, presetName: name, preset };
+    else next[key] = withSound(channel, { presetName: name, preset });
     changed = true;
   }
   return changed ? { channels: next, library, held: holds } : null;
@@ -308,15 +325,15 @@ export function followApps(
   let changed = false;
   for (const key of new Set([...Object.keys(held), ...open.map(channelOf)])) {
     const channel = channels[key] ?? DEFAULT_CHANNEL;
-    const { volume, muted, ...sound } = channel;
+    const sound: Hold["before"] = { presetName: channel.presetName, preset: channel.preset, ...(channel.agent && { agent: channel.agent }) };
     const rule = (app: string) => {
       const preset = presetFor(rules[app], find);
       return preset && { name: rules[app], sound: { presetName: rules[app], preset } };
     };
-    const result = settle<Hold["before"]>(held[key] ?? [], open.filter((app) => channelOf(app) === key), rule, sound, (s) => baseName(s.presetName), (over, why) => (library = keepUnsaved(library, { volume, muted, ...over }, why)));
+    const result = settle<Hold["before"]>(held[key] ?? [], open.filter((app) => channelOf(app) === key), rule, sound, (s) => baseName(s.presetName), (over, why) => (library = keepUnsaved(library, withSound(channel, over), why)));
     changed ||= result.changed;
     if (result.stack.length) holds[key] = result.stack;
-    if (result.now !== sound) next[key] = { volume, muted, ...result.now };
+    if (result.now !== sound) next[key] = withSound(channel, result.now);
   }
   return changed ? { channels: next, held: holds, library } : null;
 }
@@ -361,17 +378,31 @@ export function migrateMic(raw: Record<string, any>): Partial<SavedMic> {
   return { ...mic, list: device ? [{ id: device, name: deviceName ?? "" }] : [] };
 }
 
-export function localSettings(key = "freeseries"): SettingsStore {
+/** Stored settings of any version, brought up to date. Throws on something that isn't settings. */
+export function readSettings(stored: Record<string, any>): Saved {
+  const raw = migrate(stored);
+  const mic = { ...EMPTY.mic, ...migrateMic(raw.mic ?? {}) };
+  return { ...EMPTY, ...raw, mic, channels: nameCustomFlat(raw.channels ?? {}), library: ownNames(raw.library ?? []) };
+}
+
+export function localSettings(key = "freeseries", storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = localStorage): SettingsStore {
+  const [unreadable, seen] = [`${key}.unreadable`, `${key}.unreadable.seen`];
   return {
     load() {
+      const text = storage.getItem(key);
       try {
-        const raw = migrate(JSON.parse(localStorage.getItem(key) ?? "{}"));
-        const mic = { ...EMPTY.mic, ...migrateMic(raw.mic ?? {}) };
-        return { ...EMPTY, ...raw, mic, channels: nameCustomFlat(raw.channels ?? {}), library: ownNames(raw.library ?? []) };
+        return readSettings(JSON.parse(text ?? "{}"));
       } catch {
-        return EMPTY; // unreadable settings start fresh rather than block the app
+        // Start fresh rather than block the app, but the next save would be the end of what was there.
+        if (text) storage.setItem(unreadable, text);
+        return EMPTY;
       }
     },
-    save: (saved) => localStorage.setItem(key, JSON.stringify(saved)),
+    save: (saved) => storage.setItem(key, JSON.stringify(saved)),
+    unreadable: () => storage.getItem(unreadable),
+    dismissUnreadable() {
+      storage.setItem(seen, storage.getItem(unreadable) ?? "");
+      storage.removeItem(unreadable);
+    },
   };
 }

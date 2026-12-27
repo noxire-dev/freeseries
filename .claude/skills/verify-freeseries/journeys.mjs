@@ -2,7 +2,7 @@ export const app = {
   // The UI alone: main.tsx picks the mock backends outside Tauri, so no audio is touched.
   // Vite's configured port 1420 is strict and `tauri dev` uses it, so take a free one.
   start: ({ root, serve }) => serve("npx vite --port 0 --strictPort false", `${root}app`),
-  ready: "button.nav",
+  ready: "button.nav, .flyout button",
   size: [1040, 700], // tauri.conf.json
 };
 
@@ -102,4 +102,48 @@ export const journeys = {
   "mic-nocable": ["go /?nocable", "click button.nav::Mic", "see button::Get VB-CABLE", "gone .toolbar-switch", "shot mic-nocable"],
   // Long pages have failed to scroll, and clicks have been swallowed, before.
   log: ["go /", "click button.nav::Settings", "click button.button::View log", "see h2.toolbar-title::Log", "shot log"],
+  // The wheel over a point changes its width. It used to scroll the page away under it as well.
+  "wheel-width": [...playing, "click button.nav::Mic", "click button.link::Add", "size 1040x600", "click .bands button::Add band", "call document.querySelector('.page').scrollTop = 200", "wait 200",
+    "wheel .handle >> 100", "value input[aria-label=\"Band 1 width (Q)\"] >> 1.28",
+    "call (() => { const at = document.querySelector('.page').scrollTop; if (!window.at0) window.at0 = at; })()", "wheel .handle >> 100", "value input[aria-label=\"Band 1 width (Q)\"] >> 1.16",
+    "call (() => { const at = document.querySelector('.page').scrollTop; if (at !== window.at0) throw new Error(`the page moved from ${window.at0} to ${at}`); })()",
+    "wheel .curve-body >> 60", "call (() => { if (document.querySelector('.page').scrollTop === window.at0) throw new Error('beside a point the page has to scroll'); })()"],
+  // Even out and noise removal belong to the channel: they stay when a preset loads and after a restart.
+  cleanup: ["go /?media&chat", ...playing.slice(1), "click button.nav::Game", "see .amount::Even out loudness", "gone .amount::Remove noise", "shot cleanup-flat",
+    "click button.nav::Chat", "click .amount input[aria-label=\"Even out loudness\"]", "see .amount output::50 %", "click .amount input[aria-label=\"Remove noise\"]", "shot cleanup-chat-flat",
+    "click button.preset-trigger", "click button.preset-row::Footsteps", "see .amount::50 %", "wait 500", "inview .amount::Remove noise", "shot cleanup-chat",
+    "size 860x600", "wait 300", "inview .amount::Remove noise", "shot cleanup-chat-small", "click button.nav::Game", "wait 300", "shot cleanup-small-flat",
+    "go /?media&chat44", "click button.nav::Chat", "see .amount.is-disabled::48 kHz only", "shot cleanup-44"],
+  "mic-even": [...playing, "click button.nav::Mic", "click button.link::Add", "click input[aria-label=\"Mic on\"]", "click .mic-top li:nth-child(2) input[type=range]", "see .mic-top output::50 %", "shot mic-even", "size 860x600", "wait 300", "shot mic-even-small"],
+  // A filter we have no band for used to vanish without a word.
+  "import-skips": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click .fold summary::Import or copy",
+    "file .popover input[type=file] >> room.txt >> Preamp: -3 dB\nFilter 1: ON PK Fc 100 Hz Gain -4 dB Q 2\nFilter 2: ON HP Fc 20 Hz\nFilter 3: ON NO Fc 60 Hz",
+    "see .popover .notice::without 2 filters", "inview .popover .notice", "shot import-skips", "see .preset-trigger-name::room",
+    "file .popover input[type=file] >> shopping.txt >> milk", "see .popover .notice::There is no EQ in that file", "see .preset-trigger-name::room"],
+  // Out to a file, something else set, the file back in, and that undone.
+  backup: [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Footsteps", "see button.nav::Footsteps",
+    "click button.nav::Settings", "hover button::Export", "inview button::Export", "shot backup", "click button::Export", "see .row small::In Downloads: FreeSeries settings", "shot backup-saved",
+    "call sessionStorage.setItem('file', Object.values(window.files)[0])",
+    "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Bass boost", "see button.nav::Bass boost", "click button.nav::Settings",
+    "file .page input[type=file] >> bad.json >> {}", "see .page .notice::isn't a FreeSeries settings file", "shot backup-bad", "see button.nav::Bass boost",
+    "call (() => { const el = document.querySelector('.page input[type=file]'); const d = new DataTransfer(); d.items.add(new File([sessionStorage.getItem('file')], 'x.json')); el.files = d.files; el.dispatchEvent(new Event('change', { bubbles: true })); })()",
+    "see button.nav::Footsteps", "see h2.toolbar-title::Settings", "see .row small::Loaded.", "see button.status::Playing on", "inview .row button::Undo", "shot backup-loaded",
+    "click .row button::Undo", "see button.nav::Bass boost", "see .row small::Your old settings are back",
+    "click button.nav::Mixer", "click button.nav::Settings", "see .row small::Replaces what you have now"],
+  // Settings that can't be read used to be gone with the next save.
+  unreadable: ["go /", "call localStorage.setItem('freeseries', '{\"outputs\": [bro')", "go /", "see .main-notice::couldn't be read", "shot unreadable",
+    "click .main-notice .link::Save them", "see .main-notice::Saved as", "shot unreadable-saved", "go /", "see .main-notice::couldn't be read", "click .main-notice .link::Dismiss", "gone .main-notice", "go /", "gone .main-notice"],
+  // Windows takes Media's name away: it comes back as Media, not as a stranger.
+  "lost-name": ["go /?media", ...playing.slice(1), "see section[aria-label=\"Media channel\"]", "wait 200", "go /?media&lostname", "see section[aria-label=\"Media channel\"]", "gone section[aria-label=\"FxSound Audio Enhancer channel\"]"],
+  // The panel over the tray icon, in its own window's size. What is clicked there arrives in the app.
+  flyout: ["go /?media&chat", ...playing.slice(1), "click button.nav::Mic", "click button.link::Add", "click button.link::Add", "click input[aria-label=\"Mic on\"]", "click button.nav::Devices", "click button.link::Add", "wait 300",
+    "size 320x620", "go /?flyout", "shot flyout", "see .flyout-row.is-current::Odyssey", "see .flyout-row::75 %", "inview .flyout footer button",
+    "hover .flyout-row::Arctis", "shot flyout-hover",
+    // The app in a frame beside it stands in for the hidden main window.
+    "call new Promise((done) => { const f = document.createElement('iframe'); f.src = '/?media&chat'; f.style.cssText = 'position:fixed;left:2000px;width:1040px;height:700px'; f.onload = () => setTimeout(done, 800); document.body.append(f); })",
+    "click .flyout-row::Arctis", "see .flyout-row.is-current::Arctis", "click button[aria-label=\"Mute Media\"]", "see .flyout-channel.is-muted::Media", "click input[aria-label=\"Game volume\"]", "see .flyout-channel output::50",
+    "click input[aria-label=\"EQ on\"]", "see input[aria-label=\"EQ on\"]:not(:checked)", "click input[aria-label=\"Mic on\"]", "see input[aria-label=\"Mic on\"]:not(:checked)", "shot flyout-changed",
+    "call (() => { const s = JSON.parse(localStorage.getItem('freeseries')); if (s.channels.main.volume !== 0.5 || !s.channels.media.muted || !s.bypass || s.mic.on) throw new Error(JSON.stringify(s.channels)); })()",
+    "size 1040x700", "go /?media&chat", "see button.status::Playing, EQ off"],
+  "flyout-stopped": [...playing, "click button.nav::Devices", "click button::Stop", "wait 300", "size 320x420", "go /?flyout", "see .flyout-stopped::Audio is stopped", "shot flyout-stopped"],
 };

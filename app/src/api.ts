@@ -1,5 +1,5 @@
 import type { ExtraChannel } from "./devices";
-import type { TrayItem } from "./tray";
+import type { FlyoutState, TrayItem } from "./tray";
 import { OFF } from "./spatial";
 import type { Spatial } from "./spatial";
 export type { TrayItem } from "./tray";
@@ -14,9 +14,11 @@ export interface Device { id: string; name: string; channels: number; sampleRate
 /** The virtual device apps play into, and the real outputs in order of preference, each with its own EQ. */
 export interface Plan {
   /** One per virtual device apps play into, each with its own volume (0 to 1, linear) and EQ. Mixed together. */
-  channels: { id: string; from: string; volume: number; preset: Preset }[];
+  channels: { id: string; from: string; volume: number; preset: Preset; /** 0 (off) to 1. */ evenOut: number; /** 0 (off) to 1. Only at 48 kHz. */ noiseRemoval: number }[];
   outputs: { id: string; preset: Preset }[];
 }
+/** A preset from an Equalizer APO file, and the filters in it that we have no band for, by their code ("HP", "NO"). */
+export interface Import { preset: Preset; skipped: string[] }
 export type Status = { state: "stopped" } | { state: "running"; output: string } | { state: "reconnecting"; error: string };
 export interface Snapshot { status: Status; bypass: boolean }
 
@@ -48,7 +50,7 @@ export interface EngineApi {
   setProbe(tone: { hz: number; db: number; referenceDb: number } | null): Promise<void>;
   /** Peak level per channel key, and "out" for the mix, since the last call. Linear: 1 is full scale. */
   levels(): Promise<Record<string, number>>;
-  parsePreset(text: string): Promise<Preset>;
+  parsePreset(text: string): Promise<Import>;
 }
 
 export interface WindowApi {
@@ -60,8 +62,8 @@ export interface WindowApi {
 export interface SetupApi {
   /** Installs the virtual audio device. Windows asks for permission first; rejects with a readable reason. */
   installDevice(): Promise<string[]>;
-  /** Names the device's endpoint "FreeSeries". No prompt. */
-  nameDevice(): Promise<string[]>;
+  /** Names the devices of the channels. No prompt. `known`: the id each channel's device had when the names were right; once there are any, only those are named. */
+  nameDevice(known: Record<string, string>): Promise<string[]>;
   /** Installs the virtual device for that channel. Windows asks for permission. */
   addChannelDevice(channel: ExtraChannel): Promise<string[]>;
   openSoundSettings(): Promise<void>;
@@ -139,6 +141,28 @@ export interface TrayApi {
   setMenu(items: TrayItem[]): Promise<void>;
   /** Calls `onPick` with the id of the item clicked. Resolves to the unsubscribe function. */
   subscribe(onPick: (id: string) => void): Promise<() => void>;
+  /** What a left click on the icon shows. Null: nothing yet, so the click opens the app. */
+  setFlyout(state: FlyoutState | null): Promise<void>;
+}
+
+/** The other end of `setFlyout`: what the panel over the tray icon needs. */
+export interface FlyoutApi {
+  state(): Promise<FlyoutState | null>;
+  subscribe(onState: (state: FlyoutState | null) => void): Promise<() => void>;
+  /** A click, as an id the tray menu could have sent. */
+  pick(id: string): Promise<void>;
+  /** The page is this high now. The first call puts it on the screen. */
+  fit(height: number): Promise<void>;
+  hide(): Promise<void>;
+  openApp(): Promise<void>;
+}
+
+/** Files for the person, in their Downloads folder. */
+export interface FilesApi {
+  /** Never replaces a file. Resolves to where it went. */
+  save(name: string, text: string): Promise<string>;
+  /** Opens the folder with that file selected. */
+  show(path: string): Promise<void>;
 }
 
 /** An app with an audio session. `device` is where it is pinned; null means it follows the Windows default. */
@@ -199,6 +223,8 @@ export interface MicApi {
   setStrength(strength: number): Promise<void>;
   /** The mic's volume, -12 to +12 dB. */
   setVolume(db: number): Promise<void>;
+  /** Brings quiet and loud speech together, 0 (off) to 1. */
+  setEvenOut(amount: number): Promise<void>;
   setEq(preset: Preset): Promise<void>;
   /** The analyser behind `spectrum` only runs while on. */
   setAnalysing(on: boolean): Promise<void>;
@@ -263,7 +289,7 @@ export async function tauriSetup(): Promise<SetupApi> {
   const { invoke } = await import("@tauri-apps/api/core");
   return {
     installDevice: () => invoke("install_device"),
-    nameDevice: () => invoke("name_device"),
+    nameDevice: (known) => invoke("name_device", { known }),
     addChannelDevice: (channel) => invoke("add_channel_device", { channel }),
     openSoundSettings: () => invoke("open_sound_settings"),
     defaultOutput: () => invoke("default_output"),
@@ -344,8 +370,8 @@ export async function tauriWindow(): Promise<WindowApi> {
   return { minimize: () => void w.minimize(), toggleMaximize: () => void w.toggleMaximize(), close: () => void w.close() };
 }
 
-// Browser preview state. `?fresh` previews a PC where nothing is set up yet.
-const preview = { installed: !location.search.includes("fresh"), isDefault: !location.search.includes("fresh"), media: location.search.includes("media"), chat: location.search.includes("chat") };
+// Browser preview state. `?fresh` previews a PC where nothing is set up yet, `?lostname` one where Media lost its name.
+const preview = { installed: !location.search.includes("fresh"), isDefault: !location.search.includes("fresh"), media: location.search.includes("media"), chat: location.search.includes("chat"), lost: location.search.includes("lostname") };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export const mockSetup = (): SetupApi => ({
@@ -354,7 +380,7 @@ export const mockSetup = (): SetupApi => ({
     preview.installed = true;
     return ["driver installed", "endpoint: 'Speakers' -> 'FreeSeries'"];
   },
-  nameDevice: async () => ["endpoint: 'Speakers' -> 'FreeSeries'"],
+  nameDevice: async () => (preview.lost = false, ["endpoint: 'Speakers' -> 'FreeSeries'"]),
   addChannelDevice: async (channel) => {
     await wait(1400);
     preview[channel] = true;
@@ -371,8 +397,8 @@ export function mockEngine(): EngineApi {
   return {
     listOutputs: async () => [
       ...(preview.installed ? [{ id: "wasapi:fx", name: "FreeSeries (FxSound Audio Enhancer)", channels: 2, sampleRate: 48000, spatial: true }] : []),
-      ...(preview.installed && preview.media ? [{ id: "wasapi:fx2", name: "FreeSeries Media (2- FxSound Audio Enhancer)", channels: 2, sampleRate: 48000 }] : []),
-      ...(preview.installed && preview.chat ? [{ id: "wasapi:fx3", name: "FreeSeries Chat (3- FxSound Audio Enhancer)", channels: 2, sampleRate: 48000 }] : []),
+      ...(preview.installed && preview.media ? [{ id: "wasapi:fx2", name: preview.lost ? "Speakers (2- FxSound Audio Enhancer)" : "FreeSeries Media (2- FxSound Audio Enhancer)", channels: 2, sampleRate: 48000 }] : []),
+      ...(preview.installed && preview.chat ? [{ id: "wasapi:fx3", name: "FreeSeries Chat (3- FxSound Audio Enhancer)", channels: 2, sampleRate: location.search.includes("chat44") ? 44100 : 48000 }] : []),
       { id: "wasapi:hdmi", name: "Odyssey G65B (NVIDIA High Definition Audio)", channels: 2, sampleRate: 48000, spatial: true },
       { id: "wasapi:rtk", name: "Speakers (Realtek(R) Audio)", channels: 2, sampleRate: 48000 },
       { id: "wasapi:arctis", name: "Headphones (Arctis Nova Pro Wireless)", channels: 2, sampleRate: 48000 },
@@ -411,13 +437,15 @@ export function mockEngine(): EngineApi {
     },
     parsePreset: async (text) => {
       const preset: Preset = { preampDb: 0, bands: [] };
+      const skipped: string[] = [];
       for (const line of text.split("\n")) {
         const pre = line.match(/^Preamp:\s*(-?[\d.]+)/i);
         if (pre) preset.preampDb = Number(pre[1]);
         const f = line.match(/^Filter.*?ON\s+(\w+)\s+Fc\s+([\d.]+)\s+Hz\s+Gain\s+(-?[\d.]+)\s+dB(?:\s+Q\s+([\d.]+))?/i);
         if (f && kinds[f[1]]) preset.bands.push({ kind: kinds[f[1]], fc: Number(f[2]), gainDb: Number(f[3]), q: Number(f[4] ?? 0.707) });
+        else if (/^Filter.*ON\s+(?!None)/.test(line)) skipped.push(line.match(/ON\s+(\w+)/)![1]);
       }
-      return preset;
+      return { preset, skipped };
     },
   };
 }
@@ -479,10 +507,60 @@ export async function tauriTray(): Promise<TrayApi> {
   return {
     setMenu: (items) => invoke("set_tray_menu", { items }),
     subscribe: (onPick) => listen<string>("tray", (e) => onPick(e.payload)),
+    setFlyout: (state) => invoke("flyout_show", { state }),
   };
 }
 
-export const mockTray = (): TrayApi => ({ setMenu: async () => {}, subscribe: async () => () => {} });
+export async function tauriFlyout(): Promise<FlyoutApi> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const { listen } = await import("@tauri-apps/api/event");
+  return {
+    state: () => invoke("flyout_state"),
+    subscribe: (onState) => listen<FlyoutState | null>("flyout", (e) => onState(e.payload)),
+    pick: (id) => invoke("flyout_pick", { id }),
+    fit: (height) => invoke("flyout_fit", { height }),
+    hide: () => invoke("flyout_hide"),
+    openApp: () => invoke("open_app"),
+  };
+}
+
+// In the browser the panel is its own tab, `/?flyout`, beside one with the app: what one stores, the other hears.
+const FLYOUT = "freeseries.preview.flyout";
+const PICK = "freeseries.preview.pick";
+function onStored(key: string, heard: (value: string) => void): () => void {
+  const listener = (e: StorageEvent) => e.key === key && e.newValue !== null && heard(e.newValue);
+  window.addEventListener("storage", listener);
+  return () => window.removeEventListener("storage", listener);
+}
+
+export const mockTray = (): TrayApi => ({
+  setMenu: async () => {},
+  subscribe: async (onPick) => onStored(PICK, (value) => onPick(JSON.parse(value).id)),
+  setFlyout: async (state) => localStorage.setItem(FLYOUT, JSON.stringify(state)),
+});
+
+export const mockFlyout = (): FlyoutApi => ({
+  state: async () => JSON.parse(localStorage.getItem(FLYOUT) ?? "null"),
+  subscribe: async (onState) => onStored(FLYOUT, (value) => onState(JSON.parse(value))),
+  pick: async (id) => localStorage.setItem(PICK, JSON.stringify({ id, at: performance.now() })), // the same click twice is two changes
+  fit: async () => {},
+  hide: async () => {},
+  openApp: async () => location.assign("/"),
+});
+
+export async function tauriFiles(): Promise<FilesApi> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return { save: (name, text) => invoke("save_download", { name, text }), show: (path) => invoke("show_in_folder", { path }) };
+}
+
+/** `window.files` has what was "saved". */
+export const mockFiles = (): FilesApi => ({
+  save: async (name, text) => {
+    (window as any).files = { ...(window as any).files, [name]: text };
+    return `C:\\Users\\you\\Downloads\\${name}`;
+  },
+  show: async () => {},
+});
 
 export async function tauriSpatial(): Promise<SpatialApi> {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -539,6 +617,7 @@ export async function tauriMic(): Promise<MicApi> {
     setMic: (route) => invoke("set_mic", { from: route?.from ?? null, into: route?.into ?? null, monitor: route?.monitor ?? null }),
     setStrength: (strength) => invoke("set_mic_strength", { strength }),
     setVolume: (db) => invoke("set_mic_volume", { db }),
+    setEvenOut: (amount) => invoke("set_mic_even_out", { amount }),
     setEq: (preset) => invoke("set_mic_eq", { preset }),
     setAnalysing: (on) => invoke("set_mic_analysing", { on }),
     spectrum: (bands) => invoke("mic_spectrum", { bands }),
@@ -560,6 +639,7 @@ export function mockMic(): MicApi {
     setMic: async (route) => void (running = route !== null),
     setStrength: async () => {},
     setVolume: async () => {},
+    setEvenOut: async () => {},
     setEq: async () => {},
     setAnalysing: async () => {},
     // A voice: energy from 100 Hz to 4 kHz, a room below and hiss above.

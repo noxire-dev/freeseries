@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
 import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
-import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, parseValue, totalGainDb } from "./eqmath";
+import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, parseValue, peakDb, totalGainDb } from "./eqmath";
 import { EXTRA_CHANNELS, isBroadcast, isCable, isCableInput, isVirtualDevice, shortName, straysInto } from "./devices";
 import type { ExtraChannel } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
@@ -18,7 +18,6 @@ const KINDS: { kind: Kind; label: string }[] = [
   { kind: "peak", label: "Peak" },
   { kind: "highShelf", label: "High shelf" },
 ];
-const PEAK_FREQS = frequencies(120);
 
 /** A band-table cell: reads like the graph's readout ("+4.0 dB", "2.5 kHz"), edits as a plain number. */
 function NumberCell(p: { label: string; value: number; min: number; max: number; step: number; format(v: number): string; onFocus?(): void; onChange(v: number): void; title?: string }) {
@@ -63,6 +62,20 @@ function NumberCell(p: { label: string; value: number; min: number; max: number;
         setDraft(String(Number(clamp(next, p.min, p.max).toFixed(2))));
       }}
     />
+  );
+}
+
+/** "Off", or how much: the reading beside a slider from 0 to 1. */
+const share = (value: number) => (value === 0 ? "Off" : `${Math.round(value * 100)} %`);
+
+/** How much of something a channel gets, beside its preamp. */
+function Amount(p: { label: string; title: string; value: number; onChange(value: number): void; /** Why it can't be used. */ unavailable?: string }) {
+  return (
+    <label className={`amount${p.unavailable ? " is-disabled" : ""}`} title={p.unavailable ?? `${p.title} Double-click for off.`}>
+      <span className="cap">{p.label}</span>
+      <output>{p.unavailable ? "48 kHz only" : share(p.value)}</output>
+      <input type="range" min={0} max={1} step={0.05} aria-label={p.label} disabled={!!p.unavailable} value={p.unavailable ? 0 : p.value} onChange={(e) => p.onChange(e.target.valueAsNumber)} onDoubleClick={() => p.onChange(0)} />
+    </label>
   );
 }
 
@@ -412,6 +425,10 @@ export function Equalizer(p: {
   loud?: boolean;
   onLoud?(): void;
   onEqOn?(): void;
+  /** Quiet and loud moments brought together. The mic has this on its own page. */
+  evenOut?: { value: number; onChange(value: number): void };
+  /** Chat's noise removal, and its device's sample rate: it only works at 48 kHz. */
+  noise?: { value: number; onChange(value: number): void; rate: number };
 }) {
   const { preset, onPreset } = p;
   // The engine only taps the audio for the analyser while this page is up.
@@ -446,10 +463,7 @@ export function Equalizer(p: {
   };
   // Boosts eat headroom. AutoEq presets ship a negative preamp for exactly this reason.
   // Headroom is about everything that plays: the correction and the sound on top of it.
-  const peak = useMemo(() => {
-    const all = combine(p.correction, preset);
-    return Math.max(...PEAK_FREQS.map((hz) => totalGainDb(all, hz)));
-  }, [preset, p.correction]);
+  const peak = useMemo(() => peakDb(combine(p.correction, preset)), [preset, p.correction]);
 
   // With more bands than fit, the one picked on the graph comes into view. Sideways only: the page stays put.
   const columns = useRef<HTMLDivElement>(null);
@@ -601,6 +615,15 @@ export function Equalizer(p: {
             <span className="cap" title="Turns everything down (or up) before the bands">Preamp</span>
             <NumberCell label="Preamp" title="Turns everything down (or up) before the bands" value={preset.preampDb} min={-DB_RANGE} max={DB_RANGE} step={0.1} format={formatDb} onChange={(preampDb) => onPreset({ ...preset, preampDb })} />
           </div>
+          {p.evenOut && <Amount label="Even out loudness" title="Lifts what is quiet and turns down what is loud. Stays when you load another preset." {...p.evenOut} />}
+          {p.noise && (
+            <Amount
+              label="Remove noise"
+              title="Takes fans, keys and room noise out of the other people's voices."
+              {...p.noise}
+              unavailable={p.noise.rate === 48000 ? undefined : `FreeSeries Chat runs at ${p.noise.rate / 1000} kHz. Set it to 48 kHz in Windows' Sound settings to use this.`}
+            />
+          )}
         </div>
       </div>
       {!empty && <p className="hint eq-help">Drag a point to move a band, scroll over it to change its width, double-click it to remove it. Double-click empty space to add one there. Arrow keys move the point you picked, Delete removes it, Ctrl+Z undoes.</p>}
@@ -625,7 +648,8 @@ export function PresetPicker(p: {
   sound: Preset;
   onLoad(named: NamedPreset): void;
   onFlat(): void;
-  onImport(name: string, text: string): Promise<void>;
+  /** Resolves to the codes of the filters it had to leave out. */
+  onImport(name: string, text: string): Promise<string[]>;
   onSave(name: string): void;
   onDelete(name: string): void;
   /** The preset just deleted or replaced. `onLost(true)` brings it back, `onLost(false)` lets it go. */
@@ -916,7 +940,10 @@ export function PresetPicker(p: {
                   e.target.value = ""; // so picking the same file again still fires
                   if (!file) return;
                   setError(undefined);
-                  file.text().then((text) => p.onImport(file.name.replace(/(\s*ParametricEQ)?\.txt$/i, ""), text)).then(() => close(), (err) => setError(String(err.message ?? err)));
+                  file.text().then((text) => p.onImport(file.name.replace(/(\s*ParametricEQ)?\.txt$/i, ""), text)).then(
+                    (skipped) => (skipped.length ? setError(`Loaded, without ${skipped.length === 1 ? "one filter" : `${skipped.length} filters`} FreeSeries doesn't have (${[...new Set(skipped)].join(", ")}). It will sound different.`) : close()),
+                    (err) => setError(String(err.message ?? err)),
+                  );
                 }}
               />
             </label>
@@ -941,7 +968,7 @@ export function PresetPicker(p: {
             .
           </p>
           </details>
-          {error && <p className="notice">{error}</p>}
+          {error && <p className="notice" role="status" ref={(el) => el?.scrollIntoView({ block: "nearest" })}>{error}</p>}
         </div>
       )}
     </div>
@@ -1385,6 +1412,15 @@ export function Settings(p: {
   onHotkeys(enabled: boolean): void;
   agent: { on: boolean; url: string | null; token: string; error: string | undefined };
   onAgent(enabled: boolean): void;
+  backup: {
+    /** A file has just been loaded, or taken back (then there is no `undo`). */
+    replaced: { undo: (() => void) | null } | null;
+    /** Resolves to where the file went. */
+    onExport(): Promise<string>;
+    onShow(path: string): Promise<void>;
+    /** Throws a sentence when the file can't be used. */
+    onImport(text: string): void;
+  };
   onSetup(): void;
   onLog(): void;
   onOpenLogFolder(): void;
@@ -1394,6 +1430,15 @@ export function Settings(p: {
   useEffect(() => void p.info.about().then(setAbout, () => {}), [p.info]);
   const [error, setError] = useState<string>();
   const [copied, setCopied] = useState(false);
+  const backupHead = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (!p.backup.replaced) return;
+    const page = backupHead.current!.parentElement!; // not scrollIntoView, which moves the whole window along
+    page.scrollTop = backupHead.current!.offsetTop - page.offsetTop - 24;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [exported, setExported] = useState<string>();
+  const [backupError, setBackupError] = useState<string>();
+  const backupFailed = (e: unknown) => setBackupError(String((e as Error)?.message ?? e));
   const connect = p.agent.url && `claude mcp add --transport http freeseries ${p.agent.url} --header "Authorization: Bearer ${p.agent.token}"`;
   useEffect(() => {
     p.startup.startsWithWindows().then(setEnabled, (e) => setError(String(e)));
@@ -1473,6 +1518,53 @@ export function Settings(p: {
       </p>
       {p.agent.error && <p className="notice">{p.agent.error}</p>}
 
+      {/* The app has just started over with a file's settings: come back to where the person was. */}
+      <h2 ref={backupHead}>Backup</h2>
+      <ul className="group">
+        <li className="row">
+          <span className="row-title">
+            Save your settings to a file
+            <small>{exported ? `In Downloads: ${exported.split(/[\\/]/).pop()}` : "Goes to your Downloads folder"}</small>
+          </span>
+          {exported && (
+            <button className="link" onClick={() => p.backup.onShow(exported).catch(backupFailed)}>
+              Show
+            </button>
+          )}
+          <button className="button" onClick={() => (setBackupError(undefined), p.backup.onExport().then(setExported, backupFailed))}>
+            Export
+          </button>
+        </li>
+        <li className="row">
+          <span className="row-title" role="status">
+            Load settings from a file
+            <small>{!p.backup.replaced ? "Replaces what you have now" : p.backup.replaced.undo ? "Loaded. The file's settings are in use." : "Your old settings are back"}</small>
+          </span>
+          {p.backup.replaced?.undo && (
+            <button className="link" onClick={p.backup.replaced.undo}>
+              Undo
+            </button>
+          )}
+          <label className="button">
+            Import
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="visually-hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = ""; // so picking the same file again still fires
+                if (!file) return;
+                setBackupError(undefined);
+                file.text().then(p.backup.onImport).catch(backupFailed);
+              }}
+            />
+          </label>
+        </li>
+      </ul>
+      <p className="hint hint-below">Presets, outputs, mixer, app rules and mic. The agent's token is left out. Loading a file cuts the sound out for a moment.</p>
+      {backupError && <p className="notice">{backupError}</p>}
+
       <h2>Audio device</h2>
       <ul className="group">
         <li className="row">
@@ -1492,8 +1584,8 @@ export function Settings(p: {
 
       <h2>Closing the window</h2>
       <p className="hint">
-        Closing FreeSeries hides it in the tray next to the clock and your audio keeps running. Right-click the tray icon to switch the output,
-        the Game preset, the EQ or the mic without opening the window. To stop it completely, choose Quit there.
+        Closing FreeSeries hides it in the tray next to the clock and your audio keeps running. Click the tray icon for the output, the
+        volumes and the mic. Double-click it to open the app. Right-click it for presets, and for Quit, which stops FreeSeries completely.
       </p>
 
       <h2>Log</h2>
@@ -2386,7 +2478,26 @@ export function Mic(p: {
                 onDoubleClick={() => p.onMic({ ...p.mic, strength: 1 })}
                 title="Double-click for all of it"
               />
-              <output>{broadcast || p.mic.strength === 0 ? "Off" : `${Math.round(p.mic.strength * 100)} %`}</output>
+              <output>{share(broadcast ? 0 : p.mic.strength)}</output>
+            </label>
+          </li>
+          <li>
+            <label className="row">
+              <span className="row-title">
+                Even out loudness
+                <small>Quiet words come up, shouts come down</small>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={p.mic.evenOut}
+                onChange={(e) => p.onMic({ ...p.mic, evenOut: e.target.valueAsNumber })}
+                onDoubleClick={() => p.onMic({ ...p.mic, evenOut: 0 })}
+                title="Double-click for off"
+              />
+              <output>{share(p.mic.evenOut)}</output>
             </label>
           </li>
           <li>

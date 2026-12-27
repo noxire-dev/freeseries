@@ -7,6 +7,8 @@
 #   -RenameOnly  skip the install, only (re)name the endpoint
 #   -AddInstance install one more instance of the device even though one exists
 #   -Channel     which channel that instance is for: its name is handed out before the others
+#   -Known       "name=endpoint id;..." from when the names were right: an endpoint that lost its name gets that one back,
+#                and one that isn't in the list (someone's own FxSound) is left alone
 #
 # Rollback: pnputil /remove-device "ROOT\MEDIA\000x", then pnputil /delete-driver <oemNN.inf> /uninstall
 param(
@@ -17,7 +19,8 @@ param(
     [switch]$DryRun,
     [switch]$RenameOnly,
     [switch]$AddInstance,
-    [ValidateSet("Media", "Chat")][string]$Channel = "Media"
+    [ValidateSet("Media", "Chat")][string]$Channel = "Media",
+    [string]$Known = ""
 )
 $ErrorActionPreference = 'Stop'
 # The app may hand over verbatim paths (\\?\C:\... or \\?\UNC\server\...), which Windows PowerShell's
@@ -132,10 +135,10 @@ public static class Endpoint {
 
   /// Gives every active render endpoint of `driver` one of `names`: endpoints that already carry
   /// one keep it, one that carries it in an older spelling ("freeseries Media") gets today's, and
-  /// the others get the first name still free. With `apply` off it only reports.
+  /// the others get the name `known` ("name=id") says they had, or else the first one still free. Once anything is known, an endpoint it doesn't say anything about keeps its own name. With `apply` off it only reports.
   /// (A bool rather than null names: PowerShell hands C# an empty string for $null, and an empty
   /// name is a valid rename.)
-  public static string[] Rename(string driver, string[] names, bool apply) {
+  public static string[] Rename(string driver, string[] names, string[] known, bool apply) {
     foreach (var n in names) if (String.IsNullOrWhiteSpace(n)) throw new ArgumentException("an endpoint name cannot be empty");
     var done = new List<string>();
     var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
@@ -150,11 +153,21 @@ public static class Endpoint {
     }
     var free = new List<string>(names);
     foreach (var name in current) free.RemoveAll(n => String.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+    // First, so that no other endpoint is handed a name that belongs to one further down the list.
+    var had = new string[ours.Count];
+    for (int i = 0; i < ours.Count; i++) {
+      if (Array.Exists(names, n => String.Equals(n, current[i], StringComparison.OrdinalIgnoreCase))) continue;
+      string id; Marshal.ThrowExceptionForHR(ours[i].GetId(out id));
+      had[i] = free.Find(n => Array.Exists(known, k => String.Equals(k, n + "=" + id, StringComparison.OrdinalIgnoreCase)));
+      if (had[i] != null) free.Remove(had[i]);
+    }
     for (int i = 0; i < ours.Count; i++) {
       string old = current[i];
       string newName = Array.Find(names, n => String.Equals(n, old, StringComparison.OrdinalIgnoreCase));
       if (newName == old) { done.Add("'" + old + "' (already named)"); continue; }
+      if (newName == null) newName = had[i];
       if (newName == null) {
+        if (known.Length > 0) { done.Add("'" + old + "' (not one of ours)"); continue; }
         if (free.Count == 0) { done.Add("'" + old + "' (no name left for it)"); continue; }
         newName = free[0]; free.RemoveAt(0);
       }
@@ -228,7 +241,7 @@ public static class Endpoint {
 
     # The rename is a nicety: never let it turn a successful install into a failure.
     try {
-        $renamed = [Endpoint]::Rename('FxSound', $Names, (-not $DryRun))
+        $renamed = [Endpoint]::Rename('FxSound', $Names, @($Known -split ';' | Where-Object { $_ }), (-not $DryRun))
         if ($renamed.Count -eq 0) { Say "no endpoint to name yet" } else { $renamed | ForEach-Object { Say "endpoint: $_" } }
     } catch { Say "endpoint not renamed: $($_.Exception.Message)" }
 

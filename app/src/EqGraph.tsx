@@ -84,6 +84,25 @@ export default function EqGraph({ preset, base, selected, bypass, accent, intera
     e.preventDefault();
   };
 
+  // Over a point the wheel is the band's width, and only there: anywhere else it scrolls the page. React's own wheel
+  // listener is passive and could not keep the page still, so this is a real one.
+  const wheel = useRef<(index: number, up: boolean) => void>(() => {});
+  wheel.current = (i, up) => {
+    const b = preset.bands[i];
+    if (interactive && b) onChange(i, round({ ...b, q: clamp(b.q * (up ? 1.1 : 1 / 1.1), 0.1, 10) }));
+  };
+  useEffect(() => {
+    const el = box.current!;
+    const turn = (e: WheelEvent) => {
+      const band = (e.target as Element).closest<SVGElement>(".handle")?.dataset.band;
+      if (band === undefined || e.ctrlKey || !e.deltaY) return;
+      e.preventDefault();
+      wheel.current(Number(band), e.deltaY < 0);
+    };
+    el.addEventListener("wheel", turn, { passive: false });
+    return () => el.removeEventListener("wheel", turn);
+  }, []);
+
   // The analyser paints straight onto a canvas, outside React: 30 frames a second must not
   // re-render the editor. It runs on animation frames, so it stops by itself while the window is hidden.
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -192,6 +211,7 @@ export default function EqGraph({ preset, base, selected, bypass, accent, intera
         {preset.bands.map((b, i) => (
           <g
             key={i}
+            data-band={i}
             className={`handle${selected === i ? " is-selected" : ""}`}
             transform={`translate(${x(b.fc)},${y(b.gainDb)})`}
             style={{ color: accent }}
@@ -207,7 +227,6 @@ export default function EqGraph({ preset, base, selected, bypass, accent, intera
             onPointerMove={drag(i)}
             onKeyDown={nudge(i)}
             onDoubleClick={() => onRemove(i)}
-            onWheel={(e) => onChange(i, round({ ...b, q: clamp(b.q * (e.deltaY < 0 ? 1.1 : 1 / 1.1), 0.1, 10) }))}
           >
             <rect className="handle-hit" x="-16" y="-16" width="32" height="32" />
             <rect className="handle-ring" x="-11" y="-11" width="22" height="22" />

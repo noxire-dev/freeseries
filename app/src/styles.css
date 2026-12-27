@@ -328,6 +328,18 @@ a,
   min-width: 0;
 }
 
+.main:has(> .main-notice) {
+  grid-template-rows: 56px auto minmax(0, 1fr);
+}
+
+.main-notice {
+  margin: 16px 28px 0;
+}
+
+.main-notice > span {
+  flex: 1 1 24em;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -931,12 +943,38 @@ kbd {
   width: 78px;
 }
 
+/* How much of something the channel gets: its name and reading over a full-width slider. */
+.amount {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 8px;
+}
+
+.amount output {
+  font-size: 12px;
+}
+
+.amount input {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+
+.amount.is-disabled > * {
+  opacity: 0.45;
+}
+
 /* A flat curve has no columns: the whole-curve controls take the row. */
 .bands-scroll[hidden] + .bands-side {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 8px 24px;
   width: 100%;
   border-left: 0;
+}
+
+.bands-scroll[hidden] + .bands-side .amount {
+  flex: 0 1 190px;
 }
 
 .bands table {
@@ -2461,12 +2499,21 @@ select.cell {
 
   /* Five bands, the most a starter preset has, fit beside the whole-curve controls. */
   .bands-side {
-    width: 146px;
+    width: 154px;
     padding-inline: 10px;
   }
 
   .bands-scroll:not([hidden]) + .bands-side .bands-actions {
-    flex-direction: column;
+    gap: 6px;
+  }
+
+  .bands-scroll:not([hidden]) + .bands-side .button {
+    flex: 1 1 auto;
+    padding: 0 6px;
+  }
+
+  .amount {
+    column-gap: 4px;
   }
 
   .bands-preamp {
@@ -2516,6 +2563,129 @@ select.cell {
   .meter-scale span:nth-child(even) {
     display: none;
   }
+}
+
+/* The panel over the tray icon: a window of its own, 320 px wide and as high as this is. */
+
+.flyout {
+  max-height: 100vh;
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  overflow-y: auto;
+}
+
+.flyout section {
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.flyout header {
+  padding: 0 6px 6px;
+}
+
+.flyout label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.flyout-list {
+  list-style: none;
+  padding: 0;
+}
+
+.flyout-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 36px;
+  padding: 0 8px;
+  border-radius: var(--r-control);
+  text-align: left;
+}
+
+.flyout-row:hover {
+  background: var(--raise);
+}
+
+.flyout-row .check {
+  margin-right: 0;
+}
+
+.flyout-row small {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.flyout-row.is-away .row-title {
+  color: var(--dim);
+}
+
+.flyout-row.is-current .row-title {
+  font-weight: 600;
+}
+
+.flyout-row.is-current .check {
+  visibility: visible;
+}
+
+.flyout-stopped {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+  padding: 4px 6px 4px 8px;
+  color: #ffe0a8;
+}
+
+.flyout-channel {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 2px 0 9px;
+}
+
+.flyout-channel .row-title {
+  flex: 0 0 68px;
+}
+
+.flyout-channel input[type="range"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.flyout-channel input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--channel) var(--at), var(--line-2) var(--at));
+}
+
+.flyout-channel output {
+  width: 26px;
+  text-align: right;
+}
+
+.flyout-channel .icon-button svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+}
+
+.flyout-channel .icon-button[aria-pressed="true"] svg {
+  stroke: var(--amber);
+}
+
+.flyout-channel.is-muted > :not(.icon-button) {
+  opacity: 0.4;
+}
+
+.flyout footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 12px 12px 18px;
 }
 
 @media (prefers-reduced-motion: reduce) {

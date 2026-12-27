@@ -99,6 +99,19 @@ export function adoptRenamed<T extends { id: string; name: string }>(outputs: T[
   return moved ? next : outputs;
 }
 
+/** The channel a virtual device is named for. Null: its name is gone, or it never was one of ours. */
+const namedFor = (d: Device): string | null => (!isVirtualDevice(d) ? null : MAIN.test(d.name) ? "main" : (d.name.match(/^freeseries (media|chat) \(/i)?.[1].toLowerCase() ?? null));
+
+/** `known` (device id by channel) with what the names say now. The same object when that is nothing new. */
+export function rememberNames(known: Record<string, string>, devices: Device[]): Record<string, string> {
+  const named = devices.flatMap((d) => (namedFor(d) ? [[namedFor(d)!, d.id]] : []));
+  return named.some(([key, id]) => known[key] !== id) ? { ...known, ...Object.fromEntries(named) } : known;
+}
+
+/** Windows (an update, a driver repair) gave one of our devices its factory name back: which ones, by id. */
+export const lostNames = (known: Record<string, string>, devices: Device[]): string[] =>
+  devices.filter((d) => isVirtualDevice(d) && !namedFor(d) && Object.values(known).includes(d.id)).map((d) => d.id);
+
 /**
  * The channel an app plays into although it sits in another one (`own`): it picked that device in its
  * own settings, which beats the pin. Only our channels count, because a recorder listening to real

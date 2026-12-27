@@ -39,6 +39,26 @@ export function trayMenu(s: TrayState): TrayItem[] {
   return items;
 }
 
+/** What the panel over the tray icon shows. Its clicks come back as the same ids, plus the two below. */
+export interface FlyoutState {
+  running: boolean;
+  outputs: { id: string; name: string; active: boolean; /** 0 to 1, for a headset that reports it. */ battery: number | null; /** Switched off or unplugged. */ away: boolean }[];
+  channels: { key: string; label: string; color: string; /** The slider, 0 to 1. */ volume: number; muted: boolean }[];
+  eqOn: boolean;
+  mics: { id: string; name: string; active: boolean }[];
+  /** Null: there is no virtual microphone to switch on. */
+  micOn: boolean | null;
+}
+
+export const volumeId = (channel: string, volume: number) => `volume:${volume}:${channel}`;
+export const muteId = (channel: string) => `mute:${channel}`;
+
+/** The value of a `volumeId`. Null: it isn't a volume. */
+export function pickedVolume(value: string): { channel: string; volume: number } | null {
+  const [volume, channel] = trayPick(value);
+  return channel && Number(volume) >= 0 && Number(volume) <= 1 ? { channel, volume: Number(volume) } : null;
+}
+
 /** "output:wasapi:{...}" is kind "output", value "wasapi:{...}": only the first colon splits. */
 export function trayPick(id: string): [kind: string, value: string] {
   const at = id.indexOf(":");

@@ -1,5 +1,7 @@
 mod agent;
 mod autostart;
+mod files;
+mod flyout;
 mod handback;
 mod setup;
 
@@ -150,10 +152,22 @@ fn channel_spectrum(app: State<App>, channel: String, after_eq: bool, bands: usi
     app.engine.dsp.channel_spectrum(&channel, after_eq, bands.clamp(8, 256))
 }
 
-/// Parses AutoEq / Equalizer APO `ParametricEQ.txt` text into a preset for the editor.
+/// Parses AutoEq / Equalizer APO `ParametricEQ.txt` text into a preset for the editor, and says which filters it had to leave out.
 #[tauri::command]
-fn parse_preset(text: String) -> Preset {
-    freeseries::eq::parse(&text)
+fn parse_preset(text: String) -> freeseries::eq::Import {
+    freeseries::eq::import(&text)
+}
+
+/// Writes a text file into Downloads, never over another one. Returns where.
+#[tauri::command(async)]
+fn save_download(app: tauri::AppHandle, name: String, text: String) -> Result<std::path::PathBuf, String> {
+    files::save_new(&app.path().download_dir().map_err(|e| e.to_string())?, &name, &text)
+}
+
+/// Opens the folder a file is in, with the file selected.
+#[tauri::command(async)]
+fn show_in_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    app.opener().reveal_item_in_dir(path).map_err(|e| e.to_string())
 }
 
 /// The output Windows plays to by default, so setup can tell when the virtual device has taken over.
@@ -168,10 +182,11 @@ fn install_device(setup: State<Box<dyn Setup>>) -> Result<Vec<String>, String> {
     setup.install_device()
 }
 
-/// Names the virtual device's endpoint "FreeSeries". No prompt.
+/// Names the virtual device's endpoint "FreeSeries". No prompt. `known`: the channel ("main", "media", "chat") each
+/// device id was before, so one that lost its name gets its own back and not another channel's.
 #[tauri::command(async)]
-fn name_device(setup: State<Box<dyn Setup>>) -> Result<Vec<String>, String> {
-    setup.name_device()
+fn name_device(setup: State<Box<dyn Setup>>, known: std::collections::BTreeMap<String, String>) -> Result<Vec<String>, String> {
+    setup.name_device(&known)
 }
 
 /// Installs the virtual device behind one more channel, "media" or "chat". Shows a UAC prompt.
@@ -414,6 +429,12 @@ fn set_mic_volume(mic: State<Mic>, db: f32) {
     mic.0.settings.set_volume_db(db);
 }
 
+/// How far quiet and loud speech are brought together, 0 (off) to 1.
+#[tauri::command]
+fn set_mic_even_out(mic: State<Mic>, amount: f32) {
+    mic.0.settings.set_even_out(amount);
+}
+
 /// Presets play without their headroom cut; a limiter keeps the peaks in.
 #[tauri::command]
 fn set_loud(app: State<App>, loud: bool) {
@@ -466,6 +487,13 @@ fn show_main(app: &tauri::AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+/// From the tray panel.
+#[tauri::command]
+fn open_app(app: tauri::AppHandle) {
+    flyout::hide(&app);
+    show_main(&app);
 }
 
 /// Hiding the window leaves the WebView2 marked visible, so animation frames keep firing and
@@ -724,8 +752,14 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                show_main(tray.app_handle());
+            let app = tray.app_handle();
+            match event {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, .. } if !flyout::toggle(app, position) => show_main(app),
+                TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
+                    flyout::hide(app);
+                    show_main(app);
+                }
+                _ => {}
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -792,6 +826,7 @@ pub fn run() {
         .manage(App { engine: Engine::start(Native, headset.clone()), autostart: Box::new(TaskScheduler { task: "freeseries", args: MINIMIZED }), agent: Default::default() })
         .manage(headset)
         .manage(Mic::default())
+        .manage(flyout::Flyout::default())
         .invoke_handler(tauri::generate_handler![
             list_outputs,
             snapshot,
@@ -803,6 +838,14 @@ pub fn run() {
             channel_spectrum,
             set_probe,
             parse_preset,
+            save_download,
+            show_in_folder,
+            open_app,
+            flyout::flyout_show,
+            flyout::flyout_state,
+            flyout::flyout_fit,
+            flyout::flyout_hide,
+            flyout::flyout_pick,
             open_log_folder,
             starts_with_windows,
             set_starts_with_windows,
@@ -833,6 +876,7 @@ pub fn run() {
             set_mic,
             set_mic_strength,
             set_mic_volume,
+            set_mic_even_out,
             set_loud,
             set_mic_eq,
             set_mic_analysing,
@@ -865,9 +909,15 @@ pub fn run() {
         })
         // Closing the window must not stop the audio: hide to the tray, quit only from its menu.
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                hide_main(window.app_handle());
+            let app = window.app_handle();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    if window.label() == flyout::LABEL { flyout::hide(app) } else { hide_main(app) }
+                }
+                // Visible only: a window being made loses the focus as well, before anyone has seen it.
+                WindowEvent::Focused(false) if window.label() == flyout::LABEL && window.is_visible().unwrap_or(false) => flyout::hide(app),
+                _ => {}
             }
         })
         .run(tauri::generate_context!())

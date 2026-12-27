@@ -1,8 +1,9 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
-import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb, parseValue } from "./eqmath.ts";
-import { FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
-import { trayMenu, trayPick } from "./tray.ts";
-import { adoptRenamed, balanceChannel, pickMic, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
+import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, peakDb, totalGainDb, parseValue } from "./eqmath.ts";
+import { EMPTY, FLAT, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
+import { muteId, pickedVolume, trayMenu, trayPick, volumeId } from "./tray.ts";
+import { exportSettings, importSettings } from "./backup.ts";
+import { adoptRenamed, balanceChannel, lostNames, pickMic, rememberNames, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
 import { migrateMic } from "./store.ts";
 import { OFF, spatialByName, spatialError, spatialMissing } from "./spatial.ts";
 
@@ -36,6 +37,8 @@ near(loudnessDb({ preampDb: -6, bands: [] }, true), 0, "Loud skips a negative pr
 const match = levelMatch({ preampDb: -6, bands: [] }, { preampDb: -2, bands: [] }, false);
 near(match[0], 0, "the quieter one stays");
 near(match[1], -4, "the louder one comes down");
+// A narrow band sits between two steps of any grid: the loudest point is at the band itself.
+near(peakDb({ preampDb: 0, bands: [{ kind: "peak", fc: 1030, gainDb: 12, q: 100 }] }), 12, "a narrow boost is not missed");
 console.log("eqmath ok");
 
 // Settings from before the sound moved onto the channels: a channel that named a preset keeps it,
@@ -176,7 +179,8 @@ const switched: string[] = [];
 let comparing: [string, string, string] | null = null;
 let ended: unknown;
 let earOpened = false;
-let mic = { strength: 1, eq: { preampDb: 0, bands: [] } as ReturnType<typeof toPreset> };
+const cleaned: [string, unknown][] = [];
+let mic = { strength: 1, evenOut: 0, eq: { preampDb: 0, bands: [] } as ReturnType<typeof toPreset> };
 const host = {
   state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false, spatial: { format: OFF, available: [ATMOS] } }], output: { name: "Arctis", correction: null, spatial: ATMOS, presets: {}, earTest: { date: "2026-12-18", correction: null, points: [{ hz: 63, deviationDb: 4.5, limited: false }] } }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"], apps: [{ name: "Game.exe", open: true, channel: "Game", preset: null, spatial: null }], comparison: null }),
   preset: (name: string) => (name === "Footsteps" ? { preampDb: -3, bands: [{ kind: "peak", fc: 3000, gainDb: 3, q: 1.41 }] } : null),
@@ -190,6 +194,7 @@ const host = {
   setAppRule: (app: string, rule: unknown) => void appRules.push([app, rule]),
   setSpatial: async (channel: string, format: string) => void switched.push(`${channel} ${format}`),
   mic: async () => ({ cable: true, on: true, running: true, error: null, device: "Arctis", devices: ["Arctis"], ...mic }),
+  setCleanup: (channel: string, change: unknown) => void cleaned.push([channel, change]),
   setMic: (change: Partial<typeof mic>) => void (mic = { ...mic, ...change }),
   spectrum: async (bands: number, channel?: { key: string; afterEq: boolean }) => (listened.push(channel), new Array(bands).fill(channel?.afterEq === false ? -30 : -20)),
   micSpectrum: async (bands: number) => Array.from({ length: bands }, (_, i) => (i === 10 || i === 11 ? -20 : -80)),
@@ -201,7 +206,7 @@ const hello = await rpc("initialize", { protocolVersion: "2025-06-18", capabilit
 if (hello.result.protocolVersion !== "2025-06-18" || !hello.result.capabilities.tools) throw new Error(`initialize: ${JSON.stringify(hello)}`);
 if ((await rpc("initialize", { protocolVersion: "1999-01-01" })).result.protocolVersion !== "2025-11-25") throw new Error("an unknown version gets our latest");
 if ((await rpc("notifications/initialized", undefined, true)) !== null) throw new Error("notifications get no answer");
-if ((await rpc("tools/list")).result.tools.length !== 18) throw new Error("eighteen tools");
+if ((await rpc("tools/list")).result.tools.length !== 19) throw new Error("nineteen tools");
 if ((await rpc("nope")).error.code !== -32601) throw new Error("unknown method");
 if ((await rpc("tools/call", { name: "nope" })).error.code !== -32602) throw new Error("unknown tool");
 
@@ -229,6 +234,10 @@ const tool = async (name: string, args: object) => {
 if (!(await tool("get_mic", {})).virtual_microphone.startsWith("running")) throw new Error("get_mic reads the host");
 const micSet = await tool("set_mic", { strength: 0.6, bands: [{ type: "high_shelf", fc: 3000, gain_db: 3 }] });
 if (micSet.error || mic.strength !== 0.6 || mic.eq.bands.length !== 1 || mic.eq.preampDb >= 0) throw new Error(`set_mic: ${JSON.stringify(micSet)}`);
+if ((await tool("set_mic", { even_out: 7 })).error || mic.evenOut !== 1 || mic.strength !== 0.6) throw new Error("set_mic even_out is clamped and leaves the rest");
+await tool("set_channel_cleanup", { channel: "Game", even_out: 0.4 });
+if (JSON.stringify(cleaned) !== '[["main",{"evenOut":0.4}]]') throw new Error(`set_channel_cleanup: ${JSON.stringify(cleaned)}`);
+if (!(await tool("set_channel_cleanup", { channel: "main", remove_noise: 1 })).error || !(await tool("set_channel_cleanup", { channel: "main" })).error || cleaned.length !== 1) throw new Error("noise removal is for Chat, and nothing is nothing");
 if (!(await tool("set_mic", {})).error || !(await tool("set_mic", { strength: "loud" })).error) throw new Error("set_mic refuses nothing and nonsense");
 const heard = await tool("listen_mic", { seconds: 1 });
 if (heard.error || heard.bands.length !== 30 || heard.bands[10].db !== -20) throw new Error(`listen_mic: ${JSON.stringify(heard)}`);
@@ -285,6 +294,8 @@ const micTray = trayMenu({ outputs: [], sounds: [], sound: "Flat", bypass: false
 if (!micTray?.items![0].checked || micTray.items![1].checked || trayPick(micTray.items![0].id).join("|") !== "usemic|a:1") throw new Error(`mics in the tray: ${JSON.stringify(micTray)}`);
 const spatialTray = trayMenu({ outputs: [], sounds: [], sound: "Flat", spatial: { format: ATMOS, choices: [{ id: OFF, name: "Off" }, { id: ATMOS, name: "Atmos" }] }, bypass: false, running: true, mics: [], micOn: null }).find((i) => i.id === "spatials");
 if (spatialTray?.items![0].checked || !spatialTray?.items![1].checked || trayPick(spatialTray.items![1].id).join("|") !== `spatial|${ATMOS}`) throw new Error(`spatial sound in the tray: ${JSON.stringify(spatialTray)}`);
+// The panel's own ids: a channel made from a device id has colons in it.
+if (JSON.stringify(pickedVolume(trayPick(volumeId("wasapi:{x}", 0.42))[1])) !== '{"channel":"wasapi:{x}","volume":0.42}' || pickedVolume("2:main") || pickedVolume("loud:main") || trayPick(muteId("a:b"))[1] !== "a:b") throw new Error("volume ids");
 console.log("tray ok");
 
 // A monitor back under a new endpoint id is adopted by its saved entry (correction and all); a
@@ -347,7 +358,62 @@ if (stray([]) || stray(["media"]) || stray(["game"], ["media"]) || stray(["headp
   if (other("chat", main, media) !== "media" || other("media", main, chat) !== "chat") throw new Error("the only other channel is the other side, whatever was chosen");
   if (other("chat", main) !== undefined) throw new Error("nothing to balance against");
 }
+// Windows gives a device its factory name back: we still know it by id. Somebody's own FxSound device is not ours to name.
+const fx = (id: string, name: string) => ({ id, name: `${name} (FxSound Audio Enhancer)`, channels: 2, sampleRate: 48000 });
+const knownNames = rememberNames({}, [fx("1", "FreeSeries"), fx("2", "FreeSeries Media"), fx("9", "FxSound Speakers")]);
+if (JSON.stringify(knownNames) !== '{"main":"1","media":"2"}') throw new Error(`rememberNames: ${JSON.stringify(knownNames)}`);
+const factory = [fx("1", "FreeSeries"), fx("2", "Speakers"), fx("9", "FxSound Speakers")];
+if (rememberNames(knownNames, factory) !== knownNames || lostNames(knownNames, factory).join() !== "2" || lostNames({}, factory).length) throw new Error("only a device we know has lost its name");
 console.log("devices ok");
+
+// Settings: what can't be read is kept, and a file carries everything over but this PC's own.
+{
+const look = (name: string) => (["Footsteps", "Bass"].includes(name) ? band : null);
+const disk = new Map<string, string>([["k", "{\"outputs\": [bro"]]);
+const store = localSettings("k", { getItem: (key) => disk.get(key) ?? null, setItem: (key, value) => void disk.set(key, value), removeItem: (key) => void disk.delete(key) });
+if (store.load() !== EMPTY) throw new Error("unreadable settings start fresh");
+store.save(EMPTY);
+if (store.unreadable() !== "{\"outputs\": [bro") throw new Error("unreadable settings must survive the next save");
+store.dismissUnreadable();
+if (store.unreadable() !== null || ![...disk.values()].includes("{\"outputs\": [bro")) throw new Error("dismissed, not deleted");
+const tuned = { ...ch("Footsteps"), volume: 0.5, evenOut: 0.4 };
+const mine = { ...EMPTY, source: "here", running: true, agent: true, agentToken: "secret", channelDevices: { main: "1" }, outputs: [{ id: "a", name: "A" }], channels: { main: tuned }, held: { main: [{ app: "Game", preset: "Footsteps", before: { presetName: "Flat", preset: FLAT } }] } };
+const file = exportSettings(mine);
+if (/secret|"here"|"held"/.test(file)) throw new Error(`the file has this PC's own in it: ${file}`);
+const other = { ...EMPTY, source: "there", agentToken: "theirs" };
+const loaded = importSettings(file, other);
+if (loaded.channels.main.presetName !== "Flat" || loaded.channels.main.evenOut !== 0.4 || loaded.channels.main.volume !== 0.5) throw new Error(`a game's preset is not the channel's own: ${JSON.stringify(loaded.channels.main)}`);
+if (loaded.source !== "there" || loaded.agentToken !== "theirs" || loaded.running || loaded.outputs[0].id !== "a") throw new Error("what is this PC's own stays");
+const refuses = (text: string, why: RegExp) => {
+  try {
+    importSettings(text, other);
+  } catch (e) {
+    if (why.test((e as Error).message)) return;
+    throw e;
+  }
+  throw new Error(`took a bad file: ${text.slice(0, 80)}`);
+};
+const broken = (change: (settings: any) => void) => {
+  const raw = JSON.parse(file);
+  change(raw.settings);
+  return JSON.stringify(raw);
+};
+refuses("nope", /isn't a FreeSeries/);
+refuses("null", /isn't a FreeSeries/);
+refuses('{"app":"Other","settings":{}}', /isn't a FreeSeries/);
+refuses(file.replace('"version": 1', '"version": 2'), /newer/);
+refuses(broken((s) => (s.outputs = [{ id: 4 }])), /damaged \(outputs\)/);
+refuses(broken((s) => (s.outputs = 5)), /damaged/);
+refuses(broken((s) => (s.channels.main.preset.bands = [{ kind: "peak", fc: null, gainDb: 3, q: 1 }])), /damaged \(channels\)/);
+refuses(broken((s) => (s.library = [{ name: "x" }])), /damaged \(library\)/);
+refuses(broken((s) => (s.mic.volumeDb = 90)), /damaged \(mic\)/);
+// What evens out a channel is the channel's: neither an output's rule nor a game takes it along.
+if (followOutput({ main: tuned }, { main: "Bass" }, look, [])?.channels.main.evenOut !== 0.4) throw new Error("an output's preset keeps evenOut");
+const gameOpen = followApps({ main: { ...ch("Flat"), evenOut: 0.4 } }, {}, ["G"], { G: "Footsteps" }, () => "main", look, [])!;
+if (gameOpen.channels.main.evenOut !== 0.4 || "evenOut" in gameOpen.held.main[0].before) throw new Error("a game's preset keeps evenOut");
+if (followApps({ main: { ...gameOpen.channels.main, evenOut: 0.7 } }, gameOpen.held, [], {}, () => "main", look, [])!.channels.main.evenOut !== 0.7) throw new Error("closing the game keeps what was set meanwhile");
+}
+console.log("settings ok");
 
 // Typed values: what a field shows can be typed back into it, and nonsense changes nothing.
 for (const [text, want] of [["1200", 1200], ["1.2k", 1200], ["1,5 kHz", 1500], ["2.5 kHz", 2500], ["110 Hz", 110], ["\u22124.0 dB", -4], ["+3dB", 3], [".5", 0.5], ["5.", 5], ["", null], ["-", null], ["abc", null], ["1.2.3", null], ["3 dogs", null]] as const)

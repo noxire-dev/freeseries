@@ -106,7 +106,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let preset = match args.get(3) {
-        Some(path) => eq::parse(&std::fs::read_to_string(path)?),
+        Some(path) => eq::import(&std::fs::read_to_string(path)?).preset,
         None => eq::Preset::default(),
     };
     println!("{} EQ bands. Ctrl+C to stop.", preset.bands.len());
@@ -124,7 +124,7 @@ fn serve(engine: Engine, args: &[String], devices: &[freeseries::engine::DeviceI
     let channels = args[1]
         .split(',')
         .enumerate()
-        .map(|(i, source)| Ok(Channel { id: format!("channel{i}"), from: device(source)?, volume: 1.0, preset: eq::Preset::default() }))
+        .map(|(i, source)| Ok(Channel { id: format!("channel{i}"), from: device(source)?, volume: 1.0, preset: eq::Preset::default(), even_out: 0.0, noise_removal: 0.0 }))
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
     engine.set_plan(Some(Plan { channels, outputs: vec![Output { id: device(&args[2])?, preset }] }));
 

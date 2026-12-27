@@ -22,6 +22,10 @@ Preconditions: audio started (the journeys do this first).
 - `journeys preset`: opens the channel, the Preset menu, picks Footsteps, reloads.
 - `journeys eq-off`: `EQ off`, expects "Playing, EQ off" and the channel's "EQ off", then back on.
 
+- `journeys wheel-width`: the wheel over a point changes Q and leaves the page still.
+- `journeys cleanup`: Even out loudness and Chat's Remove noise, across a preset load, small window, and Chat at 44.1 kHz (`?chat44`).
+- `journeys import-skips`: a file with filters we have no band for, and one with no EQ in it.
+
 ## Gotchas
 
 - With one virtual device the channel is called "Everything". It is "Game" once Media exists.

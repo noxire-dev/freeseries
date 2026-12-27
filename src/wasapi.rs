@@ -3,7 +3,7 @@
 //! the result on the target endpoint.
 
 use crate::engine::{AudioBackend, ChannelDsp, DeviceInfo, Dsp, Mix};
-use crate::eq::{limit, Eq};
+use crate::strip::{Master, Strip};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -316,7 +316,7 @@ fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Resul
         };
 
         let channel: Arc<ChannelDsp> = dsp.channel(&source.channel);
-        let mut eq = Eq::new(&channel.eq.get(), rate as f64, out_ch);
+        let mut strip = Strip::new(channel.clone(), rate as u32, out_ch);
         let mut scratch: Vec<f32> = Vec::new();
         let shared = dsp.clone();
         let capture = from.build_input_stream(
@@ -324,29 +324,18 @@ fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Resul
             move |data: &[f32], _: &_| {
                 join_pro_audio();
                 let now = started.elapsed().as_millis() as u64;
-                if now - last_packet_ms.load(Relaxed) >= SILENT_AFTER_MS {
+                let waking = now - last_packet_ms.load(Relaxed) >= SILENT_AFTER_MS;
+                if waking {
                     woke_ms.store(now, Relaxed);
                 }
                 last_packet_ms.store(now, Relaxed);
-                if let Some(preset) = channel.eq.take_changed() {
-                    eq.retune(&preset);
-                }
                 scratch.clear();
                 for frame in data.chunks_exact(in_ch) {
                     // ponytail: channel mismatch keeps front L/R only; fine while the source is a
                     // spatial-sound endpoint, which always hands us binaural stereo.
                     scratch.extend((0..out_ch).map(|c| frame[c.min(in_ch - 1)]));
                 }
-                let analysing = shared.analysing();
-                if analysing {
-                    channel.tap(false, &scratch, out_ch, rate as f32);
-                }
-                if !shared.bypassed() {
-                    eq.process(&mut scratch);
-                }
-                if analysing {
-                    channel.tap(true, &scratch, out_ch, rate as f32);
-                }
+                strip.process(&mut scratch, &shared, waking);
                 let volume = channel.volume();
                 if volume != 1.0 {
                     scratch.iter_mut().for_each(|s| *s *= volume);
@@ -369,7 +358,7 @@ fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Resul
     let tuning = Tuning { cushion: ms(CUSHION_MS), slack: ms(2), frame: out_ch, per_ms: ms(1) };
     let window = ms(1000);
     let mut played = 0usize;
-    let mut master = Eq::new(&dsp.eq.get(), rate as f64, out_ch);
+    let mut master = Master::new(&dsp, rate as u32, out_ch);
     let playback = to.build_output_stream(
         out_cfg.config(),
         move |data: &mut [f32], _: &_| {
@@ -385,17 +374,7 @@ fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Resul
                 played = 0;
             }
 
-            dsp.probe_into(data, out_ch, rate as f32);
-            // The output's own EQ (headphone correction + sound) over the mix, then the limiter.
-            if let Some(preset) = dsp.eq.take_changed() {
-                master.retune(&preset);
-            }
-            if !dsp.bypassed() {
-                master.process(data);
-                limit(data);
-            }
-            dsp.meter.feed(data);
-            dsp.tap(data, out_ch, rate as f32);
+            master.process(data, &dsp);
         },
         on_error("playback".into()),
         None,

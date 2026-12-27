@@ -39,10 +39,17 @@ export function totalGainDb(preset: Preset, freq: number): number {
   return preset.bands.reduce((sum, b) => sum + bandGainDb(b, freq), preset.preampDb);
 }
 
+/** The loudest point of a curve, in dB. Looks at every band's own frequency too: a narrow one fits between two steps. */
+export function peakDb(preset: Preset): number {
+  return Math.max(...[...PEAK_FREQS, ...preset.bands.map((b) => clamp(b.fc, F_MIN, F_MAX))].map((hz) => totalGainDb(preset, hz)));
+}
+
 /** Log-spaced frequencies across the audible range. */
 export function frequencies(count: number): number[] {
   return Array.from({ length: count }, (_, i) => F_MIN * (F_MAX / F_MIN) ** (i / (count - 1)));
 }
+
+const PEAK_FREQS = frequencies(120);
 
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 

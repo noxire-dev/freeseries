@@ -8,7 +8,7 @@ A free Sonar alternative for Windows: parametric EQ that sits after the user's o
 |---|---|
 | `src/` | The audio engine crate. WASAPI, EQ, mixing, routing, mic, headset protocol. `cargo run` is a CLI for it. |
 | `app/src-tauri/` | The Tauri 2 shell: commands, setup, autostart, the MCP server, handing the Windows default back. |
-| `app/src/` | The React UI. `App.tsx` holds the state, `views.tsx` the pages, `api.ts` the Tauri and mock backends. |
+| `app/src/` | The React UI. `App.tsx` holds the state, `views.tsx` the pages, `Flyout.tsx` the panel over the tray icon, `backup.ts` the settings file, `api.ts` the Tauri and mock backends. |
 | `examples/` | Hardware probes and measurement tools (`latency.rs`, `soak.rs`, `wakes.rs`, `miclatency.rs`). |
 | `tools/` | PowerShell for load and stall tests, and `readme-shots.mjs` for the README screenshots. |
 | `docs/roadmap.md` | A dated log of what was built, what was measured and what is still unproven. Read it before trusting a number. |
@@ -69,9 +69,9 @@ Ask before any of these.
 A behaviour is usually reachable from more than one place. When you change one, say in the report which of these applied:
 
 - The page in `app/src/views.tsx` and whatever state it needs in `App.tsx`.
-- The tray menu (`app/src/tray.ts`) and the hotkeys, which act on the Game channel.
+- The tray menu and the panel over the tray icon (`app/src/tray.ts`, `Flyout.tsx`, `flyout.rs`) and the hotkeys, which act on the Game channel.
 - The MCP agent (`app/src/agent.ts`, `app/src-tauri/src/agent.rs`) and its `get_state`.
-- Saved settings in `app/src/store.ts`, including a migration when the shape changes.
+- Saved settings in `app/src/store.ts`, including a migration when the shape changes, and the check for it in `backup.ts` (a new field makes older files miss it unless it has a default).
 - `docs/roadmap.md` for what was measured, and `README.md` when the user-visible behaviour or a published number changes.
 
 A fork, `freeseries-linux` on branch `linux-port`, consumes the engine code and the settings shape. Shared files in `src/` now have a second reader; Windows-only paths are cfg-gated there.

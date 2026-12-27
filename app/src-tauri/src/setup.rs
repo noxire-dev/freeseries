@@ -3,6 +3,7 @@
 //! The work happens in `resources/setup.ps1`. Installing a driver needs admin rights, so that run
 //! goes through a UAC prompt; naming the endpoint doesn't, so it runs quietly.
 
+use std::collections::BTreeMap;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,8 +13,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub trait Setup: Send + Sync {
     /// Installs the driver (UAC prompt) and names the endpoint. Returns what was done, line by line.
     fn install_device(&self) -> Result<Vec<String>, String>;
-    /// Names the endpoint of an already installed driver. No prompt.
-    fn name_device(&self) -> Result<Vec<String>, String>;
+    /// Names the endpoint of an already installed driver. No prompt. `known`: device id by channel, from when the names were right.
+    fn name_device(&self, known: &BTreeMap<String, String>) -> Result<Vec<String>, String>;
     /// Installs one more instance of the driver (UAC prompt): the virtual device behind another channel.
     /// `channel`: "media" or "chat".
     fn add_channel_device(&self, channel: &str) -> Result<Vec<String>, String>;
@@ -45,6 +46,17 @@ fn channel_name(channel: &str) -> Result<&'static str, String> {
         "chat" => Ok("Chat"),
         other => Err(format!("There is no {other} channel to add.")),
     }
+}
+
+/// "FreeSeries Media={0.0.0.00000000}.{...};...": which name each endpoint had. Anything that isn't one of our channels
+/// with a Windows endpoint id is left out.
+fn known_names(known: &BTreeMap<String, String>) -> String {
+    let named = known.iter().filter_map(|(channel, id)| {
+        let name = if channel == "main" { "FreeSeries".to_string() } else { format!("FreeSeries {}", channel_name(channel).ok()?) };
+        let id = id.strip_prefix("wasapi:").unwrap_or(id);
+        (id.starts_with('{') && id.chars().all(|c| c.is_ascii_hexdigit() || "{}.-".contains(c))).then(|| format!("{name}={id}"))
+    });
+    named.collect::<Vec<_>>().join(";")
 }
 
 impl ScriptSetup {
@@ -86,8 +98,8 @@ impl Setup for ScriptSetup {
         self.run(true, &[])
     }
 
-    fn name_device(&self) -> Result<Vec<String>, String> {
-        self.run(false, &["-RenameOnly"])
+    fn name_device(&self, known: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+        self.run(false, &["-RenameOnly", "-Known", &known_names(known)])
     }
 
     fn add_channel_device(&self, channel: &str) -> Result<Vec<String>, String> {
@@ -104,6 +116,13 @@ mod tests {
         assert_eq!(channel_name("chat"), Ok("Chat"));
         assert_eq!(channel_name("media"), Ok("Media"));
         assert!(channel_name("Chat' ; calc").is_err());
+    }
+
+    #[test]
+    fn only_our_channels_and_real_endpoints_are_named_again() {
+        let id = "{0.0.0.00000000}.{0a1b2c3d-1111-2222-3333-444455556666}";
+        let known = [("main", format!("wasapi:{id}")), ("chat", id.into()), ("media", "x;-AddInstance".into()), ("other", id.into())];
+        assert_eq!(known_names(&known.map(|(k, v)| (k.to_string(), v)).into()), format!("FreeSeries Chat={id};FreeSeries={id}"));
     }
 
     #[test]

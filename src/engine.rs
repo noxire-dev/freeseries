@@ -51,6 +51,12 @@ pub struct Channel {
     /// Linear gain, 0 (muted) to 1.
     pub volume: f32,
     pub preset: Preset,
+    /// Quiet parts up, loud parts down (`level.rs`), 0 (off) to 1.
+    #[serde(default)]
+    pub even_out: f32,
+    /// Background noise off the voices on it (`voice.rs`), 0 (off) to 1.
+    #[serde(default)]
+    pub noise_removal: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -175,9 +181,12 @@ impl PeakMeter {
 /// One channel's settings, shared with its capture callback.
 pub struct ChannelDsp {
     pub eq: PresetCell,
+    /// These three as f32 bits.
     volume: AtomicU32,
+    even_out: AtomicU32,
+    noise_removal: AtomicU32,
     pub meter: PeakMeter,
-    /// What the channel captured, before its EQ, and the same after it (before its volume).
+    /// The channel before its EQ, and the same after it (before its volume).
     before: Mutex<Tap>,
     after: Mutex<Tap>,
 }
@@ -187,6 +196,8 @@ impl Default for ChannelDsp {
         ChannelDsp {
             eq: PresetCell::default(),
             volume: AtomicU32::new(1f32.to_bits()),
+            even_out: AtomicU32::new(0),
+            noise_removal: AtomicU32::new(0),
             meter: PeakMeter::default(),
             before: Mutex::default(),
             after: Mutex::default(),
@@ -201,6 +212,22 @@ impl ChannelDsp {
 
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Relaxed))
+    }
+
+    pub fn set_even_out(&self, amount: f32) {
+        self.even_out.store(amount.clamp(0.0, 1.0).to_bits(), Relaxed);
+    }
+
+    pub fn even_out(&self) -> f32 {
+        f32::from_bits(self.even_out.load(Relaxed))
+    }
+
+    pub fn set_noise_removal(&self, strength: f32) {
+        self.noise_removal.store(strength.clamp(0.0, 1.0).to_bits(), Relaxed);
+    }
+
+    pub fn noise_removal(&self) -> f32 {
+        f32::from_bits(self.noise_removal.load(Relaxed))
     }
 
     /// For the audio callback, like `Dsp::tap`: `after_eq` picks which of the two taps.
@@ -379,6 +406,8 @@ impl Engine {
                             for c in &p.channels {
                                 let live = dsp.channel(&c.id);
                                 live.set_volume(c.volume);
+                                live.set_even_out(c.even_out);
+                                live.set_noise_removal(c.noise_removal);
                                 if c.preset != live.eq.get() {
                                     live.eq.set(c.preset.clone());
                                 }
@@ -563,7 +592,7 @@ mod tests {
     }
 
     fn plan() -> Plan {
-        let channel = |id: &str, from: &str| Channel { id: id.into(), from: from.into(), volume: 1.0, preset: Preset::default() };
+        let channel = |id: &str, from: &str| Channel { id: id.into(), from: from.into(), volume: 1.0, preset: Preset::default(), even_out: 0.0, noise_removal: 0.0 };
         Plan { channels: vec![channel("main", "virtual"), channel("chat", "virtual-chat")], outputs: vec![Output { id: "headset".into(), preset: preset(1.0) }, Output { id: "monitor".into(), preset: preset(2.0) }] }
     }
 
@@ -650,10 +679,13 @@ mod tests {
         let mut quieter = plan();
         quieter.channels[1].volume = 0.25;
         quieter.channels[1].preset = preset(3.0);
+        quieter.channels[1].even_out = 0.5;
+        quieter.channels[1].noise_removal = 0.8;
         engine.set_plan(Some(quieter));
         wait_for("chat volume", || engine.dsp.channel("chat").volume() == 0.25);
         assert_eq!(engine.dsp.channel("chat").eq.get(), preset(3.0));
-        assert_eq!(engine.dsp.channel("main").volume(), 1.0);
+        assert_eq!((engine.dsp.channel("chat").even_out(), engine.dsp.channel("chat").noise_removal()), (0.5, 0.8));
+        assert_eq!((engine.dsp.channel("main").volume(), engine.dsp.channel("main").even_out()), (1.0, 0.0));
         assert_eq!(fake.opened.lock().unwrap().len(), 1, "a volume or EQ change must not interrupt the audio");
 
         // The chat device goes away: that is a different capture, so the session is rebuilt.

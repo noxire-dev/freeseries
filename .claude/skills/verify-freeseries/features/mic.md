@@ -17,6 +17,7 @@ Preconditions: none for `mic-nocable`; `mic` starts audio first.
 
 - `journeys mic`
 - `journeys mic-nocable`
+- `journeys mic-even`: Even out loudness
 
 ## Gotchas
 

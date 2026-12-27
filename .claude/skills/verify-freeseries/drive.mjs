@@ -10,6 +10,7 @@
 //   type <text> | key <Name or Ctrl+Name> | shot <name>
 //   wait <ms> | value <sel> >> <text>  (what a field holds)
 //   pick <sel> >> <option>  (in a select) | call <js>  (a hook the mock puts on window)
+//   wheel <sel> >> <pixels>  (down is positive) | file <sel> >> <name> >> <text>  (into a file input)
 //   size <w>x<h>  (this journey only)
 //   see <sel> | gone <sel> | inview <sel>   (each waits up to 4 s, then fails)
 import { spawn, spawnSync } from "node:child_process";
@@ -131,6 +132,18 @@ const steps = {
       await sleep(16);
     }
     await mouse("mouseReleased", b, { button: "left", clickCount: 1 });
+  },
+  async wheel(arg) {
+    const [sel, by] = arg.split(">>").map((s) => s.trim());
+    const p = await find(sel);
+    await mouse("mouseMoved", p);
+    await mouse("mouseWheel", p, { deltaX: 0, deltaY: Number(by) });
+    await sleep(250); // the page scrolls smoothly
+  },
+  async file(arg) {
+    const [sel, name, ...text] = arg.split(">>").map((s) => s.trim());
+    const ok = await js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return false; const d = new DataTransfer(); d.items.add(new File([${JSON.stringify(text.join(">>"))}], ${JSON.stringify(name)})); el.files = d.files; el.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+    if (!ok) throw new Error(`not on the page: ${sel}`);
   },
   type: (text) => send("Input.insertText", { text }),
   async key(combo) {

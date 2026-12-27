@@ -6,10 +6,10 @@
 //!
 //! `noise` adds white noise at that level first, so a clean recording stands in for a real room.
 
-use nnnoiseless::DenoiseState;
+use freeseries::level::Leveller;
+use freeseries::voice::{Cleaner, Gate, FRAME};
 
-const FRAME: usize = DenoiseState::FRAME_SIZE;
-const DELAY: usize = 480;
+const DELAY: usize = FRAME;
 const RATE: usize = 48000;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -29,26 +29,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let gated = std::env::var("GATE").map_or(true, |v| v != "0"); // GATE=0: RNNoise alone, to compare
-    let mut gate = freeseries::mic::Gate::new();
-    let mut state = DenoiseState::new();
+    let even_out: f32 = std::env::var("EVEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0); // EVEN=1: evened out all the way
+    let (mut gate, mut cleaner, mut leveller) = (Gate::default(), Cleaner::default(), Leveller::new(RATE as f32, 1));
     let mut out = Vec::with_capacity(raw.len());
     let mut clean = [0f32; FRAME];
-    let mut dry = std::collections::VecDeque::from(vec![0f32; DELAY]);
     let mut voiced = 0usize;
     for frame in raw.chunks_exact(FRAME) {
-        let scaled: Vec<f32> = frame.iter().map(|x| x * 32767.0).collect();
-        let voice = state.process_frame(&mut clean, &scaled);
+        let voice = cleaner.process(frame, &mut clean, strength);
         if voice > 0.5 {
             voiced += 1;
         }
-        for (c, &x) in clean.iter_mut().zip(frame) {
-            dry.push_back(x);
-            let r = dry.pop_front().unwrap();
-            *c = r + strength * (*c / 32767.0 - r);
-        }
         if gated {
-            gate.process(&mut clean, voice, strength);
+            gate.process([&mut clean], voice, strength);
         }
+        leveller.process(&mut clean, even_out);
         out.extend_from_slice(&clean);
     }
     // Line the two up (the output lags by DELAY) and skip the first frame, which fades in.
