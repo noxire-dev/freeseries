@@ -113,8 +113,8 @@ impl CallCleaner {
             self.age += 1;
             let towards = if strength == 0.0 { -1.0 } else if self.age > SETTLE { 1.0 } else { 0.0 };
             self.mix = (self.mix + towards / FRAME as f32).clamp(0.0, 1.0);
-            for (i, x) in frame.iter_mut().enumerate() {
-                *x += (clean[i.min(1)] - *x) * self.mix;
+            for (x, clean) in frame.iter_mut().zip(clean) {
+                *x += (clean - *x) * self.mix;
             }
         }
         strength > 0.0 || self.mix > 0.0

@@ -254,6 +254,7 @@ impl Headset {
                             log::info!("headset: {} went away ({e})", model.name);
                         }
                         publish(State::default());
+                        sleep_unless_stopped(&theirs, POLL);
                     }
                     None => sleep_unless_stopped(&theirs, POLL),
                 }

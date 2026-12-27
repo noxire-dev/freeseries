@@ -30,13 +30,39 @@ pub trait DefaultOutput {
     fn set(&self, role: Role, device: &str) -> Result<(), String>;
 }
 
+/// Where the sound goes without us: where it was playing, or, with that device gone, the first other one.
+/// `others`: what can be listened on right now.
+pub fn refuge(fallback: &str, others: &[String]) -> Option<String> {
+    others.iter().find(|id| *id == fallback).or(others.first()).cloned()
+}
+
+/// Our devices were just installed, and Windows likes to make a new device its default. Nothing plays what arrives
+/// there yet, so the roles that moved onto one of `ours` go back to what they were (`before`).
+pub fn undo_grab(defaults: &dyn DefaultOutput, ours: &[String], before: &[(Role, String)]) {
+    for (role, was) in before {
+        if was != defaults.get(*role).as_ref().unwrap_or(was) && defaults.get(*role).is_some_and(|now| ours.contains(&now)) {
+            if let Err(e) = defaults.set(*role, was) {
+                log::warn!("Windows made the new device its default ({role:?}) and it couldn't be put back: {e}");
+            }
+        }
+    }
+}
+
 /// The engine is going away: every role that points at one of `ours` moves to `fallback`.
 /// Returns the roles that were moved, which is what `take_back` needs later.
 pub fn hand_back(defaults: &dyn DefaultOutput, ours: &[String], fallback: &str) -> Vec<Role> {
     // Decide first, move second: Windows drags Multimedia along when Console moves, and a role
     // that has already followed would no longer look like one of ours.
     let mine: Vec<Role> = ROLES.into_iter().filter(|&role| defaults.get(role).is_some_and(|now| ours.contains(&now))).collect();
-    mine.into_iter().filter(|&role| defaults.set(role, fallback).is_ok()).collect()
+    mine.into_iter()
+        .filter(|&role| match defaults.set(role, fallback) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("the Windows default ({role:?}) couldn't go back to {fallback}: {e}");
+                false
+            }
+        })
+        .collect()
 }
 
 /// The engine is back: the roles we moved away point at `main` again, unless the user has moved
@@ -44,6 +70,11 @@ pub fn hand_back(defaults: &dyn DefaultOutput, ours: &[String], fallback: &str) 
 pub fn take_back(defaults: &dyn DefaultOutput, moved: &[Role], fallback: &str, main: &str) -> Vec<Role> {
     let still_there: Vec<Role> = moved.iter().copied().filter(|&role| defaults.get(role).as_deref() == Some(fallback)).collect();
     still_there.into_iter().filter(|&role| defaults.set(role, main).is_ok()).collect()
+}
+
+/// `take_back` when the device we had moved them to is gone: Windows picked another one by itself, nobody chose it.
+pub fn take_all_back(defaults: &dyn DefaultOutput, moved: &[Role], main: &str) -> Vec<Role> {
+    moved.iter().copied().filter(|&role| defaults.set(role, main).is_ok()).collect()
 }
 
 /// Installing VB-CABLE can leave its input as the Windows device for calls. That is our mic's feed:
@@ -157,6 +188,22 @@ mod tests {
         windows.set(Role::Console, "headset").unwrap();
         assert_eq!(take_back(&windows, &moved, "headset", "virtual"), [Role::Console, Role::Multimedia]);
         assert_eq!((windows.get(Role::Console).as_deref(), windows.get(Role::Multimedia).as_deref()), (Some("virtual"), Some("virtual")));
+    }
+
+    #[test]
+    fn sound_goes_to_a_device_that_is_there() {
+        let there = ["speakers".to_string(), "monitor".to_string()];
+        assert_eq!(refuge("monitor", &there).as_deref(), Some("monitor"));
+        assert_eq!(refuge("headset", &there).as_deref(), Some("speakers"), "the headset is what went away");
+        assert_eq!(refuge("headset", &[]), None);
+    }
+
+    #[test]
+    fn a_new_device_of_ours_does_not_stay_the_default() {
+        let windows = Fake(RefCell::new(HashMap::from([("console", "virtual".into()), ("multimedia", "virtual".into()), ("communications", "monitor".into())])));
+        undo_grab(&windows, &["virtual".into()], &ROLES.map(|r| (r, "headset".to_string())));
+        assert_eq!(windows.get(Role::Console).as_deref(), Some("headset"));
+        assert_eq!(windows.get(Role::Communications).as_deref(), Some("monitor"), "not ours, so somebody chose it");
     }
 
     #[test]

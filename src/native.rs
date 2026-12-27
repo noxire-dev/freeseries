@@ -8,7 +8,7 @@
 #![allow(unsafe_op_in_unsafe_fn)] // whole functions are unsafe here, block by block would say nothing more
 
 use crate::engine::{AudioBackend, ChannelDsp, DeviceInfo, Dsp, Mix};
-use crate::strip::{Master, Strip};
+use crate::strip::{fit, Master, Strip};
 use crate::wasapi::{join_pro_audio, Cushion, Feed, Tuning, CUSHION_MS, SETTLED_AFTER_MS, SILENT_AFTER_MS};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -19,7 +19,7 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 /// How cpal spells a device id, and what the app has stored: "wasapi:" then Windows' own id.
@@ -57,20 +57,35 @@ pub(crate) struct Format {
 }
 
 /// The endpoint's mix format, if it is what shared mode gives everyone: float samples.
-pub(crate) unsafe fn format_of(client: &IAudioClient) -> Result<(Format, *mut WAVEFORMATEX), String> {
-    let f = client.GetMixFormat().map_err(|e| e.to_string())?;
+/// Memory Windows handed out with something in it, given back when we are done with it.
+pub(crate) struct Handed<T>(pub *mut T);
+impl<T> Drop for Handed<T> {
+    fn drop(&mut self) {
+        unsafe { CoTaskMemFree(Some(self.0 as *const std::ffi::c_void)) }
+    }
+}
+
+pub(crate) unsafe fn id_of(device: &IMMDevice) -> Result<String, String> {
+    let id = Handed(device.GetId().map_err(|e| e.to_string())?.0);
+    PCWSTR(id.0).to_string().map_err(|e| e.to_string())
+}
+
+pub(crate) unsafe fn format_of(client: &IAudioClient) -> Result<(Format, Handed<WAVEFORMATEX>), String> {
+    let owned = Handed(client.GetMixFormat().map_err(|e| e.to_string())?);
+    let f = owned.0;
     let tag = (*f).wFormatTag;
     let float = tag == WAVE_FORMAT_IEEE_FLOAT || (tag == WAVE_FORMAT_EXTENSIBLE && std::ptr::read_unaligned(std::ptr::addr_of!((*(f as *const WAVEFORMATEXTENSIBLE)).SubFormat)) == IEEE_FLOAT);
     if !float || (*f).wBitsPerSample != 32 {
         return Err("the endpoint's shared-mode format is not 32-bit float".into());
     }
-    Ok((Format { rate: (*f).nSamplesPerSec, channels: (*f).nChannels as usize }, f))
+    Ok((Format { rate: (*f).nSamplesPerSec, channels: (*f).nChannels as usize }, owned))
 }
 
 /// Asks Windows to convert between `rate` and the endpoint's own when they differ: rewrites the
 /// format to `rate` and returns the stream flags that make Windows resample. Many USB DACs and
 /// headset mics run at 44.1 kHz; without this their channel or the mic was simply left out.
-pub(crate) unsafe fn at_rate(f: *mut WAVEFORMATEX, rate: u32) -> u32 {
+pub(crate) unsafe fn at_rate(format: &Handed<WAVEFORMATEX>, rate: u32) -> u32 {
+    let f = format.0;
     if (*f).nSamplesPerSec == rate {
         return 0;
     }
@@ -102,7 +117,7 @@ impl AudioBackend for Native {
             let mut found = Vec::new();
             for i in 0..all.GetCount().map_err(|e| e.to_string())? {
                 let d = all.Item(i).map_err(|e| e.to_string())?;
-                let id = d.GetId().map_err(|e| e.to_string())?.to_string().map_err(|e| e.to_string())?;
+                let id = id_of(&d)?;
                 let name = d.OpenPropertyStore(STGM_READ).and_then(|s| s.GetValue(&PKEY_Device_FriendlyName)).map(|v| v.to_string()).unwrap_or_default();
                 let Ok(client) = d.Activate::<IAudioClient>(CLSCTX_ALL, None) else { continue };
                 let Ok((format, _)) = format_of(&client) else { continue };
@@ -161,7 +176,7 @@ struct Capture {
     /// The channel device's own volume and mute in Windows. Loopback hands us the sound before
     /// Windows applies them, so muting "FreeSeries Main" or turning it down did nothing until we did.
     windows_volume: Option<IAudioEndpointVolume>,
-    /// The Windows volume last applied, to ramp from on a change instead of clicking.
+    /// The gain last applied, ours and Windows' together, to ramp from on a change instead of clicking.
     heard: f32,
 }
 
@@ -189,7 +204,7 @@ pub(crate) fn ramp(samples: &mut [f32], frame: usize, from: f32, to: f32) {
 unsafe fn keep_awake(from: &IMMDevice) -> Result<(IAudioClient, IAudioRenderClient, u32), String> {
     let client: IAudioClient = from.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
     let (_, format) = format_of(&client)?;
-    client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None).map_err(|e| e.to_string())?;
+    client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format.0, None).map_err(|e| e.to_string())?;
     let writer: IAudioRenderClient = client.GetService().map_err(|e| e.to_string())?;
     let size = client.GetBufferSize().map_err(|e| e.to_string())?;
     client.Start().map_err(|e| e.to_string())?;
@@ -224,6 +239,13 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
     let (rate, out_ch) = (first.map_or(out.rate, |(f, _)| f.rate), out.channels);
     let ms = |n: usize| rate as usize * out_ch * n / 1000;
 
+    // The output before the channels: one that refuses costs the session that is playing nothing.
+    let convert = at_rate(&out_format, rate);
+    if convert != 0 {
+        log::info!("output runs at {} Hz: Windows converts from {rate} Hz", out.rate);
+    }
+    render.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | convert, 0, 0, out_format.0, None).map_err(|e| format!("output: {e}"))?;
+
     let mut captures = Vec::new();
     for source in &mix.sources {
         let Ok(from) = device(&source.from) else {
@@ -232,14 +254,20 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
         };
         let client: IAudioClient = from.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
         let (input, in_format) = format_of(&client)?;
-        // ponytail: no resampler, every device must share the output's rate.
-        if input.rate != rate {
-            log::warn!("channel {}: runs at {} Hz, the output at {rate} Hz; leaving it out", source.channel, input.rate);
-            continue;
+        // One device set to another rate than the rest in Windows: Windows converts it, or it is left out.
+        let convert = at_rate(&in_format, rate);
+        if convert != 0 {
+            log::info!("channel {}: runs at {} Hz, converted to {rate} Hz", source.channel, input.rate);
         }
         // The default buffer holds two packets. Three are waiting whenever our wake comes a little late at the
         // wrong moment, and the third is lost. Room costs no delay: it is only used when we are late.
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, CAPTURE_BUFFER_HNS, 0, in_format, None).map_err(|e| format!("channel {}: {e}", source.channel))?;
+        if let Err(e) = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | convert, CAPTURE_BUFFER_HNS, 0, in_format.0, None) {
+            if convert == 0 {
+                return Err(format!("channel {}: {e}", source.channel));
+            }
+            log::warn!("channel {}: Windows doesn't convert it ({e}); leaving it out", source.channel);
+            continue;
+        }
         let reader: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
         let channel = dsp.channel(&source.channel);
         let last_packet_ms = Arc::new(AtomicU64::new(0));
@@ -247,7 +275,7 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
         let awake = keep_awake(&from).map_err(|e| log::warn!("channel {}: not kept awake, a sound starting on it may stall audio: {e}", source.channel)).ok();
         let windows_volume = from.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).map_err(|e| log::warn!("channel {}: Windows' volume for it is not followed: {e}", source.channel)).ok();
         captures.push(Capture {
-            heard: windows_volume.as_ref().map_or(1.0, |v| windows_gain(v)),
+            heard: windows_volume.as_ref().map_or(1.0, |v| windows_gain(v)) * channel.volume(),
             windows_volume,
             awake,
             channel: source.channel.clone(),
@@ -269,11 +297,6 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
         return Err("none of the FreeSeries audio devices can be captured".into());
     }
 
-    let convert = at_rate(out_format, rate);
-    if convert != 0 {
-        log::info!("output runs at {} Hz: Windows converts from {rate} Hz", out.rate);
-    }
-    render.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | convert, 0, 0, out_format, None).map_err(|e| format!("output: {e}"))?;
     let event = CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?;
     render.SetEventHandle(event).map_err(|e| e.to_string())?;
     let writer: IAudioRenderClient = render.GetService().map_err(|e| e.to_string())?;
@@ -314,14 +337,17 @@ unsafe fn drain(c: &mut Capture, dsp: &Dsp, out_ch: usize, now_ms: u64, wake_gap
         let samples = std::slice::from_raw_parts(data as *const f32, got as usize * c.in_ch);
         c.scratch.clear();
         for frame in samples.chunks_exact(c.in_ch) {
-            // Channel mismatch keeps front L/R; a spatial endpoint always hands us stereo.
-            c.scratch.extend((0..out_ch).map(|ch| if silent { 0.0 } else { frame[ch.min(c.in_ch - 1)] }));
+            if silent {
+                c.scratch.extend(std::iter::repeat_n(0.0, out_ch));
+            } else {
+                c.scratch.extend(fit(frame, out_ch));
+            }
         }
         c.strip.process(&mut c.scratch, dsp, waking);
-        let volume = c.dsp.volume();
-        if volume != 1.0 || windows != 1.0 || c.heard != windows {
-            ramp(&mut c.scratch, out_ch, c.heard * volume, windows * volume);
-            c.heard = windows;
+        let gain = windows * c.dsp.volume();
+        if gain != 1.0 || c.heard != 1.0 {
+            ramp(&mut c.scratch, out_ch, c.heard, gain);
+            c.heard = gain;
         }
         c.dsp.meter.feed(&c.scratch);
         {
@@ -354,7 +380,11 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
             break Ok(());
         }
         if WaitForSingleObject(s.event, 1000) != WAIT_OBJECT_0 {
-            continue; // a second without the render event: if the device is gone, the next call says so
+            // A second without the render event: is the device gone?
+            if let Err(e) = s.render.GetCurrentPadding() {
+                break Err(format!("output: {e}"));
+            }
+            continue;
         }
         let now_ms = started.elapsed().as_millis() as u64;
         let gap_ms = last_wake.elapsed().as_secs_f64() * 1000.0;

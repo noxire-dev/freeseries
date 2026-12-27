@@ -68,6 +68,12 @@ impl Leveller {
             let gain = 10f32.powf(move_db(10.0 * (self.power + 1e-12).log10(), self.amount) / 20.0);
             frame.iter_mut().for_each(|x| *x *= gain);
         }
+        // As in `eq::Curve::settle`: what is left after a long silence only costs time, and a NaN would stay for ever.
+        for v in self.bass.iter_mut().chain([&mut self.power]) {
+            if !(v.is_finite() && v.abs() > 1e-20) {
+                *v = 0.0;
+            }
+        }
     }
 }
 

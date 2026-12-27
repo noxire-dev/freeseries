@@ -46,9 +46,9 @@ impl Band {
         let w0 = 2.0 * PI * hz / rate;
         let alpha = w0.sin() / (2.0 * Q);
         let a0 = 1.0 + alpha;
-        // Uniform noise in [-1, 1] has power 1/3 across 0..rate/2; the band keeps its noise-equivalent
-        // bandwidth, (pi/2)(hz/Q), of that.
-        let kept = (PI / 2.0 * hz / Q / (rate / 2.0)).min(1.0) / 3.0;
+        // Uniform noise in [-1, 1] has power 1/3 across 0..rate/2; this is the share of it this very filter lets through.
+        // (The textbook bandwidth, (pi/2)(hz/Q), is the analog one: 2.3 dB off at 10 kHz.)
+        let kept = alpha / a0 / 3.0;
         Band {
             b: [alpha / a0, 0.0, -alpha / a0],
             a: [-2.0 * w0.cos() / a0, (1.0 - alpha) / a0],
@@ -145,6 +145,17 @@ mod tests {
         assert!(mono[at(0.6)].abs() < 1e-6 && mono[at(1.5)].abs() < 1e-6, "silent between bursts");
         assert!(mono[0].abs() < 1e-3, "fades in");
         assert!(out.chunks_exact(2).all(|f| f[0] == f[1]), "same on both ears");
+
+        // Treble is as loud as bass for the same number.
+        for hz in [250.0, 1000.0, 6300.0, 10_000.0] {
+            let (mut band, mut rng) = (Band::new(hz, -30.0, rate), 1u32);
+            let out: Vec<f32> = (0..480_000).map(|_| {
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                band.next(rng as f32 / u32::MAX as f32 * 2.0 - 1.0)
+            }).collect();
+            let level = rms_db(&out[4800..]);
+            assert!((level + 30.0).abs() < 0.4, "{hz} Hz: {level:.2}");
+        }
 
         let loud = Probe::new(Tone { hz: 1000.0, db: 0.0, reference_db: 6.0 }, rate);
         assert_eq!((loud.tone.db, loud.tone.reference_db), (MAX_DB, MAX_DB), "clamped to the ceiling");

@@ -15,6 +15,7 @@ pub const F_MIN: f32 = 20.0;
 pub const F_MAX: f32 = 20_000.0;
 
 /// The most recent `FFT_SIZE` mono samples.
+#[derive(Clone)]
 pub struct Tap {
     ring: Vec<f32>,
     next: usize,

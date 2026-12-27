@@ -7,6 +7,16 @@ use crate::level::Leveller;
 use crate::voice::{self, CallCleaner};
 use std::sync::Arc;
 
+/// One captured frame on an output with `out_ch` channels. Left and right stay left and right: a 5.1 or 7.1 output keeps
+/// quiet on the speakers there is nothing for, and a mono one (a headset in a call) gets both sides.
+pub fn fit(frame: &[f32], out_ch: usize) -> impl Iterator<Item = f32> + '_ {
+    (0..out_ch).map(move |ch| match frame {
+        [one] => if ch < 2 { *one } else { 0.0 },
+        [left, right, ..] if out_ch == 1 => (left + right) / 2.0,
+        _ => frame.get(ch).copied().unwrap_or(0.0),
+    })
+}
+
 pub struct Strip {
     settings: Arc<ChannelDsp>,
     rate: f32,
@@ -39,10 +49,8 @@ impl Strip {
         if analysing {
             self.settings.tap(false, packet, self.channels, self.rate);
         }
-        if !dsp.bypassed() {
-            self.eq.follow_loud(dsp.loud());
-            self.eq.process(packet);
-        }
+        self.eq.follow(!dsp.bypassed(), dsp.loud());
+        self.eq.process(packet);
         if analysing {
             self.settings.tap(true, packet, self.channels, self.rate);
         }
@@ -70,10 +78,8 @@ impl Master {
             self.eq.retune(&preset);
         }
         let bypassed = dsp.bypassed();
-        if !bypassed {
-            self.eq.follow_loud(dsp.loud());
-            self.eq.process(mix);
-        }
+        self.eq.follow(!bypassed, dsp.loud());
+        self.eq.process(mix);
         self.limiter.process(mix, self.channels, if bypassed { 1.0 } else { CEILING });
         dsp.meter.feed(mix);
         dsp.tap(mix, self.channels, self.rate);
@@ -125,6 +131,15 @@ mod tests {
             strip.process(&mut out, &dsp, false);
         }
         assert!(out[500].abs() < sound[500].abs() * 0.7, "evening out is not the EQ: {} against {}", out[500], sound[500]);
+    }
+
+    #[test]
+    fn stereo_stays_in_front_and_mono_hears_both_sides() {
+        let on = |frame: &[f32], out| fit(frame, out).collect::<Vec<_>>();
+        assert_eq!(on(&[0.25, -0.5], 6), [0.25, -0.5, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(on(&[0.25, -0.5], 1), [-0.125]);
+        assert_eq!(on(&[0.25, -0.5], 2), [0.25, -0.5]);
+        assert_eq!(on(&[0.25], 2), [0.25, 0.25]);
     }
 
     #[test]

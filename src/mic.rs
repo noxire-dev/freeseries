@@ -7,7 +7,7 @@
 
 use crate::engine::{DeviceInfo, PeakMeter, PresetCell};
 use crate::eq::{self, Eq};
-use crate::native::{at_rate, device, enumerator, format_of, CAPTURE_BUFFER_HNS, ID_PREFIX};
+use crate::native::{at_rate, device, enumerator, format_of, id_of, CAPTURE_BUFFER_HNS, ID_PREFIX};
 use crate::spectrum::Tap;
 use crate::wasapi::{join_pro_audio, Feed, Tuning};
 use crate::level::Leveller;
@@ -120,7 +120,7 @@ pub fn mics() -> Result<Vec<DeviceInfo>, String> {
         let mut found = Vec::new();
         for i in 0..all.GetCount().map_err(|e| e.to_string())? {
             let d = all.Item(i).map_err(|e| e.to_string())?;
-            let id = d.GetId().map_err(|e| e.to_string())?.to_string().map_err(|e| e.to_string())?;
+            let id = id_of(&d)?;
             let name = d.OpenPropertyStore(STGM_READ).and_then(|s| s.GetValue(&PKEY_Device_FriendlyName)).map(|v| v.to_string()).unwrap_or_default();
             let Ok(client) = d.Activate::<IAudioClient>(CLSCTX_ALL, None) else { continue };
             let Ok((format, _)) = format_of(&client) else { continue };
@@ -172,6 +172,8 @@ struct Running {
     out_ch: usize,
     rate: u32,
     monitor: Option<Monitor>,
+    /// The output it plays on, to come back to.
+    monitor_id: Option<String>,
     /// The cable's other end, the microphone apps record from.
     virtual_mic: Option<IAudioEndpointVolume>,
 }
@@ -205,28 +207,41 @@ struct Monitor {
     size: u32,
 }
 
+/// Whether Windows would open this microphone now. Nothing is recorded.
+pub fn opens(id: &str) -> bool {
+    unsafe { open_source(id).is_ok() }
+}
+
+/// The microphone, set up and not started. What goes wrong here starts with "mic: ": another microphone may work.
+unsafe fn open_source(from: &str) -> Result<(IAudioClient, crate::native::Format), String> {
+    let wrong = |e: String| format!("mic: {e}");
+    let source = device(from).map_err(wrong)?;
+    let capture: IAudioClient = source.Activate(CLSCTX_ALL, None).map_err(|e| wrong(e.to_string()))?;
+    let (input, in_format) = format_of(&capture).map_err(wrong)?;
+    // An output as the source: capture its loopback (the delay measurement plays a click into one).
+    let flow = source.cast::<IMMEndpoint>().and_then(|e| e.GetDataFlow()).map_err(|e| wrong(e.to_string()))?;
+    // RNNoise wants 48 kHz: Windows converts a mic that runs at another rate.
+    let flags = if flow == eRender { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 } | at_rate(&in_format, RNNOISE_RATE);
+    capture.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, CAPTURE_BUFFER_HNS, 0, in_format.0, None).map_err(|e| wrong(e.to_string()))?;
+    Ok((capture, input))
+}
+
 unsafe fn open(from: &str, into: &str, monitor: Option<&str>) -> Result<Running, String> {
-    let source = device(from)?;
-    let capture: IAudioClient = source.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
-    let (input, in_format) = format_of(&capture)?;
+    let (capture, input) = open_source(from)?;
     let cable = device(into)?;
     let render: IAudioClient = cable.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
     let virtual_mic = virtual_mic(&cable);
     let (output, out_format) = format_of(&render)?;
-    // RNNoise wants 48 kHz: Windows converts a mic or cable that runs at another rate.
-    let (convert_in, convert_out) = (at_rate(in_format, RNNOISE_RATE), at_rate(out_format, RNNOISE_RATE));
-    // An output as the source: capture its loopback (the delay measurement plays a click into one).
-    let flow = source.cast::<IMMEndpoint>().and_then(|e| e.GetDataFlow()).map_err(|e| e.to_string())?;
-    let flags = if flow == eRender { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 } | convert_in;
-    capture.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, CAPTURE_BUFFER_HNS, 0, in_format, None).map_err(|e| format!("mic: {e}"))?;
+    let convert_out = at_rate(&out_format, RNNOISE_RATE); // a cable that runs at another rate
     let reader: IAudioCaptureClient = capture.GetService().map_err(|e| e.to_string())?;
     // 40 ms of room: the default (22 ms on VB-CABLE) cannot hold the three periods `run` keeps ahead.
-    render.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | convert_out, CABLE_BUFFER_HNS, 0, out_format, None).map_err(|e| format!("cable: {e}"))?;
+    render.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | convert_out, CABLE_BUFFER_HNS, 0, out_format.0, None).map_err(|e| format!("cable: {e}"))?;
     let event = CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?;
     render.SetEventHandle(event).map_err(|e| e.to_string())?;
     let writer: IAudioRenderClient = render.GetService().map_err(|e| e.to_string())?;
     let out_size = render.GetBufferSize().map_err(|e| e.to_string())?;
     // No monitor is not an error: the voice still reaches the cable.
+    let monitor_id = monitor.map(String::from);
     let monitor = monitor.and_then(|id| match open_monitor(id) {
         Ok(m) => Some(m),
         Err(e) => {
@@ -237,21 +252,21 @@ unsafe fn open(from: &str, into: &str, monitor: Option<&str>) -> Result<Running,
     capture.Start().map_err(|e| e.to_string())?;
     render.Start().map_err(|e| e.to_string())?;
     log::info!("mic: {} ch at {} Hz -> cable {} ch, {} ms of mic room, {} ms of cable room{}", input.channels, input.rate, output.channels, capture.GetBufferSize().map_or(0, |f| f * 1000 / RNNOISE_RATE), out_size * 1000 / RNNOISE_RATE, if monitor.is_some() { ", played back" } else { "" });
-    Ok(Running { capture, reader, in_ch: input.channels, render, writer, event, out_size, out_ch: output.channels, rate: RNNOISE_RATE, monitor, virtual_mic })
+    Ok(Running { capture, reader, in_ch: input.channels, render, writer, event, out_size, out_ch: output.channels, rate: RNNOISE_RATE, monitor, monitor_id, virtual_mic })
 }
 
 unsafe fn open_monitor(id: &str) -> Result<Monitor, String> {
     let client: IAudioClient = device(id)?.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
     let (info, format) = format_of(&client)?;
-    let convert = at_rate(format, RNNOISE_RATE);
-    client.Initialize(AUDCLNT_SHAREMODE_SHARED, convert, MONITOR_BUFFER_HNS, 0, format, None).map_err(|e| e.to_string())?;
+    let convert = at_rate(&format, RNNOISE_RATE);
+    client.Initialize(AUDCLNT_SHAREMODE_SHARED, convert, MONITOR_BUFFER_HNS, 0, format.0, None).map_err(|e| e.to_string())?;
     let writer: IAudioRenderClient = client.GetService().map_err(|e| e.to_string())?;
     let size = client.GetBufferSize().map_err(|e| e.to_string())?;
     client.Start().map_err(|e| e.to_string())?;
     Ok(Monitor { client, writer, ch: info.channels, size })
 }
 
-unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), String> {
+unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), String> {
     join_pro_audio();
     let started = Instant::now();
     let ms = |n: usize| s.rate as usize * s.out_ch * n / 1000;
@@ -277,6 +292,8 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
     // one to the other without changing the sum (2026-11-13: the feed eased that "excess" out of the
     // queue on its own, the cable came up 10 ms short, the mic was stretched back, every 10-30 s).
     let mut least_lead = usize::MAX;
+    let mut most_lead = 0usize; // and the most: one wake without a packet is not a second of being short
+    let mut input = Input::default();
     let mut pending: Vec<f32> = Vec::with_capacity(FRAME * 4); // mono, waiting for a whole RNNoise frame
     let mut cleaner = Cleaner::default();
     let mut gate = Gate::default();
@@ -296,6 +313,9 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
             break Ok(());
         }
         if WaitForSingleObject(s.event, 1000) != WAIT_OBJECT_0 {
+            if let Err(e) = s.render.GetCurrentPadding() {
+                break Err(format!("cable: {e}"));
+            }
             continue;
         }
         let now_ms = started.elapsed().as_millis() as u64;
@@ -317,7 +337,8 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
                 skipped += 1;
             }
             let samples = std::slice::from_raw_parts(data as *const f32, got as usize * s.in_ch);
-            pending.extend(samples.chunks_exact(s.in_ch).map(|f| if silent { 0.0 } else { f[0] }));
+            let ch = if silent { 0 } else { input.pick(samples, s.in_ch, s.rate as usize) };
+            pending.extend(samples.chunks_exact(s.in_ch).map(|f| if silent { 0.0 } else { f[ch] }));
             if let Err(e) = s.reader.ReleaseBuffer(got) {
                 break 'session Err(format!("mic: {e}"));
             }
@@ -390,10 +411,11 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
         let second_over = played >= window;
         feed.mix_into(data, now_ms, false, &tuning); // the lead is steered here, not by the feed's own look at its queue
         let left = queue.lock().unwrap().len() / s.out_ch;
-        least_lead = least_lead.min((padding + space) as usize + left);
+        let lead = (padding + space) as usize + left;
+        (least_lead, most_lead) = (least_lead.min(lead), most_lead.max(lead));
         if second_over {
             played = 0;
-            match steer(least_lead, ahead as usize, tuning.slack / s.out_ch, period) {
+            match steer(least_lead, most_lead, ahead as usize, tuning.slack / s.out_ch, period) {
                 Steer::Stretch(n) => {
                     log::info!("mic: {} ms short of three periods all second: stretching the mic over it", n * 1000 / s.rate as usize);
                     feed.ease_by(-(n as isize));
@@ -406,7 +428,11 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
                 }
                 Steer::Hold => {}
             }
-            least_lead = usize::MAX;
+            (least_lead, most_lead) = (usize::MAX, 0);
+            // Headphones that dropped off USB for a moment are listened on again.
+            if s.monitor.is_none() {
+                s.monitor = s.monitor_id.as_deref().and_then(|id| open_monitor(id).ok());
+            }
             if s.virtual_mic.as_ref().is_some_and(|v| hold_at_unity(v)) && !said_level {
                 log::warn!("mic: something turned the virtual mic down in Windows (Discord's automatic gain control does); put back to 100 %, said once");
                 said_level = true;
@@ -419,8 +445,9 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
         if let Err(e) = s.writer.ReleaseBuffer(space, 0) {
             break Err(format!("cable: {e}"));
         }
-        if let Some(m) = &s.monitor {
-            play_back(m, &mut monitor_q);
+        if s.monitor.as_ref().is_some_and(|m| !play_back(m, &mut monitor_q)) {
+            s.monitor = None;
+            monitor_q.clear();
         }
     };
     if let Some(m) = &s.monitor {
@@ -434,9 +461,9 @@ unsafe fn run(s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), 
 
 /// Writes what the monitor has room for, keeping its buffer MONITOR_AHEAD at most. The monitor runs
 /// on its own clock: when it is slower, voice piles up and is dropped (ponytail: a drop every few
-/// minutes instead of a resampler); when faster, a wake without voice leaves a short gap.
-unsafe fn play_back(m: &Monitor, voice: &mut Vec<f32>) {
-    let Ok(padding) = m.client.GetCurrentPadding() else { return };
+/// minutes instead of a resampler); when faster, a wake without voice leaves a short gap. False: the device is gone.
+unsafe fn play_back(m: &Monitor, voice: &mut Vec<f32>) -> bool {
+    let Ok(padding) = m.client.GetCurrentPadding() else { return false };
     let n = ((m.size - padding).min(MONITOR_AHEAD.saturating_sub(padding)) as usize).min(voice.len());
     if n > 0 {
         if let Ok(buffer) = m.writer.GetBuffer(n as u32) {
@@ -450,6 +477,32 @@ unsafe fn play_back(m: &Monitor, voice: &mut Vec<f32>) {
     }
     if voice.len() > MONITOR_DROP {
         voice.clear();
+    }
+    true
+}
+
+/// Which input of an audio interface the voice is on: the first, unless nothing has come from it for a second while
+/// something does from another. People plug their microphone into input 2 as well.
+#[derive(Default)]
+struct Input {
+    at: usize,
+    quiet: usize,
+}
+
+impl Input {
+    fn pick(&mut self, samples: &[f32], channels: usize, rate: usize) -> usize {
+        let peak = |ch: usize| samples.iter().skip(ch).step_by(channels).fold(0f32, |m, x| m.max(x.abs()));
+        if peak(0) > 0.001 {
+            *self = Input::default();
+        } else {
+            self.quiet += samples.len() / channels;
+            if self.quiet > rate {
+                if let Some(other) = (1..channels).find(|&ch| peak(ch) > 0.003) {
+                    self.at = other;
+                }
+            }
+        }
+        self.at
     }
 }
 
@@ -465,10 +518,10 @@ enum Steer {
     Cut(usize),
 }
 
-/// What to do with the least lead (cable buffer plus queue, frames) seen over a second.
-fn steer(least_lead: usize, ahead: usize, slack: usize, period: usize) -> Steer {
-    if least_lead + slack < ahead {
-        Steer::Stretch(ahead - least_lead)
+/// What to do with the least and the most lead (cable buffer plus queue, frames) seen over a second.
+fn steer(least_lead: usize, most_lead: usize, ahead: usize, slack: usize, period: usize) -> Steer {
+    if most_lead + slack < ahead {
+        Steer::Stretch(ahead - most_lead)
     } else if least_lead > ahead + 3 * period {
         Steer::Cut(least_lead - ahead)
     } else if least_lead > ahead + slack {
@@ -483,12 +536,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_mic_on_the_second_input_is_found_and_the_first_one_wins() {
+        let mut input = Input::default();
+        let second: Vec<f32> = [0.0, 0.1].repeat(480);
+        for _ in 0..100 {
+            assert_eq!(input.pick(&second, 2, 48000), 0, "a pause on the first is not enough");
+        }
+        assert_eq!(input.pick(&second, 2, 48000), 1);
+        assert_eq!(input.pick(&[0.0; 960], 2, 48000), 1, "and it stays there between words");
+        assert_eq!(input.pick(&[0.1; 960], 2, 48000), 0);
+        assert_eq!(input.pick(&[0.0; 480], 1, 48000), 0);
+    }
+
+    #[test]
     fn the_lead_is_steered_from_one_number() {
         let (ahead, slack, period) = (1440, 96, 480);
-        assert_eq!(steer(1440, ahead, slack, period), Steer::Hold);
-        assert_eq!(steer(1400, ahead, slack, period), Steer::Hold, "inside the slack");
-        assert_eq!(steer(960, ahead, slack, period), Steer::Stretch(480), "a period short all second");
-        assert_eq!(steer(1920, ahead, slack, period), Steer::Ease(480), "a period extra all second");
-        assert_eq!(steer(1440 + 10_000, ahead, slack, period), Steer::Cut(10_000), "a backlog is cut, not played 2 % fast for seconds");
+        assert_eq!(steer(1440, 1440, ahead, slack, period), Steer::Hold);
+        assert_eq!(steer(1400, 1440, ahead, slack, period), Steer::Hold, "inside the slack");
+        assert_eq!(steer(960, 1440, ahead, slack, period), Steer::Hold, "one wake without a packet");
+        assert_eq!(steer(960, 960, ahead, slack, period), Steer::Stretch(480), "a period short all second");
+        assert_eq!(steer(1920, 1920, ahead, slack, period), Steer::Ease(480), "a period extra all second");
+        assert_eq!(steer(1440 + 10_000, 1440 + 10_000, ahead, slack, period), Steer::Cut(10_000), "a backlog is cut, not played 2 % fast for seconds");
     }
 }

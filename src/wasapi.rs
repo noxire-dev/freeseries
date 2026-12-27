@@ -318,6 +318,7 @@ fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Resul
         let channel: Arc<ChannelDsp> = dsp.channel(&source.channel);
         let mut strip = Strip::new(channel.clone(), rate as u32, out_ch);
         let mut scratch: Vec<f32> = Vec::new();
+        let mut heard = channel.volume();
         let shared = dsp.clone();
         let capture = from.build_input_stream(
             in_cfg.config(),
@@ -331,14 +332,13 @@ fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Resul
                 last_packet_ms.store(now, Relaxed);
                 scratch.clear();
                 for frame in data.chunks_exact(in_ch) {
-                    // ponytail: channel mismatch keeps front L/R only; fine while the source is a
-                    // spatial-sound endpoint, which always hands us binaural stereo.
-                    scratch.extend((0..out_ch).map(|c| frame[c.min(in_ch - 1)]));
+                    scratch.extend(crate::strip::fit(frame, out_ch));
                 }
                 strip.process(&mut scratch, &shared, waking);
                 let volume = channel.volume();
-                if volume != 1.0 {
-                    scratch.iter_mut().for_each(|s| *s *= volume);
+                if volume != 1.0 || heard != 1.0 {
+                    crate::native::ramp(&mut scratch, out_ch, heard, volume);
+                    heard = volume;
                 }
                 channel.meter.feed(&scratch);
                 let mut q = queue.lock().unwrap();

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +82,13 @@ pub enum Status {
     Running { output: String },
     /// A plan is set but nothing is playing; holds the last error. Retried every `Timing::retry`.
     Reconnecting { error: String },
+}
+
+/// An output that Windows lists but won't open, while a less preferred one plays.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Refused {
+    pub name: String,
+    pub error: String,
 }
 
 /// The audio I/O boundary. The real one is `wasapi::Wasapi`; tests use a fake.
@@ -326,7 +333,11 @@ impl Dsp {
 
     /// dBFS per log-spaced band of what is playing, or `None` while the analyser is off.
     pub fn spectrum(&self, bands: usize) -> Option<Vec<f32>> {
-        self.analysing.load(Relaxed).then(|| self.tap.lock().unwrap().spectrum(bands))
+        if !self.analysing.load(Relaxed) {
+            return None;
+        }
+        let tap = self.tap.lock().unwrap().clone(); // the audio thread skips what arrives while this is locked
+        Some(tap.spectrum(bands))
     }
 
     /// One channel's spectrum before or after its own EQ. `None` while the analyser is off or the
@@ -337,8 +348,8 @@ impl Dsp {
         }
         let channel = self.channels.lock().unwrap().get(id)?.clone();
         let tap = if after_eq { &channel.after } else { &channel.before };
-        let spectrum = tap.lock().unwrap().spectrum(bands);
-        Some(spectrum)
+        let tap = tap.lock().unwrap().clone();
+        Some(tap.spectrum(bands))
     }
 }
 
@@ -353,6 +364,7 @@ pub struct Engine {
     cmd: mpsc::Sender<Cmd>,
     pub dsp: Arc<Dsp>,
     status: Arc<Mutex<Status>>,
+    refused: Arc<Mutex<HashMap<String, Refused>>>,
 }
 
 impl Engine {
@@ -364,7 +376,8 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         let dsp = Arc::new(Dsp::default());
         let status = Arc::new(Mutex::new(Status::Stopped));
-        let engine = Engine { cmd: tx.clone(), dsp: dsp.clone(), status: status.clone() };
+        let refused = Arc::new(Mutex::new(HashMap::new()));
+        let engine = Engine { cmd: tx.clone(), dsp: dsp.clone(), status: status.clone(), refused: refused.clone() };
 
         std::thread::spawn(move || {
             let mut plan: Option<Plan> = None;
@@ -377,6 +390,8 @@ impl Engine {
             let (mut generation, mut live) = (0u64, 0u64);
             // The output whose session just died, and how many more times it is tried before the others.
             let mut again: Option<(String, u32)> = None;
+            // When an output that didn't open is tried again while another one plays, and the wait after that.
+            let mut later: HashMap<String, (Instant, Duration)> = HashMap::new();
             loop {
                 let wait = match (&plan, &session) {
                     (None, _) => None,
@@ -399,6 +414,10 @@ impl Engine {
                     Some(Cmd::Plan(new)) => {
                         if new.as_ref().map(sources) != plan.as_ref().map(sources) {
                             session = None; // other virtual devices: nothing of the old session survives
+                        }
+                        let order = |p: &Option<Plan>| p.as_ref().map(|p| p.outputs.iter().map(|o| o.id.clone()).collect::<Vec<_>>());
+                        if order(&new) != order(&plan) {
+                            later.clear(); // the user picked an output: that is worth a try now
                         }
                         plan = new;
                         if let Some(p) = &plan {
@@ -437,6 +456,7 @@ impl Engine {
                 }
                 let Some(p) = &plan else {
                     session = None;
+                    refused.lock().unwrap().clear();
                     set_status(&status, Status::Stopped);
                     continue;
                 };
@@ -447,11 +467,15 @@ impl Engine {
                 if session.as_ref().is_some_and(|(_, active)| !usable.iter().any(|o| &o.id == active)) {
                     session = None; // the playing output went away or was switched off
                 }
+                later.retain(|id, _| usable.iter().any(|o| &o.id == id)); // unplugged and back is a new start
                 again = again.filter(|(on, _)| session.is_none() && usable.iter().any(|o| &o.id == on));
                 let mut error = "none of your outputs is available".to_string();
-                for output in usable {
+                for output in &usable {
                     if session.as_ref().is_some_and(|(_, active)| active == &output.id) {
                         break; // already on the best output that opens
+                    }
+                    if session.is_some() && later.get(&output.id).is_some_and(|(at, _)| Instant::now() < *at) {
+                        continue;
                     }
                     // Open the better output before letting go of the current one, so a failed
                     // attempt costs nothing.
@@ -460,14 +484,24 @@ impl Engine {
                     let on_lost = Box::new(move || drop(tx.send(Cmd::Lost(g))));
                     match backend.open(&Mix { sources: sources(p), to: output.id.clone() }, dsp.clone(), on_lost) {
                         Ok(s) => {
-                            // Only now: a failed attempt must not touch the EQ of what is playing.
+                            session = Some((s, output.id.clone())); // ends the old one
+                            // Only now: a failed attempt must not touch the EQ of what is playing, and the old session
+                            // must not be there any more to take the change for itself.
                             dsp.eq.set(output.preset.clone());
-                            session = Some((s, output.id.clone()));
                             live = g;
                             again = None;
                             break;
                         }
                         Err(e) => {
+                            let mut refused = refused.lock().unwrap();
+                            if refused.get(&output.id).is_none_or(|r| r.error != e) {
+                                let name = present.iter().find(|d| d.id == output.id).map_or(String::new(), |d| d.name.clone());
+                                log::warn!("{name} doesn't open: {e} (said once)");
+                                refused.insert(output.id.clone(), Refused { name, error: e.clone() });
+                            }
+                            // Every attempt opens a device that is in trouble, so they thin out while something else plays.
+                            let wait = later.get(&output.id).map_or(timing.watch, |(_, wait)| (*wait * 2).min(timing.watch * 15));
+                            later.insert(output.id.clone(), (Instant::now() + wait, wait));
                             error = e;
                             if again.as_ref().is_some_and(|(on, _)| on == &output.id) {
                                 again = again.filter(|(_, left)| *left > 1).map(|(on, left)| (on, left - 1));
@@ -478,6 +512,11 @@ impl Engine {
                         }
                     }
                 }
+                // What is still wrong: outputs the user likes better than the one that plays.
+                let better = usable.iter().take_while(|o| session.as_ref().is_none_or(|(_, active)| active != &o.id));
+                let better: Vec<&String> = better.map(|o| &o.id).collect();
+                refused.lock().unwrap().retain(|id, _| better.contains(&id));
+                later.retain(|id, _| better.contains(&id));
                 if again.is_some() && session.is_none() {
                     continue; // over in a moment: not worth a "Reconnecting" that comes and goes
                 }
@@ -505,6 +544,11 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
+    }
+
+    /// The outputs that should be playing instead of the one that does, by id, and why they don't.
+    pub fn refused(&self) -> HashMap<String, Refused> {
+        self.refused.lock().unwrap().clone()
     }
 }
 
@@ -546,7 +590,6 @@ mod tests {
         assert_eq!(dsp.levels()["chat"], 0.0, "reading a meter starts it over");
     }
     use std::collections::{HashSet, VecDeque};
-    use std::time::Instant;
 
     type Lost = Box<dyn Fn() + Send + Sync>;
 
@@ -666,6 +709,44 @@ mod tests {
         wait_for("the monitor", || engine.status() == running("monitor"));
     }
 
+    /// The headset stood in Windows' list and refused to open for hours; the app played on the monitor and said nothing
+    /// (2026-12-27).
+    #[test]
+    fn an_output_that_refuses_is_named_and_not_hammered() {
+        struct Refusing(Fake, Arc<AtomicU32>, Arc<AtomicBool>);
+        impl AudioBackend for Refusing {
+            type Session = ();
+            fn outputs(&self) -> Result<Vec<DeviceInfo>, String> {
+                self.0.outputs()
+            }
+            fn open(&self, mix: &Mix, dsp: Arc<Dsp>, on_lost: Lost) -> Result<(), String> {
+                if mix.to == "headset" {
+                    self.1.fetch_add(1, Relaxed);
+                    if self.2.load(Relaxed) {
+                        return Err("0x887C003A".into());
+                    }
+                }
+                self.0.open(mix, dsp, on_lost)
+            }
+        }
+        let (fake, tries, stuck) = (Fake::default(), Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(true)));
+        let engine = Engine::start_with(Refusing(fake.clone(), tries.clone(), stuck.clone()), fake.clone(), FAST);
+        engine.set_plan(Some(plan()));
+        wait_for("the monitor", || engine.status() == running("monitor"));
+        assert_eq!(engine.refused().get("headset"), Some(&Refused { name: "headset".into(), error: "0x887C003A".into() }));
+
+        std::thread::sleep(Duration::from_millis(300)); // room for 30 looks; at 10, 20, 40, 80 and 150 ms apart it is 4
+        assert!(tries.load(Relaxed) <= 6, "tried {} times", tries.load(Relaxed));
+
+        // Picked by hand it is tried at once, and once it opens nothing is wrong any more.
+        stuck.store(false, Relaxed);
+        let mut only = plan();
+        only.outputs.truncate(1);
+        engine.set_plan(Some(only));
+        wait_for("the headset", || engine.status() == running("headset"));
+        assert!(engine.refused().is_empty());
+    }
+
     #[test]
     fn channels_are_mixed_and_their_settings_apply_without_a_reopen() {
         let fake = Fake::default();
@@ -732,5 +813,52 @@ mod tests {
         let before = fake.opened.lock().unwrap().len();
         (fake.opened.lock().unwrap()[before - 1].1)();
         wait_for("a new session after the loss", || fake.opened.lock().unwrap().len() > before);
+    }
+
+    /// Two outputs that play at the same time for a moment: the old session used to take the new output's EQ for itself,
+    /// and the headset went on with the monitor's correction (2026-12-27).
+    #[test]
+    fn a_new_output_gets_its_own_eq_while_the_old_one_still_plays() {
+        struct Ticking(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+        impl Drop for Ticking {
+            fn drop(&mut self) {
+                self.0.store(true, Relaxed);
+                self.1.take().unwrap().join().unwrap();
+            }
+        }
+        #[derive(Clone)]
+        struct Live(Fake, Arc<Mutex<HashMap<String, Preset>>>);
+        impl AudioBackend for Live {
+            type Session = Ticking;
+            fn outputs(&self) -> Result<Vec<DeviceInfo>, String> {
+                self.0.outputs()
+            }
+            fn open(&self, mix: &Mix, dsp: Arc<Dsp>, _: Lost) -> Result<Ticking, String> {
+                let (stop, playing, to) = (Arc::new(AtomicBool::new(false)), self.1.clone(), mix.to.clone());
+                playing.lock().unwrap().insert(to.clone(), dsp.eq.get());
+                let stopping = stop.clone();
+                let thread = std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(5)); // a new device takes a moment to ask for sound
+                    while !stopping.load(Relaxed) {
+                        std::thread::sleep(Duration::from_millis(1)); // waits for its device, then plays, whatever happened meanwhile
+                        if let Some(preset) = dsp.eq.take_changed() {
+                            playing.lock().unwrap().insert(to.clone(), preset);
+                        }
+                    }
+                });
+                Ok(Ticking(stop, Some(thread)))
+            }
+        }
+        let live = Live(Fake::default(), Arc::default());
+        let engine = Engine::start_with(live.clone(), live.0.clone(), FAST);
+        engine.set_plan(Some(plan()));
+        wait_for("headset", || engine.status() == running("headset"));
+        for _ in 0..10 {
+            live.0.off.lock().unwrap().insert("headset".into());
+            wait_for("monitor", || engine.status() == running("monitor"));
+            live.0.off.lock().unwrap().clear();
+            wait_for("headset", || engine.status() == running("headset"));
+            wait_for("the headset's own EQ", || live.1.lock().unwrap()["headset"] == preset(1.0));
+        }
     }
 }
