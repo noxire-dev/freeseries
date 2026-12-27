@@ -20,6 +20,10 @@ Preconditions: fresh profile.
 - `journeys setup`: the whole first start in the mock. The real one, driver included, runs in CI (`tools/fresh-pc`).
 - `journeys start`: clicks `Add` twice, then `Start`. Expect `button.status::Playing on`, the Mixer's Output strip, and the same status after `go /`.
 
+- `journeys setup-leave`: the page is left while the driver installs, and right after Start; Windows still ends up on FreeSeries.
+- `journeys stuck-only none-on`: the only output won't open, and none is on: the rail, Devices, no error codes, nothing moves.
+- `journeys hidden-polls`: Setup and Devices don't ask Windows anything while hidden.
+
 ## Gotchas
 
 - `button.link::Add` is always the first device still not added.

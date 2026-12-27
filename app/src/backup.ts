@@ -80,7 +80,7 @@ export function importSettings(file: string, now: Saved): Saved {
   if (typeof raw.version === "number" && raw.version > VERSION) throw new Error("That file is from a newer FreeSeries. Update this one first.");
   const read = readable(raw.settings);
   const bad = Object.entries(CHECKS).find(([key, check]) => !check(read?.[key as keyof Kept]));
-  if (!read || bad) throw new Error(`That file is damaged${bad && read ? ` (${bad[0]})` : ""}. Nothing was changed.`);
+  if (!read || bad) throw Object.assign(new Error("That file is damaged. Nothing was changed. Try another copy of it."), { part: bad?.[0] });
   const kept = Object.fromEntries(Object.keys(CHECKS).map((key) => [key, read[key as keyof Kept]])) as unknown as Kept;
   const { source, agent, agentToken, channelDevices } = now;
   return { ...kept, source, agent, agentToken, channelDevices, held: {}, outputHeld: {}, heldSpatial: {}, running: now.running && kept.outputs.length > 0, mic: { ...kept.mic, on: now.mic.on && kept.mic.list.length > 0 } };

@@ -181,18 +181,18 @@ struct Capture {
     /// Silence played into the channel's own device for as long as we capture it (see `keep_awake`).
     awake: Option<(IAudioClient, IAudioRenderClient, u32)>,
     /// The channel device's own volume and mute in Windows. Loopback hands us the sound before
-    /// Windows applies them, so muting "FreeSeries Main" or turning it down did nothing until we did.
+    /// Windows applies them, so muting "FreeSeries" or turning it down did nothing until we did.
     windows_volume: Option<WindowsVolume>,
     /// The gain last applied, ours and Windows' together, to ramp from on a change instead of clicking.
     heard: f32,
 }
 
-/// The gain Windows would apply for this endpoint: 0 when muted or at the bottom of the slider.
-unsafe fn windows_gain(v: &IAudioEndpointVolume) -> f32 {
+/// The gain Windows would apply for this endpoint: 0 when muted or at the bottom of the slider. `None`: it doesn't say.
+unsafe fn windows_gain(v: &IAudioEndpointVolume) -> Option<f32> {
     if v.GetMute().is_ok_and(|m| m.as_bool()) || v.GetMasterVolumeLevelScalar().is_ok_and(|s| s <= 0.0) {
-        return 0.0;
+        return Some(0.0);
     }
-    v.GetMasterVolumeLevel().map_or(1.0, |db| 10f32.powf(db / 20.0))
+    v.GetMasterVolumeLevel().ok().map(|db| 10f32.powf(db / 20.0))
 }
 
 /// Windows calls this, on a thread of its own, when someone moves the slider or mutes.
@@ -229,14 +229,14 @@ impl WindowsVolume {
                 None
             }
         };
-        let gain = windows_gain(&endpoint);
+        let gain = windows_gain(&endpoint).unwrap_or(1.0);
         WindowsVolume { endpoint, callback, changed, read_ms: 0, gain }
     }
 
     unsafe fn gain(&mut self, now_ms: u64) -> f32 {
         let every = if self.callback.is_some() { VOLUME_CHECK_MS } else { VOLUME_POLL_MS };
         if self.changed.swap(false, Relaxed) || now_ms.saturating_sub(self.read_ms) >= every {
-            (self.read_ms, self.gain) = (now_ms, windows_gain(&self.endpoint));
+            (self.read_ms, self.gain) = (now_ms, windows_gain(&self.endpoint).unwrap_or(self.gain));
         }
         self.gain
     }
@@ -293,11 +293,11 @@ struct Running {
     playback: Playback,
 }
 
-/// How often the endpoint's engine runs, in whole ms, and never less than `PERIOD_MS`.
-unsafe fn period_ms(client: &IAudioClient) -> usize {
+/// How often the endpoint's engine runs, in 100 ns units, and never less than `PERIOD_MS`.
+unsafe fn period_hns(client: &IAudioClient) -> usize {
     let mut hns = 0i64;
     let _ = client.GetDevicePeriod(Some(&mut hns), None);
-    (hns.max(0) as usize).div_ceil(10_000).max(PERIOD_MS)
+    (hns.max(0) as usize).max(PERIOD_MS * 10_000)
 }
 
 /// Whether to end a session whose output gave no sign for `seconds` although it reports no error: opening it
@@ -315,7 +315,8 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
     // Everything runs at the channels' rate (the virtual device's); the output is converted to it.
     let first = mix.sources.iter().find_map(|s| device(&s.from).ok()?.Activate::<IAudioClient>(CLSCTX_ALL, None).ok().and_then(|c| format_of(&c).ok()));
     let (rate, out_ch) = (first.map_or(out.rate, |(f, _)| f.rate), out.channels);
-    let mut period = period_ms(&render);
+    let out_period = period_hns(&render);
+    let mut period = out_period.div_ceil(10_000); // whole ms
 
     // The output before the channels: one that refuses costs the session that is playing nothing.
     let convert = at_rate(&out_format, rate);
@@ -355,7 +356,7 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
         }
         let reader: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
         let channel = dsp.channel(&source.channel);
-        period = period.max(period_ms(&client));
+        period = period.max(period_hns(&client).div_ceil(10_000));
         let awake = keep_awake(&from).map_err(|e| log::warn!("channel {}: not kept awake, a sound starting on it may stall audio: {e}", source.channel)).ok();
         let windows_volume = from.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).map_err(|e| log::warn!("channel {}: Windows' volume for it is not followed: {e}", source.channel)).ok();
         let windows_volume = windows_volume.map(|v| WindowsVolume::follow(v));
@@ -385,7 +386,7 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
     let writer: IAudioRenderClient = render.GetService().map_err(|e| e.to_string())?;
     let out_size = render.GetBufferSize().map_err(|e| e.to_string())?;
     let master = Master::new(dsp, rate, out_ch);
-    let playback = Playback::new(captures.len(), rate as usize, out_ch, period, out_size as usize);
+    let playback = Playback::new(captures.len(), rate as usize, out_ch, (rate as usize * out_period).div_ceil(10_000_000), period, out_size as usize);
     for c in &captures {
         c.client.Start().map_err(|e| e.to_string())?;
     }

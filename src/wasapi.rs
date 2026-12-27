@@ -300,8 +300,8 @@ pub(crate) struct Playback {
     pub(crate) lanes: Vec<Lane>,
     tuning: Tuning,
     lead: Cushion,
-    /// Frames: one device period, and a second.
-    period: usize,
+    /// Frames: what the output takes at a time, and a second.
+    pull: usize,
     second: usize,
     /// What the output held when the last wake was done with it, frames.
     in_hand: usize,
@@ -310,10 +310,11 @@ pub(crate) struct Playback {
 }
 
 impl Playback {
-    /// `period_ms`: the longest period of the devices involved. `size`: the frames the output has room for.
+    /// `pull`: the frames the output takes at a time. `period_ms`: the longest period of the devices involved, rounded
+    /// up. `size`: the frames the output has room for.
     /// One without room for the deepest lead can't be helped when we are late, so it keeps what every output
     /// had before: a cushion in the queue on top of its two periods.
-    pub(crate) fn new(lanes: usize, rate: usize, frame: usize, period_ms: usize, size: usize) -> Playback {
+    pub(crate) fn new(lanes: usize, rate: usize, frame: usize, pull: usize, period_ms: usize, size: usize) -> Playback {
         let per_ms = rate / 1000;
         let deepest = Self::deepest_ms(period_ms);
         let lead = if size >= deepest * per_ms { Self::lead_ms(period_ms) } else { 2 * period_ms + CUSHION_MS };
@@ -322,7 +323,7 @@ impl Playback {
             lanes: (0..lanes).map(|_| Lane { feed: feed(), cut_short: false, held: false, least: usize::MAX, most: 0, seconds_over: 0 }).collect(),
             tuning: Tuning { cushion: 0, slack: 2 * per_ms * frame, frame, per_ms: per_ms * frame },
             lead: Cushion::new(per_ms, lead, deepest),
-            period: rate * period_ms / 1000,
+            pull,
             second: rate,
             in_hand: 0,
             played: 0,
@@ -331,7 +332,9 @@ impl Playback {
     }
 
     fn lead_ms(period_ms: usize) -> usize {
-        2 * period_ms + LEAD_SPARE_MS
+        // A 44.1 kHz device has 10.16 ms. Next to others' 10 ms such periods never fall into step, and that takes more.
+        let uneven = if period_ms % 10 == 0 { 0 } else { 2 };
+        2 * period_ms + LEAD_SPARE_MS + uneven
     }
 
     /// The most it ever wants to keep in the output.
@@ -371,12 +374,13 @@ impl Playback {
             (l.least, l.most) = (l.least.min(have), l.most.max(have));
         }
         // The output ran out before we came. Not so when it was left with one period on purpose and this wake is on time.
-        let late = self.in_hand > self.period || gap_ms * self.second as f64 > 1500.0 * self.period as f64;
+        let late = self.in_hand > self.pull || gap_ms * self.second as f64 > 1500.0 * self.pull as f64;
         // With no more room in it, a deeper lead would be delay for nothing.
         self.dry += (ready != usize::MAX && padding == 0 && late && self.lead.depth < size) as u32;
         self.in_hand = padding; // `mix_into` adds to it
-        // About to run out: one period goes out without the channel that is late.
-        let wanted = self.lead.depth.saturating_sub(padding).min(ready).max(self.period.saturating_sub(padding));
+        // About to run out: what the output takes next goes out without the channel that is late. Not a frame more, or
+        // there is silence in it while the output still holds enough.
+        let wanted = self.lead.depth.saturating_sub(padding).min(ready).max(self.pull.saturating_sub(padding));
         wanted.min(size.saturating_sub(padding))
     }
 
@@ -584,7 +588,7 @@ mod playsim;
 
 #[cfg(test)]
 mod tests {
-    use super::playsim::{rows, simulate, Score, Way};
+    use super::playsim::{rows, simulate, Score, Way, LATE_BY_A_PERIOD};
     use super::*;
 
     /// The product's `Playback` against a copy of the loop it replaced (`Way::Before`), on made-up clocks,
@@ -599,22 +603,39 @@ mod tests {
         let rows = rows();
         std::thread::scope(|s| {
             // Four threads: live audio may be playing on this PC.
-            for some in rows.chunks(3) {
+            for some in rows.chunks(4) {
                 s.spawn(move || some.iter().for_each(|scene| {
                     let (before, now) = (run(Way::Before, scene), run(Way::Product { room_ms: 60 }, scene));
-                    assert!(now.holes <= before.holes, "{}: {} holes, it was {}", scene.name, now.holes, before.holes);
+                    let given_up = if scene.name == LATE_BY_A_PERIOD.name { 2 } else { 0 }; // for 12 ms less delay
+                    assert!(now.holes <= before.holes + given_up, "{}: {} holes, it was {}", scene.name, now.holes, before.holes);
                     assert_eq!(now.cuts, 0, "{}: nothing is ever cut", scene.name);
                     assert!(now.delay_ms() < before.delay_ms(), "{}: {:.1} ms of delay, it was {:.1}", scene.name, now.delay_ms(), before.delay_ms());
                     let refused = run(Way::Product { room_ms: 22 }, scene);
-                    assert!(refused.holes <= before.holes, "{}: {} holes on an output without the room, it was {}", scene.name, refused.holes, before.holes);
+                    assert!(refused.holes <= before.holes + given_up, "{}: {} holes on an output without the room, it was {}", scene.name, refused.holes, before.holes);
                 }));
+            }
+        });
+    }
+
+    /// Its 10.16 ms were rounded up to 11, so the output looked nearly empty when it wasn't, and got silence: a tick
+    /// every 7 minutes. Less than that and the two periods passing each other don't show it.
+    #[test]
+    fn a_44_khz_device_does_not_tick() {
+        std::thread::scope(|s| {
+            for part in 0..3 {
+                s.spawn(move || for scene in rows().iter().filter(|r| r.name.starts_with("44.1")) {
+                    for seed in (1..=9).filter(|n| n % 3 == part) {
+                        let score = simulate(Way::Product { room_ms: 60 }, scene, seed, 330);
+                        assert_eq!((score.holes, score.cuts), (0, 0), "{}, seed {seed}", scene.name);
+                    }
+                });
             }
         });
     }
 
     #[test]
     fn late_wakes_deepen_the_lead_once_a_second_and_the_end_of_a_sound_does_not() {
-        let mut p = Playback::new(1, 48_000, 1, 10, 48 * 60);
+        let mut p = Playback::new(1, 48_000, 1, 480, 10, 48 * 60);
         let (mut held, mut now) = (0usize, 0u64);
         // One wake `ms` after the last, with that much sound waiting, or none.
         let mut wake = |p: &mut Playback, ms: u64, sound: bool| {
@@ -644,12 +665,12 @@ mod tests {
         assert_eq!(lead(&p), 52);
         (0..6200).for_each(|_| wake(&mut p, 10, true));
         assert_eq!(lead(&p), 42, "a quiet minute takes one step back");
-        assert_eq!(Playback::new(1, 48_000, 1, 20, 48 * 90).lead.depth / 48, 42, "two of a slower device's periods");
+        assert_eq!(Playback::new(1, 48_000, 1, 960, 20, 48 * 90).lead.depth / 48, 42, "two of a slower device's periods");
     }
 
     #[test]
     fn a_sound_that_starts_while_the_output_is_low_waits_for_the_whole_lead() {
-        let mut p = Playback::new(2, 48_000, 1, 10, 48 * 60);
+        let mut p = Playback::new(2, 48_000, 1, 480, 10, 48 * 60);
         let (mut held, mut now) = (0usize, 0u64);
         let mut wake = |p: &mut Playback, packets: [usize; 2]| {
             now += 10;

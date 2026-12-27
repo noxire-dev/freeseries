@@ -25,7 +25,7 @@ export type Status = { state: "stopped" } | { state: "running"; output: string }
 export interface Snapshot {
   status: Status;
   bypass: boolean;
-  /** Outputs that should be playing and that Windows won't open, by id. */
+  /** Outputs that should be playing and that Windows won't open, or that stop as soon as they do, by id. */
   refused: Record<string, { name: string; error: string }>;
 }
 
@@ -223,7 +223,8 @@ export interface AutoEqApi {
   fetchPreset(entry: AutoEqEntry): Promise<string>;
 }
 
-export interface MicSnapshot { running: boolean; error: string | null }
+/** `error` is as Windows says it, for the log and the agent: the pages say `why` in words (`micProblem`). Null: it isn't failing. */
+export interface MicSnapshot { running: boolean; error: string | null; why: "refused" | "missing" | "cable" | null }
 
 /** The microphone path: a real mic, background noise removed, played into VB-CABLE, which apps see as a microphone. */
 export interface MicApi {
@@ -329,18 +330,24 @@ export async function tauriUpdates(): Promise<UpdateApi> {
   };
 }
 
-/** `?update` previews a newer version, `?offline` a check that fails. The download breaks off the first time. */
+/**
+ * `?update` previews a newer version, `?offline` a check that fails. The download breaks off the first time. With
+ * `?update&blocked` it arrives and the installer doesn't start, so the old version comes back.
+ */
 export function mockUpdates(): UpdateApi {
   let tries = 0;
   return {
     check: async () => {
       await wait(400);
       if (location.search.includes("offline")) throw new Error("error sending request for url (https://github.com/noxire-dev/freeseries/releases/latest/download/latest.json)");
-      return location.search.includes("update") ? "9.9.9" : null;
+      return location.search.includes("update") && !sessionStorage.getItem("version") ? "9.9.9" : null;
     },
     install: async (onProgress) => {
-      for (let part = 0; part <= 1; part += 0.1) (onProgress(part), await wait(120));
-      if (!tries++) throw new Error("connection closed before message completed");
+      const blocked = location.search.includes("blocked");
+      const breaks = !blocked && !tries++;
+      for (let part = 0; part <= (breaks ? 0.6 : 1); part += 0.1) (onProgress(part), await wait(120));
+      if (breaks) throw new Error("connection closed before message completed");
+      if (!blocked) sessionStorage.setItem("version", "9.9.9");
       location.reload();
       await wait(60_000);
     },
@@ -422,28 +429,40 @@ export async function tauriWindow(): Promise<WindowApi> {
 const preview = { installed: !location.search.includes("fresh"), isDefault: !location.search.includes("fresh"), media: location.search.includes("media"), chat: location.search.includes("chat"), lost: location.search.includes("lostname") };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** `window.failSetup("why")`: the next install fails with that. */
+let setupFails: string | null = null;
+(window as any).failSetup = (why: string) => (setupFails = why);
+const install = async () => {
+  await wait(1400);
+  const why = setupFails;
+  setupFails = null;
+  if (why) throw why;
+};
+
 export const mockSetup = (): SetupApi => ({
   installDevice: async () => {
-    await wait(1400);
+    await install();
     preview.installed = true;
     return ["driver installed", "endpoint: 'Speakers' -> 'FreeSeries'"];
   },
   nameDevice: async () => (preview.lost = false, ["endpoint: 'Speakers' -> 'FreeSeries'"]),
   addChannelDevice: async (channel) => {
-    await wait(1400);
+    await install();
     preview[channel] = true;
     return ["driver installed", `endpoint: 'Speakers' -> 'FreeSeries ${channel === "chat" ? "Chat" : "Media"}'`];
   },
   makeDefault: async () => void (preview.isDefault = true),
   openSoundSettings: async () => void wait(2500).then(() => (preview.isDefault = true)), // "the user" picks it
-  defaultOutput: async () => (preview.installed && preview.isDefault ? "wasapi:fx" : "wasapi:rtk"),
+  defaultOutput: async () => ((window as any).defaultAsked = ((window as any).defaultAsked ?? 0) + 1, preview.installed && preview.isDefault ? "wasapi:fx" : "wasapi:rtk"),
 });
 
 /** Browser preview: a fake engine with the devices of a typical setup. */
 export function mockEngine(): EngineApi {
   let state: Snapshot = { status: { state: "stopped" }, bypass: false, refused: {} };
   const stuck = location.search.includes("stuck"); // the headset is listed and won't open
+  const none = location.search.includes("none"); // everything picked is switched off
   const kinds: Record<string, Kind> = { PK: "peak", LSC: "lowShelf", LS: "lowShelf", HSC: "highShelf", HS: "highShelf" };
+  let picked: string[] = [];
   return {
     listOutputs: async () => [
       ...(preview.installed ? [{ id: "wasapi:fx", name: "FreeSeries (FxSound Audio Enhancer)", channels: 2, sampleRate: 48000, spatial: true }] : []),
@@ -453,9 +472,11 @@ export function mockEngine(): EngineApi {
       { id: "wasapi:rtk", name: "Speakers (Realtek(R) Audio)", channels: 2, sampleRate: 48000 },
       { id: "wasapi:arctis", name: "Headphones (Arctis Nova Pro Wireless)", channels: 2, sampleRate: 48000 },
       ...(location.search.includes("nocable") ? [] : [{ id: "wasapi:cable", name: "FreeSeries Mic Feed - do not pick (VB-Audio Virtual Cable)", channels: 2, sampleRate: 48000 }]),
-    ],
+    ].filter((d) => !none || !picked.includes(d.id)),
     snapshot: async () => state,
     setPlan: async (plan) => {
+      picked = plan?.outputs.map((o) => o.id) ?? [];
+      if (none && plan) return void (state = { ...state, status: { state: "reconnecting", error: "None of your outputs is on" } });
       const opens = plan?.outputs.filter((o) => !stuck || o.id !== "wasapi:arctis") ?? [];
       const above = stuck && plan?.outputs[0]?.id === "wasapi:arctis";
       const error = "The device did not answer. (0x887C003A)";
@@ -465,7 +486,7 @@ export function mockEngine(): EngineApi {
         refused: above ? { "wasapi:arctis": { name: "Headphones (Arctis Nova Pro Wireless)", error } } : {},
       };
     },
-    setPreset: async () => {},
+    setPreset: async (preset) => void ((window as any).heard = preset),
     setBypass: async (bypass) => void (state = { ...state, bypass }),
     setLoud: async () => {},
     setAnalysing: async (on) => void ((window as any).analysing = on),
@@ -514,7 +535,7 @@ export function mockStartup(): StartupApi {
   return { startsWithWindows: async () => on, setStartsWithWindows: async (enabled) => void (on = enabled) };
 }
 
-export const mockInfo = (): InfoApi => ({ about: async () => ({ version: "0.0.0", commit: "preview", dev: true }), idleSeconds: async () => (window as any).idleSeconds ?? 0 });
+export const mockInfo = (): InfoApi => ({ about: async () => ({ version: sessionStorage.getItem("version") ?? "0.0.0", commit: "preview", dev: true }), idleSeconds: async () => (window as any).idleSeconds ?? 0 });
 
 /** A Nova Pro at 75 %. `window.dial(game, chat)` turns its dial in the preview. */
 export const mockHeadset = (): HeadsetApi => {
@@ -657,11 +678,24 @@ export function mockApps(): AppsApi {
     { pid: 301, name: "Spotify", path: "", device: null, playing: [] },
     { pid: 401, name: "VALORANT-Win64-Shipping", path: "", device: null, playing: [] },
   ];
-  // `apps.close("Spotify")` and `apps.open("Spotify")` in the preview's console. `apps.fail(true)`: Windows doesn't answer.
+  // `apps.close("Spotify")` and `apps.open("Spotify")` in the preview's console. `apps.fail(true)`: Windows doesn't answer. `apps.slow(200)`: it takes that long.
   const closed = new Set<string>();
   let failing = false;
-  (window as any).apps = { open: (name: string) => closed.delete(name), close: (name: string) => closed.add(name), fail: (on: boolean) => (failing = on) };
-  return { list: async () => failing ? Promise.reject("The audio service is not running.") : apps.filter((a) => !closed.has(a.name)).map((a) => ({ ...a })), assign: async (pid, device) => void (apps.find((a) => a.pid === pid)!.device = device), icon: async () => null };
+  let slow = 0;
+  (window as any).apps = { open: (name: string) => closed.delete(name), close: (name: string) => closed.add(name), fail: (on: boolean) => (failing = on), slow: (ms: number) => (slow = ms) };
+  return {
+    list: async () => {
+      if (failing) throw "The audio service is not running.";
+      const now = apps.filter((a) => !closed.has(a.name)).map((a) => ({ ...a }));
+      await wait(slow);
+      return now;
+    },
+    assign: async (pid, device) => {
+      await wait(slow);
+      apps.find((a) => a.pid === pid)!.device = device;
+    },
+    icon: async () => null,
+  };
 }
 
 export const mockLog = (): LogApi => ({
@@ -699,6 +733,13 @@ export async function tauriMic(): Promise<MicApi> {
 export function mockMic(): MicApi {
   let running = false;
   let error: string | null = null;
+  let why: MicSnapshot["why"] = null;
+  // `window.failMic("refused")`, "missing" or "cable", and null to have it work again.
+  (window as any).failMic = (kind: MicSnapshot["why"]) => {
+    why = kind;
+    error = kind && `${kind === "cable" ? "virtual mic" : "mic"}: The device did not answer. (0x887C003A)`;
+    running = !kind;
+  };
   // `?stuck`: the headset's mic is listed and won't open, until window.unstick().
   let stuck = location.search.includes("stuck");
   (window as any).unstick = () => (stuck = false);
@@ -710,6 +751,7 @@ export function mockMic(): MicApi {
     ],
     setMic: async (route) => {
       error = stuck && route?.from === "mic:arctis" ? "mic: The device did not answer. (0x887C003A)" : null;
+      why = error === null ? null : "refused";
       running = route !== null && !error;
     },
     opens: async (id) => !(stuck && id === "mic:arctis"),
@@ -720,7 +762,7 @@ export function mockMic(): MicApi {
     setAnalysing: async () => {},
     // A voice: energy from 100 Hz to 4 kHz, a room below and hiss above.
     spectrum: async (bands) => (running ? Array.from({ length: bands }, (_, i) => -70 + 30 * Math.exp(-(((i / bands) * 10 - 4) ** 2) / 4) + 6 * Math.sin(i * 1.3 + performance.now() / 150)) : null),
-    snapshot: async () => ({ running, error }),
+    snapshot: async () => ({ running, error, why }),
     level: async () => (running ? 0.03 + 0.6 * Math.abs(Math.sin(performance.now() / 300)) * Math.abs(Math.sin(performance.now() / 1700)) : 0),
     openCableSite: async () => void window.open("https://vb-audio.com/Cable/", "_blank"),
   };

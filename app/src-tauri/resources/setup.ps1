@@ -271,7 +271,7 @@ public static class Endpoint {
             $free = @([Endpoint]::List('FxSound') | Where-Object { $e = $_; $_ -notlike 'FreeSeries*' -and -not ($foreign | Where-Object { $e -like "*=$_" }) })
             if ($free.Count -gt 0) { break }
         }
-        if ($free.Count -eq 0) { Finish 'FAILED: The driver is installed, but Windows does not show the device yet. Restart the PC, then press Install again.' }
+        if ($free.Count -eq 0) { Finish 'FAILED: The driver is installed, but Windows does not show the device yet. Restart the PC, then try again.' }
     }
 
     # The rename is a nicety: never let it turn a successful install into a failure.

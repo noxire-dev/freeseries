@@ -368,7 +368,29 @@ struct MicState {
 #[derive(serde::Serialize)]
 struct MicSnapshot {
     running: bool,
+    /// For the log and the agent.
     error: Option<String>,
+    /// The same for people: "missing", "refused" (Windows won't open it) or "cable". The page has the words.
+    why: Option<&'static str>,
+}
+
+/// Which part of the mic path an error is about. The engine starts those of the microphone with "mic: ".
+fn mic_why(error: &str) -> &'static str {
+    match error.strip_prefix("mic: ") {
+        // AUDCLNT_E_DEVICE_INVALIDATED, "element not found": the device under its saved id is gone.
+        Some(e) if e.contains("0x88890004") || e.contains("0x80070490") => "missing",
+        Some(_) => "refused",
+        None => "cable",
+    }
+}
+
+/// Said by a notification, where no page is around to help.
+fn mic_problem(error: &str) -> &'static str {
+    match mic_why(error) {
+        "missing" => "Mic failed: your microphone isn't plugged in. It goes live again when it is back.",
+        "refused" => "Mic failed: Windows won't open your microphone. Replug it, or switch it off and on.",
+        _ => "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again.",
+    }
 }
 
 const MIC_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -403,8 +425,6 @@ fn mic_apply(mic: &std::sync::Arc<MicShared>, generation: u64) {
             s.error = None;
         }
         Err(e) => {
-            // AUDCLNT_E_DEVICE_INVALIDATED, "element not found": the device under its saved id is gone.
-            let e = if e.contains("0x88890004") || e.contains("0x80070490") { format!("the microphone isn't plugged in ({e})") } else { e };
             if s.error.as_ref() != Some(&e) {
                 log::warn!("mic: {e} (tried again every {} s, said once)", MIC_RETRY.as_secs());
             }
@@ -483,7 +503,7 @@ fn mic_spectrum(mic: State<Mic>, bands: usize) -> Option<Vec<f32>> {
 #[tauri::command(async)]
 fn mic_snapshot(mic: State<Mic>) -> MicSnapshot {
     let s = mic.0.state.lock().unwrap();
-    MicSnapshot { running: s.session.is_some() && mic.0.alive.load(std::sync::atomic::Ordering::Relaxed), error: s.error.clone() }
+    MicSnapshot { running: s.session.is_some() && mic.0.alive.load(std::sync::atomic::Ordering::Relaxed), error: s.error.clone(), why: s.error.as_deref().map(mic_why) }
 }
 
 /// Peak of the cleaned-up voice since the last call, linear, 1.0 = full scale.
@@ -664,13 +684,25 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
         let mut tooltip = String::new();
         loop {
             let now = std::time::Instant::now();
-            let status = app.state::<App>().engine.status();
-            let (output_problem, tell_output) = output.update(match &status { Status::Reconnecting { error } => Some(format!("No sound: {error}")), _ => None }, now);
+            let mut status = app.state::<App>().engine.status();
+            let mut refused = app.state::<App>().engine.refused();
+            // Open for a moment, and it has died every time so far: still no sound.
+            let dying = if let Status::Running { output } = &status { refused.remove(output) } else { None };
+            if let Some(dying) = &dying {
+                status = Status::Reconnecting { error: dying.error.clone() };
+            }
+            let refused = dying.or_else(|| refused.into_values().next());
+            let silent = match (&status, &refused) {
+                (Status::Reconnecting { .. }, Some(r)) => Some(format!("No sound: Windows won't open {}. Replug it, or switch it off and on.", r.name)),
+                (Status::Reconnecting { error }, None) => Some(format!("No sound: {error}. Switch one on, or add another in Devices.")),
+                _ => None,
+            };
+            let (output_problem, tell_output) = output.update(silent, now);
             // Playing, but not where it should: the headset is there and Windows won't open it.
-            let refused = app.state::<App>().engine.refused().into_values().next().filter(|_| matches!(status, Status::Running { .. }));
+            let refused = refused.filter(|_| matches!(status, Status::Running { .. }));
             let (better_problem, tell_better) = better.update(refused.map(|r| format!("{} won't open, so the sound is on another output. Replug it, or switch it off and on.", r.name)), now);
             let mic_error = app.state::<Mic>().0.state.lock().unwrap().error.clone(); // set only while the mic is on
-            let (mic_problem, tell_mic) = mic.update(mic_error.map(|e| format!("Mic off: {e}")), now);
+            let (mic_problem, tell_mic) = mic.update(mic_error.map(|e| mic_problem(&e).into()), now);
 
             let target = match &status {
                 Status::Running { output } => Some(output.clone()),
@@ -1023,7 +1055,14 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failing, HICCUP};
+    use super::{mic_why, Failing, HICCUP};
+
+    #[test]
+    fn a_missing_cable_is_not_called_a_missing_microphone() {
+        assert_eq!(mic_why("mic: device {0.0.1}: Element not found. (0x80070490)"), "missing");
+        assert_eq!(mic_why("mic: The device did not answer. (0x887C003A)"), "refused");
+        assert_eq!(mic_why("device {0.0.0}: Element not found. (0x80070490)"), "cable");
+    }
 
     #[test]
     fn every_key_settings_offers_is_one_windows_takes() {

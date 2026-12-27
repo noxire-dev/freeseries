@@ -35,7 +35,7 @@ pub struct Watch {
     listener: IMMNotificationClient,
 }
 
-// Both are free-threaded (the enumerator comes from a multithreaded apartment), and only `drop` uses them again.
+// Both are free-threaded, whichever thread made them, and only `drop` uses them again.
 unsafe impl Send for Watch {}
 unsafe impl Sync for Watch {}
 

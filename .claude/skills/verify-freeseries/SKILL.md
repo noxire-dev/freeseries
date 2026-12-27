@@ -24,14 +24,16 @@ Exit 0 means the server, Chrome and the app all render.
 ## Drive
 
 ```
-node .claude/skills/verify-freeseries/drive.mjs journeys            # all, about 30 s
+node .claude/skills/verify-freeseries/drive.mjs journeys            # all, about 6 min in one go; split over three runs, 2 min
 node .claude/skills/verify-freeseries/drive.mjs journeys mic preset # some
 node .claude/skills/verify-freeseries/drive.mjs run <step>...       # your own; the step list is at the top of drive.mjs
 ```
 
 The viewport is 1040x700, the app's window. For the smallest window the app allows: `WIDTH=860 HEIGHT=600`.
 
-Mock switches, on the URL: `/?fresh` (nothing set up), `/?nocable` (no VB-CABLE), `/?media`, `/?chat` (that channel's device exists), `/?update`, `/?offline` (a newer version; no answer from GitHub), `/?stuck` (the headset is listed and won't open).
+Mock switches, on the URL: `/?fresh` (nothing set up), `/?nocable` (no VB-CABLE), `/?media`, `/?chat` (that channel's device exists), `/?update`, `/?offline` (a newer version; no answer from GitHub), `/?update&blocked` (its installer doesn't start), `/?stuck` (the headset is listed and won't open), `/?none` (every output that was picked is off).
+
+Hooks on `window`: `failSetup("why")` (the next install fails), `failMic("refused" | "missing" | "cable" | null)`, `unstick()`, `apps.open/close/fail/slow`, `agent(message)`; `defaultAsked` counts, `heard` is the last `setPreset`.
 
 Add a journey to `journeys.mjs` for each UI bug reported: watch it fail, fix, watch it pass. The features are in [features/](features/README.md).
 

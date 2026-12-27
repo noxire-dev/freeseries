@@ -1,4 +1,4 @@
-import type { Device } from "./api";
+import type { Device, MicSnapshot } from "./api";
 
 // freeseries only works through a virtual device apps can play into: the FxSound driver it
 // installs. Found by name so nobody has to pick it.
@@ -49,6 +49,13 @@ export function pickMic(mic: { list: { id: string; name: string }[]; chosen: str
   const ordered = [...mic.list.filter((m) => m.id === mic.chosen), ...mic.list.filter((m) => m.id !== mic.chosen)];
   const here = (id: string) => !refused.includes(id) && listed.some((d) => d.id === id && !(away && d.name.includes(away)));
   return ((mic.autoSwitch && ordered.find((m) => here(m.id))) || ordered[0])?.id ?? null;
+}
+
+/** Why the mic path fails, in the width of the sidebar and in a sentence for the page. */
+export function micProblem(why: NonNullable<MicSnapshot["why"]>, name: string): { short: string; long: string } {
+  if (why === "cable") return { short: "VB-CABLE doesn't open", long: "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again." };
+  if (why === "missing") return { short: "Not plugged in", long: `Mic failed: ${name} isn't plugged in. It goes live again when it is back.` };
+  return { short: "Windows won't open it", long: `Mic failed: Windows won't open ${name}. Replug it, or switch it off and on.` };
 }
 
 export interface VirtualChannel {

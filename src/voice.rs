@@ -25,8 +25,9 @@ impl Default for Cleaner {
 impl Cleaner {
     /// Cleans `frame` into `out`; `strength` 0 is the raw voice, 1 all RNNoise can. Returns how sure it is that somebody talks.
     pub fn process(&mut self, frame: &[f32], out: &mut [f32], strength: f32) -> f32 {
-        // A NaN is undefined behaviour in the library, and stays in its memory for ever.
-        let sound = |x: &f32| if x.is_finite() { *x } else { 0.0 };
+        // A NaN is undefined behaviour in the library, and stays in its memory for ever. So does what a number far too
+        // large turns into on the way; full scale is 1.
+        let sound = |x: &f32| if x.is_finite() { x.clamp(-8.0, 8.0) } else { 0.0 };
         for (i, (s, x)) in self.scaled.iter_mut().zip(frame).enumerate() {
             // It counts in 16-bit units. The hair on top (-210 dBFS) keeps its filters from fading into numbers so small
             // that every step takes the CPU a hundred times as long: a muted mic cost 4 % of a core.
@@ -184,6 +185,18 @@ impl CallCleaner {
 mod tests {
     use super::*;
     use std::f32::consts::TAU;
+
+    #[test]
+    fn a_sample_far_too_loud_is_over_with_its_frame() {
+        let (mut cleaner, mut out) = (Cleaner::default(), [0f32; FRAME]);
+        let mut loud = [0f32; FRAME];
+        loud[100] = 1e36;
+        cleaner.process(&loud, &mut out, 1.0);
+        for i in 0..50 {
+            cleaner.process(&[0.0; FRAME], &mut out, 1.0);
+            assert!(out.iter().all(|x| x.is_finite() && x.abs() < 8.0), "frame {i}");
+        }
+    }
 
     #[test]
     fn the_gate_leaves_voice_alone_and_closes_in_pauses() {

@@ -9,7 +9,7 @@ A free Sonar alternative for Windows: parametric EQ that sits after the user's o
 | `src/` | The audio engine crate. WASAPI, EQ, mixing, routing, mic, headset protocol. `cargo run` is a CLI for it. |
 | `app/src-tauri/` | The Tauri 2 shell: commands, setup, autostart, the MCP server, handing the Windows default back. |
 | `app/src/` | The React UI. `App.tsx` holds the state, `views.tsx` the pages, `Flyout.tsx` the panel over the tray icon, `backup.ts` the settings file, `api.ts` the Tauri and mock backends. |
-| `examples/` | Hardware probes and measurement tools (`latency.rs`, `soak.rs`, `wakes.rs`, `miclatency.rs`). |
+| `examples/` | Hardware probes and measurement tools (`latency.rs`, `soak.rs`, `wakes.rs`, `miclatency.rs`). `dspbench.rs` (cost of the sound maths) and `feedsim.rs` (playback delay under load) open no device. |
 | `tools/` | PowerShell for load and stall tests, `readme-shots.mjs` for the README screenshots, `fresh-pc/` for the install test in CI. |
 | `site/` | The landing page for `freeseries.mirako.computer`: plain HTML, CSS and one script, no build. Look at it with `python -m http.server 5210 -d site`. Its claims come from the README, so change both. Deploying is public: ask the owner first. |
 | `docs/roadmap.md` | A dated log of what was built, what was measured and what is still unproven. Read it before trusting a number. |
@@ -61,7 +61,7 @@ Never skip, delete or loosen a check to get a pass. If a check is wrong, say so 
 ## Proving a UI change
 
 ```
-node .claude/skills/verify-freeseries/drive.mjs journeys   # about 30 s, mock backend, prints where the screenshots are
+node .claude/skills/verify-freeseries/drive.mjs journeys   # about 6 min, or 2 min as three runs side by side; mock backend, prints where the screenshots are
 ```
 
 Open the screenshots. How to add a journey and what this cannot prove: [the skill](.claude/skills/verify-freeseries/SKILL.md).
@@ -69,7 +69,7 @@ Open the screenshots. How to add a journey and what this cannot prove: [the skil
 ## Ways to hurt the live setup
 
 - Pressing Start in `npm run tauri:dev` plays real audio and takes the Windows default output.
-- `cargo run` and the programs in `examples/` open real audio devices.
+- `cargo run` and the programs in `examples/` open real audio devices, except `dspbench` and `feedsim`.
 - `npm run upgrade` replaces the installed app.
 - `cargo test -- --ignored` writes to the real Task Scheduler.
 

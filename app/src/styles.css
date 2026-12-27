@@ -265,7 +265,7 @@ a,
 .status b {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   overflow: hidden;
   font-size: 13px;
   font-weight: 500;
@@ -1587,6 +1587,12 @@ select.cell {
 
 .row-title small.is-problem {
   color: var(--amber);
+  white-space: normal;
+}
+
+/* A device that starts to fail leaves its row as high as it was. */
+.row-draggable .row-title:has(> .is-problem) {
+  margin: -2px 0;
 }
 
 .row-title small {
@@ -1663,7 +1669,7 @@ select.cell {
 }
 
 .actions-tight .hint {
-  margin: 0;
+  margin: -3px 0; /* two lines are as high as the buttons beside them */
 }
 
 .actions-top {
@@ -2372,6 +2378,10 @@ select.cell {
   margin: 0;
 }
 
+.mic-level .is-problem {
+  color: var(--amber);
+}
+
 .meter-wide {
   display: block; /* .meter is a span: on its own it needs a box */
   width: auto;
@@ -2558,6 +2568,11 @@ select.cell {
 
 /* The smallest window (860 px) shows every control the default one does. */
 @media (max-width: 980px) {
+  .mic-level {
+    min-height: 282px; /* its longest text, so the EQ below stays put when the text changes */
+    align-content: start;
+  }
+
   .window {
     grid-template-columns: 176px minmax(0, 1fr);
   }

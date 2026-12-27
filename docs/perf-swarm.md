@@ -63,3 +63,7 @@ At most three workers at once, and none started while the full check runs (the P
 ## Round 3: QA
 
 Three fresh workers who built none of it: one uses the app on the mock backend from the first start, one reads every label, prompt and error against what the app does, one reviews the engine and shell diff (`793b2fc..HEAD`) and tries to break it. Reports: `docs/qa/2026-12-27-qa-{use,words,engine}.md`. They change no product code; the lead fixes the worst.
+
+## Round 4: fix
+
+Engine and shell, by the lead: qa-engine 1, 4, 6, the volume read that failed, qa-words 2, 3, 7, 8, 11. UI, by a builder: all of qa-use, qa-words 1, 4, 5, 6, 9, 10. Left out: qa-engine 3, 5, 7, rare and listed in the roadmap.

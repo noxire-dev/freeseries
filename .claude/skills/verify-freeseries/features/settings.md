@@ -8,6 +8,7 @@
 ## Driving it with drive.mjs
 
 - `journeys update`, `update-offline`, `update-newest`: every answer Check now can give, and a download that breaks off (`?update`, `?offline`).
+- `journeys update-blocked`, `update-done`: the app comes back from an update as the old version, or the new one.
 - `journeys shortcuts`: new keys, refused keys, taken keys, none, reset. `window.shortcuts` has the ones held.
 - `journeys backup`: export, change something, a bad file, import, undo.
 - `journeys files-late`: a file that is read slowly, with a change made meanwhile.

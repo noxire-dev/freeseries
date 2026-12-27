@@ -17,6 +17,8 @@ Preconditions: none for `mic-nocable`; `mic` starts audio first.
 
 - `journeys mic`
 - `journeys stuck`: a headset that is listed and won't open (`?stuck`, `window.unstick()`): the rail, both lists, the next mic, and back.
+- `journeys mic-fails`: each reason the mic can fail, both window sizes, and that the page doesn't move.
+- `journeys mic-agent`: an agent's mic EQ can be undone.
 - `journeys mic-nocable`
 - `journeys mic-even`: Even out loudness
 

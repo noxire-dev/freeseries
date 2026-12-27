@@ -3,7 +3,7 @@ import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi
 import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, parseValue, peakDb, totalGainDb } from "./eqmath";
-import { EXTRA_CHANNELS, isBroadcast, isCable, isCableInput, isVirtualDevice, shortName, straysInto } from "./devices";
+import { EXTRA_CHANNELS, isBroadcast, isCable, isCableInput, isVirtualDevice, micProblem, shortName, straysInto } from "./devices";
 import type { ExtraChannel } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
 import type { EarAnswer, EarPoint } from "./eartest";
@@ -24,9 +24,13 @@ const KINDS: { kind: Kind; label: string }[] = [
 ];
 
 /** A band-table cell: reads like the graph's readout ("+4.0 dB", "2.5 kHz"), edits as a plain number. */
-function NumberCell(p: { label: string; value: number; min: number; max: number; step: number; format(v: number): string; onFocus?(): void; onChange(v: number): void; title?: string }) {
+function NumberCell(p: { label: string; value: number; min: number; max: number; step: number; format(v: number): string; onFocus?(): void; onChange(v: number): void; title?: string; /** Goes up when another preset took the place of the one the value is from. */ replaced: number }) {
   const [draft, setDraft] = useState<string | null>(null);
   const before = useRef(p.value); // what Escape goes back to
+  useLayoutEffect(() => {
+    before.current = p.value;
+    setDraft(null);
+  }, [p.replaced]); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (v: number) => p.onChange(Number(clamp(v, p.min, p.max).toFixed(2)));
   return (
     <input
@@ -115,7 +119,8 @@ function useMorph(preset: Preset, key: string): { shown: Preset; morphing: boole
   const state = useRef({ key, at: preset });
   if (morphing) state.current.at = shown;
 
-  useEffect(() => {
+  // Before the browser paints, or the new curve shows for a frame before it sets off from the old one.
+  useLayoutEffect(() => {
     const still = key === state.current.key || matchMedia("(prefers-reduced-motion: reduce)").matches;
     state.current.key = key;
     const from = state.current.at;
@@ -434,7 +439,16 @@ export function Equalizer(p: {
   /** Chat's noise removal, and its device's sample rate: it only works at 48 kHz. */
   noise?: { value: number; onChange(value: number): void; rate: number };
 }) {
-  const { preset, onPreset } = p;
+  const { preset } = p;
+  // A preset that isn't the last edit's came from elsewhere (the tray, a shortcut, an app's rule, Undo): what was begun
+  // on the one before it, a drag or a typed number, ends there.
+  const last = useRef({ preset, replaced: 0 });
+  if (last.current.preset !== preset) last.current = { preset, replaced: last.current.replaced + 1 };
+  const { replaced } = last.current;
+  const onPreset = (next: Preset) => {
+    last.current = { preset: next, replaced };
+    p.onPreset(next);
+  };
   // The engine only taps the audio for the analyser while this page is up and somebody can see it.
   useEffect(() => {
     const follow = () => p.onAnalysing(!document.hidden);
@@ -488,7 +502,7 @@ export function Equalizer(p: {
   const col = (i: number) => (selected === i ? "is-selected" : undefined);
   const cell = (i: number, what: string, value: number, min: number, max: number, step: number, format: (v: number) => string, set: (v: number) => void) => (
     <td key={i} className={col(i)}>
-      <NumberCell label={`Band ${i + 1} ${what}`} value={value} min={min} max={max} step={step} format={format} onFocus={() => setSelected(i)} onChange={set} />
+      <NumberCell label={`Band ${i + 1} ${what}`} value={value} min={min} max={max} step={step} format={format} replaced={replaced} onFocus={() => setSelected(i)} onChange={set} />
     </td>
   );
   const empty = preset.bands.length === 0;
@@ -498,6 +512,7 @@ export function Equalizer(p: {
       <div className="eq-stage">
         <EqGraph
           preset={morphing ? shown : preset}
+          replaced={replaced}
           base={p.correction}
           selected={selected}
           bypass={p.bypass}
@@ -622,7 +637,7 @@ export function Equalizer(p: {
           </div>
           <div className="bands-preamp">
             <span className="cap" title="Turns everything down (or up) before the bands">Preamp</span>
-            <NumberCell label="Preamp" title="Turns everything down (or up) before the bands" value={preset.preampDb} min={-DB_RANGE} max={DB_RANGE} step={0.1} format={formatDb} onChange={(preampDb) => onPreset({ ...preset, preampDb })} />
+            <NumberCell label="Preamp" title="Turns everything down (or up) before the bands" value={preset.preampDb} min={-DB_RANGE} max={DB_RANGE} step={0.1} format={formatDb} replaced={replaced} onChange={(preampDb) => onPreset({ ...preset, preampDb })} />
           </div>
           {p.evenOut && <Amount label="Even out loudness" title="Lifts what is quiet and turns down what is loud. Stays when you load another preset." {...p.evenOut} />}
           {p.noise && (
@@ -1019,7 +1034,13 @@ function CorrectionPicker(p: { autoEq: AutoEqApi; current: Correction | null; /*
   const [loading, setLoading] = useState<string>();
   useEffect(() => {
     if (query.trim().length < 2 || index) return;
-    p.autoEq.index().then(setIndex, (e) => setError(String(e.message ?? e)));
+    p.autoEq.index().then(
+      (found) => {
+        setIndex(found);
+        setError(undefined);
+      },
+      () => setError("Couldn't load the headphone list from GitHub. Check your connection, then type again."),
+    );
   }, [query, index, p.autoEq]);
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const results = useMemo(
@@ -1050,7 +1071,7 @@ function CorrectionPicker(p: { autoEq: AutoEqApi; current: Correction | null; /*
                     setLoading(entry.path);
                     setError(undefined);
                     p.onPick(entry)
-                      .catch((e) => setError(`Couldn't download that correction (${e.message ?? e}). Check your connection and try again.`))
+                      .catch(() => setError("Couldn't download that correction. Check your connection and try again."))
                       .finally(() => setLoading(undefined));
                   }}
                 >
@@ -1177,6 +1198,13 @@ export function Devices(p: {
   /** Listed by Windows, which won't open them. */
   refused: string[];
   status: Status;
+  /** Why nothing plays, and what to do about it. Not for an output that won't open: its row says so. */
+  problem: string | null;
+  /** Their names, for the presets an output loads. */
+  channels: { key: string; label: string }[];
+  /** Id of the output Windows plays to. Undefined: not known yet. */
+  windowsDefault: string | null | undefined;
+  onWindowsDefault(id: string | null): void;
   onAutoSwitch(enabled: boolean): void;
   onSource(id: string): void;
   onOutputs(outputs: SavedOutput[]): void;
@@ -1202,13 +1230,8 @@ export function Devices(p: {
   // The output whose correction is open for picking, if any.
   const [picking, setPicking] = useState<string | null>(p.openCorrection ?? null);
   // Which device Windows plays to can change behind our back, so it is asked again every few seconds.
-  const [defaultId, setDefaultId] = useState<string | null>();
-  useEffect(() => {
-    const check = () => p.setup.defaultOutput().then(setDefaultId, () => {});
-    check();
-    const poll = setInterval(check, 3000);
-    return () => clearInterval(poll);
-  }, [p.setup]);
+  const defaultId = p.windowsDefault;
+  useEffect(() => watch(3000, p.setup.defaultOutput, p.onWindowsDefault), [p.setup]); // eslint-disable-line react-hooks/exhaustive-deps
   const extras = p.devices.filter((d) => isVirtualDevice(d) && d.id !== virtual && /^freeseries /i.test(d.name)).map((d) => d.name.replace(/ \(.*\)$/, ""));
   const chosen = new Set(p.outputs.map((o) => o.id));
   const nameOf = (o: SavedOutput) => p.devices.find((d) => d.id === o.id)?.name ?? o.name;
@@ -1296,7 +1319,7 @@ export function Devices(p: {
               {p.refused.includes(o.id) && <WontOpen />}
               {Object.entries(o.presets ?? {}).map(([key, name]) => (
                 <small key={key}>
-                  Loads {name} on {key === "main" ? "Game" : key[0].toUpperCase() + key.slice(1)}{" "}
+                  Loads {name} on {p.channels.find((c) => c.key === key)?.label ?? (key === "main" ? "Game" : key[0].toUpperCase() + key.slice(1))}{" "}
                   <button className="link" onClick={() => p.onRule(o.id, key)}>
                     Remove
                   </button>
@@ -1326,7 +1349,7 @@ export function Devices(p: {
         <button className="button button-quiet" onClick={p.onRefresh}>
           Refresh devices
         </button>
-        {p.status.state === "reconnecting" && <span className="hint">{p.status.error}</span>}
+        {p.problem && <span className="hint">{p.problem}</span>}
       </div>
       {doubled.length > 0 && (
         <p className="notice">
@@ -1392,7 +1415,7 @@ export function Devices(p: {
                   {corrected.earTest ? "Open" : "Start"}
                 </button>
               ) : (
-                <span className="row-detail">Start audio to run it</span>
+                <span className="row-detail">Runs while audio plays on this one</span>
               )}
             </li>
           </ul>
@@ -1503,7 +1526,7 @@ function UpdateRow(p: { version: string; update: UpdateState; check(): void; ins
   const says =
     u.state === "checking" ? "Looking…"
     : u.state === "newest" ? `This is the newest version. Checked at ${u.at}`
-    : u.state === "found" ? (u.error ? "The update didn't work. Your version is still here" : `${u.version} is out. Sound stops for a few seconds while it installs`)
+    : u.state === "found" ? (u.error ?? `${u.version} is out. Sound stops for a few seconds while it installs`)
     : u.state === "installing" ? (u.part < 1 ? `Downloading ${u.version}, ${Math.floor(u.part * 100)} %` : `Installing ${u.version}. FreeSeries comes back by itself`)
     : u.state === "failed" ? "Couldn't ask GitHub. Are you online?"
     : "Not checked yet";
@@ -1512,11 +1535,11 @@ function UpdateRow(p: { version: string; update: UpdateState; check(): void; ins
     <li className="row">
       <span className="row-title" role="status">
         FreeSeries {p.version}
-        <small>{says}</small>
+        <small className={u.state === "found" && u.error ? "is-problem" : undefined}>{says}</small>
       </span>
       {version && (
         <button className="link" onClick={() => p.onNotes(version)}>
-          What's new
+          {u.state === "found" && u.error ? "Open GitHub" : "What's new"}
         </button>
       )}
       {version ? (
@@ -1544,6 +1567,8 @@ export function Settings(p: {
   /** The ones whose keys another program has. */
   refusedShortcuts: HotkeyAction[];
   onShortcuts(shortcuts: Shortcuts): void;
+  /** There is no channel beside the one that is then called Everything. */
+  oneChannel: boolean;
   /** New keys are being pressed, so the old ones have to be let go. */
   onRecording(on: boolean): void;
   agent: { on: boolean; url: string | null; token: string; error: string | undefined };
@@ -1575,6 +1600,7 @@ export function Settings(p: {
   const [exported, setExported] = useState<string>();
   const [backupError, setBackupError] = useState<string>();
   const backupFailed = (e: unknown) => setBackupError(String((e as Error)?.message ?? e));
+  const actions = ACTIONS.map((a) => ({ action: a.action, label: p.oneChannel ? a.alone : a.label }));
   const connect = p.agent.url && `claude mcp add --transport http freeseries ${p.agent.url} --header "Authorization: Bearer ${p.agent.token}"`;
   useEffect(() => {
     p.startup.startsWithWindows().then(setEnabled, (e) => setError(String(e)));
@@ -1594,7 +1620,6 @@ export function Settings(p: {
               </label>
             </li>
           </ul>
-          {"error" in p.updates.update && p.updates.update.error && <p className="notice">{p.updates.update.error}</p>}
         </>
       )}
 
@@ -1628,14 +1653,14 @@ export function Settings(p: {
             <input type="checkbox" role="switch" className="switch" checked={p.hotkeys} onChange={(e) => p.onHotkeys(e.target.checked)} />
           </label>
         </li>
-        {ACTIONS.map(({ action, label }) => (
+        {actions.map(({ action, label }) => (
           <ShortcutRow
             key={action}
             label={label}
             keys={p.shortcuts[action]}
             off={!p.hotkeys}
             refused={p.refusedShortcuts.includes(action)}
-            usedBy={(keys) => ACTIONS.find((a) => a.action !== action && p.shortcuts[a.action] === keys)?.label}
+            usedBy={(keys) => actions.find((a) => a.action !== action && p.shortcuts[a.action] === keys)?.label}
             onRecording={p.onRecording}
             onKeys={(keys) => p.onShortcuts({ ...p.shortcuts, [action]: keys })}
           />
@@ -1673,7 +1698,7 @@ export function Settings(p: {
       <p className="hint hint-below">
         Tell an agent what bothers you and it tunes the EQ with you: it reads your setup, measures what is playing and how your mic sounds, changes the EQ and mic settings and
         looks up your headphones' correction. It can't install anything or touch other apps, and only programs on this PC with the token can
-        connect. What it replaces is kept in your presets as “(before agent)”.
+        connect. A channel sound you hadn't saved is kept in your presets as “(before agent)”. Undo on the Mic page brings back the mic EQ. A headphone correction it replaces is not kept.
       </p>
       {p.agent.error && <p className="notice">{p.agent.error}</p>}
 
@@ -1774,7 +1799,7 @@ export function Settings(p: {
         </li>
       </ul>
       <p className="hint hint-below">
-        No account and no telemetry. FreeSeries only goes online for a headphone preset you search for and, if you let it, to ask GitHub for a new version.
+        No account and no telemetry. FreeSeries only goes online for a headphone correction you search for and, if you let it, to ask GitHub for a new version.
       </p>
     </div>
   );
@@ -1791,27 +1816,26 @@ export function Setup(p: {
   listening: string | null;
   playing: boolean;
   onRefresh(): void;
+  /** Start was pressed: Windows is pointed at us as soon as the engine is there to play what arrives. */
+  starting: boolean;
   onStart(output: Device): void;
+  onMakeDefault(): void;
+  /** Windows is asking, or the driver is being installed. */
+  installing: boolean;
+  onInstall(): void;
+  error: string | undefined;
+  onError(error: string | null): void;
+  /** Id of the output Windows plays to. */
+  windowsDefault: string | null | undefined;
+  onWindowsDefault(id: string | null): void;
   onDone(): void;
 }) {
-  const [installing, setInstalling] = useState(false);
-  const [error, setError] = useState<string>();
-  const [defaultId, setDefaultId] = useState<string | null>(null);
+  const { starting, windowsDefault: defaultId } = p;
   const [picked, setPicked] = useState<string>();
   const [withWindows, setWithWindows] = useState(true);
-  /** Start was pressed: Windows is pointed at us as soon as the engine is there to play what arrives. */
-  const [starting, setStarting] = useState(false);
 
   // Headphones get plugged in, and the default can change, while this page is open.
-  useEffect(() => {
-    const check = () => {
-      p.setup.defaultOutput().then(setDefaultId, () => {});
-      p.onRefresh();
-    };
-    check();
-    const poll = setInterval(check, 1500);
-    return () => clearInterval(poll);
-  }, [p.setup]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => watch(1500, () => (p.onRefresh(), p.setup.defaultOutput()), p.onWindowsDefault), [p.setup]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const installed = p.detected !== undefined;
   const isDefault = installed && defaultId === p.detected!.id;
@@ -1821,28 +1845,11 @@ export function Setup(p: {
   if (outputs.some((d) => d.id === defaultId)) wasDefault.current = defaultId!;
   const choice = outputs.find((d) => d.id === (picked ?? wasDefault.current)) ?? outputs[0];
 
-  const install = () => {
-    setInstalling(true);
-    setError(undefined);
-    p.setup
-      .installDevice()
-      .then(p.onRefresh, (e) => setError(String(e)))
-      .finally(() => setInstalling(false));
-  };
-
-  const makeDefault = () => p.setup.makeDefault().then(() => p.setup.defaultOutput()).then(setDefaultId, (e) => setError(String(e)));
-  useEffect(() => {
-    if (!starting || !p.playing) return;
-    setStarting(false);
-    void makeDefault();
-  }, [starting, p.playing]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const start = () => {
     if (!choice) return;
-    setError(undefined);
-    setStarting(true);
+    p.onError(null);
     p.onStart(choice);
-    if (withWindows) p.startup.setStartsWithWindows(true).catch((e) => setError(`Couldn't switch on “Start with Windows”: ${e}`));
+    if (withWindows) p.startup.setStartsWithWindows(true).catch((e) => p.onError(`Couldn't switch on “Start with Windows”: ${e}`));
   };
 
   const step = (done: boolean, title: string, body: React.ReactNode) => (
@@ -1873,8 +1880,8 @@ export function Setup(p: {
             {installed ? (
               <p className="step-state">Installed as {p.detected!.name}</p>
             ) : (
-              <button className="button button-primary" onClick={install} disabled={installing}>
-                {installing ? "Waiting for Windows…" : "Install"}
+              <button className="button button-primary" onClick={p.onInstall} disabled={p.installing}>
+                {p.installing ? "Waiting for Windows…" : "Install"}
               </button>
             )}
           </>,
@@ -1912,7 +1919,7 @@ export function Setup(p: {
                 {!p.playing ? `Starting on ${p.listening}…` : isDefault || starting ? `Playing on ${p.listening}` : `Playing on ${p.listening}, but Windows plays past FreeSeries`}
               </p>
               {p.playing && !isDefault && !starting ? (
-                <button className="button button-primary" onClick={() => (setError(undefined), void makeDefault())}>
+                <button className="button button-primary" onClick={p.onMakeDefault}>
                   Send Windows' sound through FreeSeries
                 </button>
               ) : (
@@ -1924,7 +1931,7 @@ export function Setup(p: {
           ),
         )}
       </ol>
-      {error && <p className="notice">{error}</p>}
+      {p.error && <p className="notice">{p.error}</p>}
     </div>
   );
 }
@@ -2081,13 +2088,17 @@ export function Mixer(p: {
   onOutput(): void;
   /** The user moved an app: remembered, so it can be put back after FreeSeries was closed. */
   onAssign(app: string, key: string): void;
-  onRefresh(): void;
+  /** What is being installed, for the Mixer or in setup. One at a time. */
+  adding: string | null;
+  onAdd(channel: ExtraChannel): void;
+  /** Why the last install, or the rest of setup, failed. Until it is closed. */
+  setupError: string | undefined;
+  onSetupSeen(): void;
 }) {
   const [apps, setApps] = useState<AudioApp[]>([]);
   const [error, setError] = useState<string>();
-  /** The apps couldn't be listed. Gone with the next look that works. */
-  const [listError, setListError] = useState<string>();
-  const [adding, setAdding] = useState<ExtraChannel | null>(null);
+  /** The apps couldn't be listed. Gone with the next look that works, and closed it stays closed until then. */
+  const [listError, setListError] = useState<"shown" | "closed">();
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   // An app moved with the arrow keys is drawn anew in its other column: the focus follows it there.
@@ -2097,7 +2108,16 @@ export function Mixer(p: {
     follow.current = null;
   }, [apps]);
 
-  const refresh = () => p.apps.list().then((a) => (setApps(unchanged(a)), setListError(undefined)), (e) => setListError(String(e)));
+  // A move shows at once. Until Windows has done the last one, a list still has the app where it was.
+  const moves = useRef({ asked: 0, done: 0, queue: Promise.resolve() });
+  const refresh = async () => {
+    const { asked, done } = moves.current;
+    if (asked !== done) return;
+    const found = await p.apps.list().catch(() => null);
+    if (asked !== moves.current.asked) return;
+    if (found) setApps(unchanged(found));
+    setListError((was) => (found ? undefined : (was ?? "shown")));
+  };
   useEffect(() => watch(3000, refresh), [p.apps]); // apps come and go
 
   // Meters move 20 times a second, so they are painted straight onto their elements, outside React.
@@ -2152,18 +2172,27 @@ export function Mixer(p: {
     setError(undefined);
     p.onAssign(name, to.key);
     // The main channel is the Windows default device: moving an app there means un-pinning it.
-    Promise.all(apps.filter((a) => a.name === name).map((a) => p.apps.assign(a.pid, to === main ? null : to.deviceId)))
-      .catch((e) => setError(String(e)))
-      .then(refresh);
+    const device = to === main ? null : to.deviceId;
+    const mine = apps.filter((a) => a.name === name);
+    setApps(apps.map((a) => (mine.includes(a) ? { ...a, device, playing: [] } : a)));
+    const move = ++moves.current.asked;
+    moves.current.queue = moves.current.queue // one after the other: the last one has to win
+      .then(() => Promise.all(mine.map((a) => p.apps.assign(a.pid, device))))
+      .then(() => {}, (e) => setError(String(e)))
+      .then(() => {
+        moves.current.done = move;
+        void refresh();
+      });
   };
-  const addChannel = (channel: ExtraChannel) => {
-    setAdding(channel);
-    setError(undefined);
-    p.setup
-      .addChannelDevice(channel)
-      .then(p.onRefresh, (e) => setError(String(e)))
-      .finally(() => setAdding(null));
-  };
+  const problem = error
+    ? { text: error, close: () => setError(undefined) }
+    : p.setupError
+      ? { text: p.setupError, close: p.onSetupSeen }
+      : listError === "shown"
+        ? { text: "Windows doesn't say which apps are playing, so this list may be old. FreeSeries keeps asking.", close: () => setListError("closed") }
+        : p.spatialProblem
+          ? { text: p.spatialProblem, close: p.onSpatialSeen, spatial: true }
+          : null;
   const other = p.channels.find((c) => c.key === p.balanceWith);
   // A column keeps its place whether its channel exists yet or not. The output comes last.
   const slot = (key: string) => ({ main: 0, media: 1, chat: 2 })[key] ?? 3;
@@ -2299,8 +2328,8 @@ export function Mixer(p: {
             <p className="hint">
               {key === "media" ? "Music and video get their own volume and EQ." : "Discord gets its own volume and EQ."} Windows asks for permission once. Then drag {key === "media" ? "your music app" : "Discord"} here.
             </p>
-            <button className="button" onClick={() => addChannel(key)} disabled={adding !== null}>
-              {adding === key ? "Waiting for Windows…" : `Add ${label} channel`}
+            <button className="button" onClick={() => p.onAdd(key)} disabled={p.adding !== null}>
+              {p.adding === key ? "Waiting for Windows…" : `Add ${label} channel`}
             </button>
           </section>
         ))}
@@ -2360,17 +2389,17 @@ export function Mixer(p: {
         </div>
       )}
       {/* Over the strips: a problem must not push the faders around. */}
-      {(error || listError || p.spatialProblem) && (
+      {problem && (
         <p className="notice notice-float" role="alert">
           <span>
-            {error ?? listError ?? p.spatialProblem}
-            {!error && !listError && (
+            {problem.text}
+            {problem.spatial && (
               <button className="link" onClick={p.setup.openSoundSettings}>
                 Open Sound settings
               </button>
             )}
           </span>
-          <button className="icon-button" aria-label="Close" title="Close" onClick={() => (error ? setError(undefined) : listError ? setListError(undefined) : p.onSpatialSeen())}>
+          <button className="icon-button" aria-label="Close" title="Close" onClick={problem.close}>
             <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
           </button>
         </p>
@@ -2548,7 +2577,7 @@ export function Plugins(p: {
 }
 
 /** How loud the voice goes out. On its own, so 20 levels a second don't render the page and its EQ. */
-function MicMeter(p: { level(): Promise<number>; running: boolean }) {
+function MicMeter(p: { level(): Promise<number>; running: boolean; /** What it says while it isn't running. */ idle: string }) {
   const bar = useRef<HTMLSpanElement>(null);
   const [db, setDb] = useState(METER_FLOOR_DB);
   useEffect(() => {
@@ -2567,7 +2596,7 @@ function MicMeter(p: { level(): Promise<number>; running: boolean }) {
     <>
       <div className="mic-level-head">
         <span className="cap">Level</span>
-        <b>{p.running ? (db <= METER_FLOOR_DB ? "Silent" : `${db} dBFS`) : "Off"}</b>
+        <b>{p.running ? (db <= METER_FLOOR_DB ? "Silent" : `${db} dBFS`) : p.idle}</b>
       </div>
       <span className="meter meter-wide" role="meter" aria-label="Mic level" aria-valuemin={METER_FLOOR_DB} aria-valuemax={0} aria-valuenow={db}>
         <span className="meter-bar" ref={bar}>
@@ -2629,7 +2658,9 @@ export function Mic(p: {
       </div>
     );
   }
-  const broadcast = isBroadcast(mics.find((d) => d.id === p.inUse)?.name);
+  const inUse = [...mics, ...p.mic.list].find((d) => d.id === p.inUse);
+  const broadcast = isBroadcast(inUse?.name);
+  const why = p.mic.on ? p.status.why : null;
   return (
     <div className="page page-wide">
       <h2>You talk into</h2>
@@ -2755,13 +2786,20 @@ export function Mic(p: {
         </ul>
 
         <section className="mic-level" aria-label="Your voice">
-          <MicMeter level={p.level} running={running} />
-          {/* Where the peaks of normal speech belong: -18 to -6 dBFS. */}
-          <span className="mic-target" aria-hidden="true">
-            <i>Good</i>
-          </span>
+          <MicMeter level={p.level} running={running} idle={why ? "No signal" : p.mic.on ? "Starting" : "Off"} />
+          {/* In the same place, so nothing below moves. */}
+          {why ? (
+            <p className="hint is-problem">{micProblem(why, shortName(inUse?.name ?? "") || "your microphone").long}</p>
+          ) : (
+            // Where the peaks of normal speech belong: -18 to -6 dBFS.
+            <span className="mic-target" aria-hidden="true">
+              <i>Good</i>
+            </span>
+          )}
           <p className="hint">
-            {running ? (
+            {why ? (
+              `Apps that use FreeSeries Mic hear silence until this works. Meanwhile, ${why === "cable" ? "" : "add another microphone above, or "}pick your real one in the app.`
+            ) : p.mic.on ? (
               <>
                 Talk as you normally do: the loudest parts should reach “Good”. In Discord, Teams and your games, pick <strong>FreeSeries Mic</strong> as the microphone. “FreeSeries Mic Feed” is the cable's other end, not a microphone.
               </>
@@ -2771,7 +2809,6 @@ export function Mic(p: {
               "Add the microphone you talk into first."
             )}
           </p>
-          {p.mic.on && p.status.error && <p className="notice">{p.status.error}</p>}
         </section>
       </div>
 

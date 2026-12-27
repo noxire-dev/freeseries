@@ -5,7 +5,7 @@ import { spaced, watch } from "./pace.ts";
 import { muteId, pickedVolume, trayMenu, trayPick, volumeId } from "./tray.ts";
 import { DEFAULT_SHORTCUTS, isShortcut, readPress } from "./shortcuts.ts";
 import { exportSettings, importSettings } from "./backup.ts";
-import { adoptRenamed, balanceChannel, lostNames, pickMic, rememberNames, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
+import { adoptRenamed, balanceChannel, lostNames, micProblem, pickMic, rememberNames, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
 import { migrateMic } from "./store.ts";
 import { OFF, spatialByName, spatialError, spatialMissing } from "./spatial.ts";
 
@@ -303,19 +303,25 @@ console.log("agent ok");
 
 // The tray menu: the output in use is ticked, an edited preset still ticks the one it came from,
 // no mic item without a cable, and a device id with colons in it survives the round trip.
-const tray = trayMenu({ outputs: [{ id: "wasapi:{a}", name: "Arctis" }, { id: "wasapi:{b}", name: "Odyssey" }], listening: "wasapi:{b}", sounds: ["Flat", "PSense Game"], sound: "PSense Game (edited)", bypass: false, running: true, mics: [], micOn: null });
+const tray = trayMenu({ channels: true, outputs: [{ id: "wasapi:{a}", name: "Arctis" }, { id: "wasapi:{b}", name: "Odyssey" }], listening: "wasapi:{b}", sounds: ["Flat", "PSense Game"], sound: "PSense Game (edited)", bypass: false, running: true, mics: [], micOn: null });
 const plays = tray.find((i) => i.id === "outputs")!.items!;
 if (plays[0].checked || !plays[1].checked) throw new Error(`the output in use is ticked: ${JSON.stringify(plays)}`);
 if (trayPick(plays[0].id).join("|") !== "output|wasapi:{a}") throw new Error(`device id round trip: ${trayPick(plays[0].id)}`);
 if (!tray.find((i) => i.id === "sounds")!.items![1].checked) throw new Error("an edited preset ticks the one it came from");
 if (tray.some((i) => i.id === "mic")) throw new Error("no mic item without a cable");
 if (!tray.find((i) => i.id === "bypass")!.checked) throw new Error("EQ on is ticked while not bypassed");
-const micTray = trayMenu({ outputs: [], sounds: [], sound: "Flat", bypass: false, running: true, mics: [{ id: "a:1", name: "Arctis" }, { id: "r", name: "Array" }], micInUse: "a:1", micOn: true }).find((i) => i.id === "mics");
+const micTray = trayMenu({ channels: true, outputs: [], sounds: [], sound: "Flat", bypass: false, running: true, mics: [{ id: "a:1", name: "Arctis" }, { id: "r", name: "Array" }], micInUse: "a:1", micOn: true }).find((i) => i.id === "mics");
 if (!micTray?.items![0].checked || micTray.items![1].checked || trayPick(micTray.items![0].id).join("|") !== "usemic|a:1") throw new Error(`mics in the tray: ${JSON.stringify(micTray)}`);
-const spatialTray = trayMenu({ outputs: [], sounds: [], sound: "Flat", spatial: { format: ATMOS, choices: [{ id: OFF, name: "Off" }, { id: ATMOS, name: "Atmos" }] }, bypass: false, running: true, mics: [], micOn: null }).find((i) => i.id === "spatials");
+const spatialTray = trayMenu({ channels: true, outputs: [], sounds: [], sound: "Flat", spatial: { format: ATMOS, choices: [{ id: OFF, name: "Off" }, { id: ATMOS, name: "Atmos" }] }, bypass: false, running: true, mics: [], micOn: null }).find((i) => i.id === "spatials");
 if (spatialTray?.items![0].checked || !spatialTray?.items![1].checked || trayPick(spatialTray.items![1].id).join("|") !== `spatial|${ATMOS}`) throw new Error(`spatial sound in the tray: ${JSON.stringify(spatialTray)}`);
 // The panel's own ids: a channel made from a device id has colons in it.
 if (JSON.stringify(pickedVolume(trayPick(volumeId("wasapi:{x}", 0.42))[1])) !== '{"channel":"wasapi:{x}","volume":0.42}' || pickedVolume("2:main") || pickedVolume("loud:main") || trayPick(muteId("a:b"))[1] !== "a:b") throw new Error("volume ids");
+const alone = trayMenu({ channels: false, outputs: [], sounds: ["Flat"], sound: "Flat", spatial: { format: OFF, choices: [] }, bypass: false, running: true, mics: [], micOn: null }).map((i) => i.label);
+if (alone[0] !== "Preset" || alone[1] !== "Spatial sound" || tray[1].label !== "Game preset") throw new Error(`one channel isn't called Game: ${alone}`);
+for (const why of ["refused", "missing", "cable"] as const) {
+  const { short, long } = micProblem(why, "Arctis");
+  if (short.length > 24 || long.includes("Arctis") !== (why !== "cable")) throw new Error(`mic problem: ${short} / ${long}`);
+}
 console.log("tray ok");
 
 // A monitor back under a new endpoint id is adopted by its saved entry (correction and all); a
@@ -435,11 +441,11 @@ const other = { ...EMPTY, source: "there", agentToken: "theirs" };
 const loaded = importSettings(file, other);
 if (loaded.channels.main.presetName !== "Flat" || loaded.channels.main.evenOut !== 0.4 || loaded.channels.main.volume !== 0.5) throw new Error(`a game's preset is not the channel's own: ${JSON.stringify(loaded.channels.main)}`);
 if (loaded.source !== "there" || loaded.agentToken !== "theirs" || loaded.running || loaded.outputs[0].id !== "a") throw new Error("what is this PC's own stays");
-const refuses = (text: string, why: RegExp) => {
+const refuses = (text: string, why: RegExp, part?: string) => {
   try {
     importSettings(text, other);
   } catch (e) {
-    if (why.test((e as Error).message)) return;
+    if (why.test((e as Error).message) && (!part || (e as { part?: string }).part === part)) return;
     throw e;
   }
   throw new Error(`took a bad file: ${text.slice(0, 80)}`);
@@ -453,13 +459,13 @@ refuses("nope", /isn't a FreeSeries/);
 refuses("null", /isn't a FreeSeries/);
 refuses('{"app":"Other","settings":{}}', /isn't a FreeSeries/);
 refuses(file.replace('"version": 1', '"version": 2'), /newer/);
-refuses(broken((s) => (s.outputs = [{ id: 4 }])), /damaged \(outputs\)/);
+refuses(broken((s) => (s.outputs = [{ id: 4 }])), /damaged\. Nothing was changed/, "outputs");
 refuses(broken((s) => (s.outputs = 5)), /damaged/);
-refuses(broken((s) => (s.channels.main.preset.bands = [{ kind: "peak", fc: null, gainDb: 3, q: 1 }])), /damaged \(channels\)/);
-refuses(broken((s) => (s.library = [{ name: "x" }])), /damaged \(library\)/);
-refuses(broken((s) => (s.shortcuts.bypass = "Ctrl+C")), /damaged \(shortcuts\)/);
+refuses(broken((s) => (s.channels.main.preset.bands = [{ kind: "peak", fc: null, gainDb: 3, q: 1 }])), /damaged\. Nothing was changed/, "channels");
+refuses(broken((s) => (s.library = [{ name: "x" }])), /damaged\. Nothing was changed/, "library");
+refuses(broken((s) => (s.shortcuts.bypass = "Ctrl+C")), /damaged\. Nothing was changed/, "shortcuts");
 if (importSettings(broken((s) => delete s.shortcuts), other).shortcuts !== DEFAULT_SHORTCUTS) throw new Error("a file from before shortcuts gets the default ones");
-refuses(broken((s) => (s.mic.volumeDb = 90)), /damaged \(mic\)/);
+refuses(broken((s) => (s.mic.volumeDb = 90)), /damaged\. Nothing was changed/, "mic");
 // What evens out a channel is the channel's: neither an output's rule nor a game takes it along.
 if (followOutput({ main: tuned }, { main: "Bass" }, look, [])?.channels.main.evenOut !== 0.4) throw new Error("an output's preset keeps evenOut");
 const gameOpen = followApps({ main: { ...ch("Flat"), evenOut: 0.4 } }, {}, ["G"], { G: "Footsteps" }, () => "main", look, [])!;

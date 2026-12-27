@@ -9,6 +9,8 @@ export interface TrayItem {
 }
 
 export interface TrayState {
+  /** There are channels beside Game, so its name says something. */
+  channels: boolean;
   outputs: { id: string; name: string }[];
   /** The output in use, or the one that would be. */
   listening?: string;
@@ -32,8 +34,8 @@ export interface TrayState {
 export function trayMenu(s: TrayState): TrayItem[] {
   const items: TrayItem[] = [];
   if (s.outputs.length) items.push({ id: "outputs", label: "Play on", items: s.outputs.map((o) => ({ id: `output:${o.id}`, label: o.name, checked: o.id === s.listening })) });
-  if (s.sounds.length) items.push({ id: "sounds", label: "Game preset", items: s.sounds.map((n) => ({ id: `sound:${n}`, label: n, checked: n === s.sound.replace(/ \(edited\)$/, "") })) });
-  if (s.spatial) items.push({ id: "spatials", label: "Game spatial sound", items: s.spatial.choices.map((c) => ({ id: `spatial:${c.id}`, label: c.name, checked: c.id === s.spatial!.format })) });
+  if (s.sounds.length) items.push({ id: "sounds", label: s.channels ? "Game preset" : "Preset", items: s.sounds.map((n) => ({ id: `sound:${n}`, label: n, checked: n === s.sound.replace(/ \(edited\)$/, "") })) });
+  if (s.spatial) items.push({ id: "spatials", label: s.channels ? "Game spatial sound" : "Spatial sound", items: s.spatial.choices.map((c) => ({ id: `spatial:${c.id}`, label: c.name, checked: c.id === s.spatial!.format })) });
   items.push({ id: "bypass", label: "EQ on", checked: !s.bypass });
   if (s.micOn !== null && s.mics.length > 1) items.push({ id: "mics", label: "Talk into", items: s.mics.map((m) => ({ id: `usemic:${m.id}`, label: m.name, checked: m.id === s.micInUse })) });
   if (s.micOn !== null) items.push({ id: "mic", label: "Mic on", checked: s.micOn });

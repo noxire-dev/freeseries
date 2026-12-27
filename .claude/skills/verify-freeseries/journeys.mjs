@@ -22,6 +22,17 @@ const analyser = (test) => `call (async () => { const at = document.querySelecto
 const appBeside = "call new Promise((done) => { const f = document.createElement('iframe'); f.src = '/?media&chat'; f.style.cssText = 'position:fixed;left:2000px;width:1040px;height:700px'; f.onload = () => setTimeout(done, 800); document.body.append(f); })";
 const setRange = "const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); }, wait = (ms) => new Promise((r) => setTimeout(r, ms));";
 
+// A page change without the driver's waiting.
+const nav = (to) => `call [...document.querySelectorAll("button.nav")].find((b) => b.textContent.includes(${JSON.stringify(to)})).click()`;
+// AutoEq answers with two headphones; their curves wait for window.one() and window.two().
+const autoEq = "call (() => { const real = window.fetch; window.fetch = (url, o) => { url = String(url); if (url.endsWith('INDEX.md')) return Promise.resolve(new Response('- [Arctis One](./x/Arctis%20One) by x\\n- [Arctis Two](./x/Arctis%20Two) by x')); if (url.includes('ParametricEQ')) return new Promise((r) => (window[url.includes('One') ? 'one' : 'two'] = () => r(new Response('Preamp: -3 dB\\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1')))); return real(url, o); }; })()";
+// How often Windows was asked for its default output in 3.5 s.
+const asks = (test) => `call (async () => { const from = window.defaultAsked; await new Promise((r) => setTimeout(r, 3500)); const n = window.defaultAsked - from; if (!(n ${test})) throw new Error(\`asked \${n} times\`); })()`;
+const noCodes = "call (() => { const bad = document.body.innerText.match(/0x[0-9A-F]{8}|did not answer/i); if (bad) throw new Error(`on the screen: ${bad[0]}`); })()";
+
+// Where the Mic page's EQ begins: a message above it must not push it down.
+const still = "call (() => { const at = [...document.querySelectorAll('.page h2')].find((h) => h.textContent === 'Mic EQ').getBoundingClientRect().top, size = 'at' + innerWidth; window[size] ??= at; if (at !== window[size]) throw new Error(`the EQ moved from ${window[size]} to ${at}`); })()";
+
 export const journeys = {
   start: [...playing, "see section[aria-label=\"Output\"]", "shot start-mixer", "go /", "see button.status::Playing on"],
   // A stranger's first minute: install the device, take what Windows plays on, start. Then no more setup.
@@ -29,8 +40,8 @@ export const journeys = {
     "size 860x600", "wait 300", "shot setup-2-small", "size 1040x700", "click button::Start", "see .step.is-done::Playing on", "shot setup-3", "click button::Open the Mixer", "see button.status::Playing on"],
   // The download breaks off the first time in the mock: the version you have stays, and Update is there again.
   update: ["go /?update", ...playing.slice(1), "click button.nav::Settings", "click button::Check now", "see .row small::9.9.9 is out", "see button.nav::Update", "shot update-found",
-    "click button.button-primary::Update", "see .row small::Downloading", "shot update-loading", "see .row small::The update didn't work", "shot update-failed", "size 860x600", "wait 300", "shot update-failed-small"],
-  "update-offline": ["go /?offline", "click button.nav::Settings", "click button::Check now", "see .row small::Couldn't ask GitHub", "shot update-offline"],
+    "click button.button-primary::Update", "see .row small::Downloading", "shot update-loading", "see .row small::The download broke off. Check your connection, then press Update again.", "gone .page .notice", "shot update-failed", "size 860x600", "wait 300", "shot update-failed-small"],
+  "update-offline": ["go /?offline", "click button.nav::Settings", "click button::Check now", "see .row small::Couldn't ask GitHub", "gone .page .notice", "shot update-offline"],
   "update-newest": ["go /", "click button.nav::Settings", "click button::Check now", "see .row small::This is the newest version", "gone button.button-primary::Update", "shot update-newest"],
   preset: [...playing, "click button.nav::Everything", "click button.preset-trigger", "see [role=dialog]", "shot preset-picker",
     "click button.preset-row::Footsteps", "see .preset-trigger-name::Footsteps", "shot preset-loaded",
@@ -183,7 +194,7 @@ export const journeys = {
     "call (() => { const s = JSON.parse(localStorage.getItem('freeseries')); if (s.channels.main.volume !== 0.5 || !s.channels.media.muted || !s.bypass || s.mic.on) throw new Error(JSON.stringify(s.channels)); })()",
     "size 1040x700", "go /?media&chat", "see button.status::Playing, EQ off"],
   // Something that was waited for must not write back what the page was when the waiting began (2026-12-27).
-  "correction-late": [...playing, "click button.nav::Devices", "call (() => { const real = window.fetch; window.fetch = (url, o) => { url = String(url); if (url.endsWith('INDEX.md')) return Promise.resolve(new Response('- [Arctis One](./x/Arctis%20One) by x\\n- [Arctis Two](./x/Arctis%20Two) by x')); if (url.includes('ParametricEQ')) return new Promise((r) => (window[url.includes('One') ? 'one' : 'two'] = () => r(new Response('Preamp: -3 dB\\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1')))); return real(url, o); }; })()",
+  "correction-late": [...playing, "click button.nav::Devices", autoEq,
     "click main button::Find yours", "click .picker input", "key Ctrl+a", "type Arctis", "see .picker .row::Arctis One", "call [...document.querySelectorAll('.picker .row')].find((r) => r.textContent.includes('Arctis One')).querySelector('button').click()",
     "call [...document.querySelectorAll('.group-below:not(.picker *) button.link')].find((b) => b.textContent === 'Add').click()", "wait 100", "call window.one()", "wait 400", "shot correction-late",
     "call (() => { const { outputs } = JSON.parse(localStorage.freeseries); if (outputs.length !== 3 || outputs[0].correction?.name !== 'Arctis One') throw new Error(JSON.stringify(outputs)); })()",
@@ -206,7 +217,9 @@ export const journeys = {
     tray("running"), "see button.status::Playback stopped", "wait 100", analyser("!drawn && paints === 0"), "shot analyser-stopped", "click button.nav::Mixer", "wait 300", "shot mixer-stopped", "click button.nav::Everything", "wait 100", analyser("!drawn && paints === 0"),
     tray("running"), "see button.status::Playing on", "wait 300", analyser("drawn && paints >= 8")],
   // One failed look at the apps left its alert up for good.
-  "apps-fail": [...playing, "call apps.fail(true)", "see .notice-float::audio service", "shot apps-fail", "call apps.fail(false)", "gone .notice-float"],
+  "apps-fail": [...playing, "call apps.fail(true)", "see .notice-float::Windows doesn't say which apps are playing", "shot apps-fail", "call apps.fail(false)", "gone .notice-float",
+    // Closed, it stays closed until a look has worked.
+    "call apps.fail(true)", "click .notice-float button[aria-label=Close]", "wait 3500", "gone .notice-float", "call apps.fail(false)", "wait 3300", "call apps.fail(true)", "see .notice-float"],
   // Let go, the panel's slider jumped back to the volume from before for a moment.
   "flyout-slider": ["go /?media&chat", ...playing.slice(1), "wait 300", "size 320x620", "go /?flyout", appBeside,
     `call (async () => { ${setRange} const el = document.querySelector('.flyout input[type=range]'), out = el.closest('li').querySelector('output'), seen = []; new MutationObserver(() => seen.push(Number(out.textContent))).observe(out, { childList: true, characterData: true, subtree: true }); for (let v = 95; v >= 40; v -= 5) { set(el, v / 100); await wait(8); } el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await wait(900); if (seen.some((v, i) => i && v > seen[i - 1]) || seen.at(-1) !== 40) throw new Error(seen.join(' ')); })()`,
@@ -216,10 +229,52 @@ export const journeys = {
   // New keys for a shortcut: refused ones say why, Esc keeps the old, and the keys are let go while recording.
   shortcuts: ["go /", "click button.nav::Settings", "shot shortcuts", "click .shortcut::Ctrl+Shift+F10", "see .shortcut.is-recording::Press keys", "wait 200",
     "call (() => { if (Object.keys(window.shortcuts).length) throw new Error('still held while recording'); })()",
-    "key Ctrl+k", "see .row-detail::Hold Ctrl+Shift with it", "shot shortcuts-refused", "key Ctrl+Shift+F9", "see .row-detail::Already Previous Game preset", "key Escape", "see .shortcut::Ctrl+Shift+F10",
+    "key Ctrl+k", "see .row-detail::Hold Ctrl+Shift with it", "shot shortcuts-refused", "key Ctrl+Shift+F9", "see .row-detail::Already Previous preset", "key Escape", "see .shortcut::Ctrl+Shift+F10",
     "click .shortcut::Ctrl+Shift+F10", "key Ctrl+Shift+k", "see .shortcut::Ctrl+Shift+K", "gone .is-recording", "wait 200",
     "call (() => { if (window.shortcuts['next-sound'] !== 'Ctrl+Shift+K') throw new Error(JSON.stringify(window.shortcuts)); })()",
-    "click .shortcut::Ctrl+Shift+F11", "key Ctrl+Shift+t", "see .row-detail::Taken by another app", "click button[aria-label=\"No shortcut for Previous Game preset\"]", "see .shortcut::None", "shot shortcuts-changed",
+    "click .shortcut::Ctrl+Shift+F11", "key Ctrl+Shift+t", "see .row-detail::Taken by another app", "click button[aria-label=\"No shortcut for Previous preset\"]", "see .shortcut::None", "shot shortcuts-changed",
     "go /", "click button.nav::Settings", "see .shortcut::Ctrl+Shift+K", "see .shortcut::None", "click button::Reset to default", "see .shortcut::Ctrl+Shift+F9", "see button:disabled::Reset to default",
     "size 860x600", "click .shortcut::Ctrl+Shift+F9", "key Ctrl+Shift+F10", "see .row-detail::Already Next", "shot shortcuts-small"],
+  // QA round 3 (2026-12-27). Leaving a page took what was still running with it.
+  "setup-leave": ["go /?fresh", "click button::Install", "click button.nav::Mixer", "click button.status", "see button:disabled::Waiting for Windows", "shot setup-installing-back", "see .step.is-done::Installed as", "click button::Start", nav("Mixer"), "see button.status::Playing on", "wait 400", "click button.nav::Devices", "see .row .badge::Default", "gone .row-detail::Not your default yet", "shot setup-left"],
+  "add-leave": [...playing, "click button::Add Media channel", nav("Devices"), nav("Mixer"), "see button:disabled::Waiting for Windows", "see button:disabled::Add Chat channel", "shot add-back", "see section[aria-label=\"Media channel\"]",
+    // The first try fails while another page is open: it is said on the way back.
+    "call window.failSetup('Windows was not given permission.')", "click button::Add Chat channel", nav("Devices"), "wait 1600", nav("Mixer"), "see .notice-float::not given permission", "shot add-failed", "click .notice-float button[aria-label=Close]", "gone .notice-float", "click button::Add Chat channel", "see section[aria-label=\"Chat channel\"]", "wait 400"], // its last save is out before the next journey clears
+  // A preset that loads under a point in hand, or under a field in use, is not the one being edited.
+  "drag-switch": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Bass boost", "wait 500",
+    `call (async () => { const at = (n) => document.querySelector('g.handle[data-band="0"]').dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 1, clientX: 400 + n, clientY: 300 + n })); const el = document.querySelector('g.handle[data-band="0"]'); el.setPointerCapture = () => {}; el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1 })); at(0); await new Promise((r) => setTimeout(r, 50)); if (!document.querySelector('.preset-trigger-name').textContent.includes('(edited)')) throw new Error('the drag did nothing'); ${tray("sound:Footsteps").slice(5)}; for (let i = 0; i < 30; i++) { await new Promise((r) => setTimeout(r, 20)); at(i); } })()`,
+    "see .preset-trigger-name::Footsteps", "gone .preset-trigger-name::(edited)"],
+  "cell-switch": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Bass boost", "wait 500", "click input[aria-label=\"Band 1 gain\"]", "wait 100", tray("sound:Footsteps"), "wait 500",
+    "value input[aria-label=\"Band 1 gain\"] >> −4.0 dB", "key Escape", "wait 100", "see .preset-trigger-name::Footsteps", "gone .preset-trigger-name::(edited)"],
+  // The curve travels to the new preset; it was there for a frame first, then went back to set off.
+  "morph-start": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Bass boost", "wait 600",
+    `call (async () => { const d = () => document.querySelector('path.curve').getAttribute('d').split(/[ML]/).filter(Boolean).map((s) => +s.split(',')[1]); let jumped = 0; for (let k = 0; k < 16; k++) { const id = 'sound:' + (k % 2 ? 'Bass boost' : 'Footsteps'); const seen = [d()]; await new Promise((r) => setTimeout(r, Math.random() * 20)); window.dispatchEvent(new StorageEvent('storage', { key: 'freeseries.preview.pick', newValue: JSON.stringify({ id }) })); for (const t = performance.now(); performance.now() - t < 550; ) { await new Promise(requestAnimationFrame); seen.push(d()); } const end = seen.at(-1), far = (s) => Math.max(...end.map((v, i) => Math.abs(v - s[i]))), all = far(seen[0]); const r = seen.map((s) => far(s) / all); if (r.some((v, i) => i < 8 && v < 0.05 && r.slice(i + 1).some((w) => w > 0.8))) jumped++; } if (jumped) throw new Error(jumped + ' of 16 jumped'); })()`],
+  // A correction that arrives after a settings file took over was heard and shown nowhere.
+  "correction-import": [...playing, "click button.nav::Settings", "click button::Export", "wait 100", "click button.nav::Devices", autoEq, "click main button::Find yours", "click .picker input", "key Ctrl+a", "type Arctis", "see .picker .row::Arctis One", "click .picker .row button", nav("Settings"),
+    "call (() => { const el = document.querySelector('.page input[type=file]'); const d = new DataTransfer(); d.items.add(new File([Object.values(window.files)[0]], 'x.json')); el.files = d.files; el.dispatchEvent(new Event('change', { bubbles: true })); })()", "see .row small::Loaded.", "wait 300",
+    "call (async () => { window.heard = undefined; window.one(); await new Promise((r) => setTimeout(r, 500)); if (window.heard) throw new Error('the engine got it: ' + JSON.stringify(window.heard)); })()"],
+  // Nobody looks at a hidden page, so it doesn't ask what is on it.
+  "hidden-polls": ["go /?fresh", "click button::Install", "see .step.is-done::Installed as", hidden(true), "wait 200", asks("=== 0"), hidden(false), asks("> 0"), "click button.nav::Devices", hidden(true), "wait 200", asks("=== 0"), hidden(false), asks("> 0")],
+  // The second press came before the first move had been answered, and was lost.
+  "arrows-twice": ["go /?media&chat", ...playing.slice(1), "see li.app::Spotify", "call apps.slow(200)", "click li.app::Spotify", "key ArrowRight", "key ArrowRight", "see li.app[aria-label^=\"Spotify, in Chat\"]:focus", "wait 1500", "see li.app[aria-label^=\"Spotify, in Chat\"]", "call (() => { const to = JSON.parse(localStorage.freeseries).assignments.Spotify; if (to !== 'chat') throw new Error(to); })()"],
+  // The installer didn't start: the app came back as the old version and said nothing.
+  "update-blocked": ["go /?update&blocked", ...playing.slice(1), "click button.nav::Settings", "click button::Check now", "click button.button-primary::Update", "wait 3000", "see h2.toolbar-title::Settings", "see .row small::The update to 9.9.9 didn't work. Your version is still here.", "see button.button-primary::Update", "shot update-blocked", "size 860x600", "wait 300", "shot update-blocked-small",
+    "click button.button-primary::Update", "see .row small::Downloading"],
+  "update-done": ["go /?update", ...playing.slice(1), "click button.nav::Settings", "click button::Check now", "click button.button-primary::Update", "see .row small::The download broke off", "click button.button-primary::Update", "wait 3000", "see h2.toolbar-title::Mixer", "gone button.nav::Update", "click button.nav::Settings", "see .row small::Not checked yet"],
+  // Every way the sound can fail, in words and without a code.
+  "stuck-only": ["go /?stuck", "call [...document.querySelectorAll('.group-below li')].find((r) => r.textContent.includes('Arctis')).querySelector('button').click()", "click button.button-primary::Start", "see button.status b::Windows won't open Arctis Nova Pro Wireless", noCodes, "click button.nav::Devices", "see .row-draggable .is-problem::Windows won't open it. Replug it, or switch it off and on.", "gone .hint::Windows won't open", noCodes,
+    "call (() => { const row = document.querySelector('.row-draggable').getBoundingClientRect().height, at = document.querySelector('.actions-tight').getBoundingClientRect().height; if (row > 50.5 || at > 32.5) throw new Error(`the message takes room: row ${row}, buttons ${at}`); })()", "shot stuck-only", "size 860x600", "wait 300", "shot stuck-only-small"],
+  "none-on": ["go /?none", "click button.link::Add", "click button.button-primary::Start", "see button.status b::None of your outputs is on", "click button.nav::Devices", "see .hint::None of your outputs is on. Switch one on, or add another below.", "wait 5200", "see .status-dot.is-offline", "shot none-on", "size 860x600", "wait 300", "shot none-on-small"],
+  "mic-fails": [...playing, "click button.nav::Mic", "call [...document.querySelectorAll('.group-below li')].find((r) => r.textContent.includes('Arctis')).querySelector('button').click()", "shot mic-off", still, "size 860x600", "wait 300", still, "click input[aria-label=\"Mic on\"]", "see button.status::Mic live", "wait 300", still, "shot mic-on-small", "size 1040x700", "wait 300", still,
+    ...[["refused", "Windows won't open it", "Mic failed: Windows won't open Arctis Nova Pro Wireless. Replug it, or switch it off and on."], ["missing", "Not plugged in", "Mic failed: Arctis Nova Pro Wireless isn't plugged in. It goes live again when it is back."], ["cable", "VB-CABLE doesn't open", "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again."]].flatMap(([why, rail, page]) => [
+      `call window.failMic('${why}')`, `see button.status small::${rail}`, `see .mic-level .is-problem::${page}`, "see .mic-level b::No signal", "see .mic-level .hint::hear silence until this works", "gone .mic-level .hint::While this is off", noCodes, still, `shot mic-${why}`, "size 860x600", "wait 300", still, `shot mic-${why}-small`, "size 1040x700", "wait 300"]),
+    "call window.failMic(null)", "see button.status::Mic live", "gone .mic-level .is-problem"],
+  // An agent's mic EQ replaced one tuned by hand, for good.
+  "mic-agent": [...playing, "click button.nav::Mic", "click button.link::Add", "see button:disabled::Undo",
+    ...[3, -5].map((gain) => `call window.agent(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_mic', arguments: { bands: [{ type: 'peak', fc: 1000, gain_db: ${gain}, q: 1 }] } } })).then((a) => { if (/"isError":true/.test(a) || /"error"/.test(a)) throw new Error(a); })`),
+    "value input[aria-label=\"Band 1 gain\"] >> −5.0 dB", "click button::Undo", "value input[aria-label=\"Band 1 gain\"] >> +3.0 dB", "click button::Undo", "gone input[aria-label=\"Band 1 gain\"]"],
+  // Offline, the search said "Failed to fetch", and went on saying it.
+  "correction-offline": [...playing, "click button.nav::Devices", "call (() => { window.fetch = () => Promise.reject(new TypeError('Failed to fetch')); })()", "click main button::Find yours", "click .picker input", "key Ctrl+a", "type Arc", "see .picker .notice::Couldn't load the headphone list from GitHub. Check your connection, then type again.", "hover .picker .notice", "shot correction-offline", "size 860x600", "wait 300", "hover .picker .notice", "shot correction-offline-small", "click .picker input", autoEq, "type t", "see .picker .row::Arctis One", "gone .picker .notice"],
+  // One channel is called Everything, and there is no Game to speak of.
+  "one-channel": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Bass boost", "click button.preset-trigger", "click .fold summary::On this device", "click .device-rule input", "key Escape", "click button.nav::Devices", "see .row small::Loads Bass boost on Everything", "shot one-channel", "click button.nav::Settings", "see .row-title::Next preset", "gone .row-title::Game preset", "go /?media", "click button.nav::Devices", "see .row small::Loads Bass boost on Game", "click button.nav::Settings", "see .row-title::Next Game preset"],
 };

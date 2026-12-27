@@ -21,6 +21,8 @@ const RELEASE_DB = 0.9; // per frame: bars fall at ~27 dB/s, rise at once
 
 interface Props {
   preset: Preset;
+  /** Goes up when something else than an edit here replaced the preset. */
+  replaced: number;
   /** A fixed curve underneath (the headphone correction), drawn for reference only. */
   base?: Preset;
   selected: number | null;
@@ -37,7 +39,7 @@ interface Props {
   onRemove(index: number): void;
 }
 
-export default function EqGraph({ preset, base, selected, bypass, accent, interactive, spectrum, onSelect, onChange, onAdd, onRemove }: Props) {
+export default function EqGraph({ preset, replaced, base, selected, bypass, accent, interactive, spectrum, onSelect, onChange, onAdd, onRemove }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 800, h: 360 });
   useEffect(() => {
@@ -65,8 +67,10 @@ export default function EqGraph({ preset, base, selected, bypass, accent, intera
   };
   const round = (b: Band): Band => ({ ...b, fc: Math.round(b.fc), gainDb: Math.round(b.gainDb * 10) / 10, q: Math.round(b.q * 100) / 100 });
 
+  // A point in hand belongs to the preset it was picked up in.
+  const picked = useRef(replaced);
   const drag = (i: number) => (e: React.PointerEvent) => {
-    if (!(e.buttons & 1)) return;
+    if (!(e.buttons & 1) || picked.current !== replaced) return;
     const { px, py } = local(e);
     onChange(i, round({ ...preset.bands[i], fc: hzAt(px), gainDb: dbAt(py) }));
   };
@@ -216,6 +220,7 @@ export default function EqGraph({ preset, base, selected, bypass, accent, intera
             onFocus={() => onSelect(i)}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
+              picked.current = replaced;
               onSelect(i);
             }}
             onPointerMove={drag(i)}

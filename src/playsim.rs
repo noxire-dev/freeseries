@@ -1,7 +1,7 @@
 //! Playback against made-up clocks: `wasapi::Playback`, the product's own, and a copy of the loop it
 //! replaced. No audio device. Used by the tests in `wasapi.rs` and, for hours at a time, by `examples/feedsim.rs`.
 //!
-//! The model: Windows' engine takes 10 ms out of our render buffer every 10 ms and signals us; we wake some
+//! The model: Windows' engine takes one period (mostly 10 ms) out of our render buffer every period and signals us; we wake some
 //! time after that. Each channel's loopback hands over 10 ms packets on its own clock, at a random phase. A
 //! channel's audio is a ramp, so every sample heard says where it came from. A hole is silence inside a sound,
 //! a cut is samples missing from it. Delay is capture to engine: only differences between rows mean anything.
@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 const P: usize = 480; // 10 ms, mono
+const P_44: usize = 488; // 10.16 ms: 448 frames at 44.1 kHz, the period such a device has
 const MS: usize = 48;
 const LONGEST: usize = 330; // seconds: the ramp counts samples, and f32 does that up to 2^24
 const FROM_MS: f64 = 5000.0; // scored from here on
@@ -44,8 +45,9 @@ pub(crate) enum Plays {
 #[derive(Clone, Copy)]
 pub(crate) struct Scene {
     pub(crate) name: &'static str,
-    /// Late wakes per minute, 10 to 28 ms on top of the everyday 0 to 3.4.
+    /// Late wakes per minute, and how late, on top of the everyday 0 to 3.4 ms.
     pub(crate) late_per_min: f64,
+    pub(crate) late: (f64, f64),
     /// Packets held up per minute, and for how long.
     pub(crate) held_per_min: f64,
     pub(crate) held: (f64, f64),
@@ -53,11 +55,14 @@ pub(crate) struct Scene {
     pub(crate) ppm: f64,
     pub(crate) apart: bool,
     pub(crate) plays: [Plays; 2],
+    /// Frames the output takes at a time, and frames in a channel's packet.
+    pub(crate) pull: usize,
+    pub(crate) packet: usize,
 }
 
 pub(crate) fn rows() -> Vec<Scene> {
     use Plays::*;
-    let calm = Scene { name: "calm", late_per_min: 0.0, held_per_min: 0.0, held: (5.0, 20.0), ppm: 30.0, apart: false, plays: [Always, Always] };
+    let calm = Scene { name: "calm", late_per_min: 0.0, late: (10.0, 28.0), held_per_min: 0.0, held: (5.0, 20.0), ppm: 30.0, apart: false, plays: [Always, Always], pull: P, packet: P };
     vec![
         calm,
         Scene { name: "6 packets a minute held 5-20 ms", held_per_min: 6.0, ..calm },
@@ -69,8 +74,26 @@ pub(crate) fn rows() -> Vec<Scene> {
         Scene { name: "clocks 400 ppm apart", ppm: 200.0, apart: true, ..calm },
         Scene { name: "sounds from silence, both channels", plays: [Sounds(3000.0, 1700.0), Sounds(400.0, 2300.0)], ..calm },
         Scene { name: "sounds from silence over a steady one", plays: [Always, Sounds(700.0, 1100.0)], ..calm },
+        Scene { name: "44.1 kHz output", pull: P_44, ..calm },
+        Scene { name: "44.1 kHz channels", packet: P_44, ..calm },
+        LATE_BY_A_PERIOD,
     ]
 }
+
+/// The one row that got worse with the single lead: a wake this late never found the output empty before. It is
+/// heard now when a packet is late at the same time.
+pub(crate) const LATE_BY_A_PERIOD: Scene = Scene {
+    name: "6 wakes a minute 10-16 ms late",
+    late_per_min: 6.0,
+    late: (10.0, 16.0),
+    held_per_min: 0.0,
+    held: (5.0, 20.0),
+    ppm: 30.0,
+    apart: false,
+    plays: [Plays::Always, Plays::Always],
+    pull: P,
+    packet: P,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Way {
@@ -108,6 +131,7 @@ impl Score {
 
 struct Chan {
     plays: Plays,
+    packet: f64,
     /// What the output holds of it.
     device: VecDeque<f32>,
     phase: f64,
@@ -153,7 +177,7 @@ impl Chan {
         let mut new_sound = false;
         // Less two: a reader that was easing when the sound before ended keeps its last frame until this one.
         while self.sounds.front().is_some_and(|s| index > s.0 as f64 - 2.5) {
-            self.started = { let s = self.sounds.pop_front().unwrap(); s.1 - s.0 as f64 / P as f64 * self.period };
+            self.started = { let s = self.sounds.pop_front().unwrap(); s.1 - s.0 as f64 / self.packet * self.period };
             new_sound = true;
         }
         if at > FROM_MS {
@@ -165,7 +189,7 @@ impl Chan {
             score.cuts += (step > 2.5) as u64; // easing and f32's rounding make it 0, 1 or 2
             if one {
                 score.heard += 1;
-                score.delay += at - (self.started + (index / P as f64 - 1.0) * self.period);
+                score.delay += at - (self.started + (index / self.packet - 1.0) * self.period);
             }
         }
         (self.last, self.quiet) = (index, 0);
@@ -187,12 +211,12 @@ pub(crate) fn simulate(way: Way, scene: &Scene, seed: u64, seconds: usize) -> Sc
     let mut score = Score::default();
     let mut chans: Vec<Chan> = scene.plays.iter().enumerate().map(|(i, &plays)| {
         let ppm = if scene.apart { [scene.ppm, -scene.ppm][i] } else { rng.within(-scene.ppm, scene.ppm) };
-        let mut c = Chan { plays, device: VecDeque::new(), phase: 1000.0 + rng.within(0.0, 10.0), period: 10.0 * (1.0 + ppm * 1e-6), n: 0, arrives: 0.0, given: 0, sounds: VecDeque::new(), started: 0.0, was_on: false, last: -1.0, quiet: 0 };
+        let mut c = Chan { plays, packet: scene.packet as f64, device: VecDeque::new(), phase: 1000.0 + rng.within(0.0, 10.0), period: scene.packet as f64 / MS as f64 * (1.0 + ppm * 1e-6), n: 0, arrives: 0.0, given: 0, sounds: VecDeque::new(), started: 0.0, was_on: false, last: -1.0, quiet: 0 };
         c.arrives = c.arrival(scene, &mut rng);
         c
     }).collect();
     let room = if let Way::Product { room_ms } = way { room_ms * MS } else { 1056 };
-    let mut product = Playback::new(chans.len(), 48_000, 1, 10, room);
+    let mut product = Playback::new(chans.len(), 48_000, 1, scene.pull, scene.pull.max(scene.packet).div_ceil(MS), room);
     let mut before = Before {
         feeds: chans.iter().map(|_| {
             let (q, seen) = (Arc::new(Mutex::new(VecDeque::new())), Arc::new(AtomicU64::new(0)));
@@ -205,15 +229,16 @@ pub(crate) fn simulate(way: Way, scene: &Scene, seed: u64, seconds: usize) -> Sc
     };
     debug_assert!(SILENT_AFTER_MS < 200, "a stall is longer than a pause in the packets");
     let (mut pass, mut woke) = (0u64, 0f64);
-    let (mut buf, mut packet) = (vec![0f32; 4800], vec![0f32; P]);
+    let (mut buf, mut packet) = (vec![0f32; 4800], vec![0f32; scene.packet]);
+    let period = scene.pull as f64 / MS as f64;
     while pass < 100 + seconds as u64 * 100 {
-        let extra = if rng.next() < scene.late_per_min / 6000.0 { rng.within(10.0, 28.0) } else { 0.0 };
-        let now = pass as f64 * 10.0 + rng.within(0.0, 3.4) + extra;
+        let extra = if rng.next() < scene.late_per_min / 6000.0 { rng.within(scene.late.0, scene.late.1) } else { 0.0 };
+        let now = pass as f64 * period + rng.within(0.0, 3.4) + extra;
         // The engine takes its share at every pass up to now, whether we were there or not.
-        while pass as f64 * 10.0 <= now {
-            let at = pass as f64 * 10.0;
+        while pass as f64 * period <= now {
+            let at = pass as f64 * period;
             for (which, c) in chans.iter_mut().enumerate() {
-                for i in 0..P {
+                for i in 0..scene.pull {
                     let v = c.device.pop_front();
                     c.heard(v, at + i as f64 / MS as f64, which == 0, &mut score);
                 }
@@ -231,7 +256,7 @@ pub(crate) fn simulate(way: Way, scene: &Scene, seed: u64, seconds: usize) -> Sc
                         c.sounds.push_back((c.given, c.phase + c.n as f64 * c.period));
                     }
                     packet.iter_mut().enumerate().for_each(|(i, x)| *x = (c.given + i) as f32 + 1.0);
-                    c.given += P;
+                    c.given += scene.packet;
                     match way {
                         Way::Product { .. } => product.take_in(which, now_ms, &packet),
                         Way::Before => {

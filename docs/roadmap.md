@@ -364,3 +364,30 @@ Surfaces: pages, tray panel, agent (`set_channel_cleanup`, `set_mic` even_out, `
 The size comparison on it, measured 2026-12-27: `SteelSeriesGG126.0.0Setup.exe` is 441,734,040 bytes and `FreeSeries-setup.exe` 0.4.1 is 3,057,247; on this PC GG 119 takes 1,239 MB in Program Files and FreeSeries 9 MB (WebView2, which Windows 11 brings, is not counted). **Not claimed: that FreeSeries uses less memory or CPU than Sonar.** GG was not running, so nothing was compared. `tools/compare-load.ps1` measures both; FreeSeries alone was at 13 % of one core and 489 MB private over 50 s on this PC, web view included, window state not recorded.
 
 **Not proven on hardware:** handing back at sign-out and shutdown, FxSound beside us, mixed sample rates, 5.1 and mono outputs, a second-input mic, the crossfades by ear, the mic falling over to the next one with a real stuck headset. Known and left: the audio thread still writes to the log when something glitches.
+
+## Performance pass (2026-12-27)
+
+A swarm went through the engine, the shell and the UI for delay, load, memory and bugs. The plan is in `docs/perf-swarm.md`, the findings and how each was measured in `docs/qa/2026-12-27-*.md`. Somebody had promised 10x. Nothing got ten times better as a whole; silence did, and most of the rest is a third to a half.
+
+**Measured offline or on the mock backend:**
+
+| | before | after | how |
+|---|---|---|---|
+| Noise removal on a silent mic, per 10 ms | 424 µs | 30 µs | `examples/dspbench.rs` |
+| The same on a silent call | 843 µs | 53 µs | |
+| 10-band EQ on a silent channel | 9 µs | 0.5 µs | |
+| Playback delay, calm | 46.9 ms | 34.8 ms | simulation, `examples/feedsim.rs`, 1.6 h a row |
+| Playback delay, 180 late wakes a minute (holes) | 82.6 ms (17,760) | 59.9 ms (120) | simulation |
+| Playback delay, 44.1 kHz output | 50.7 ms | 38.0 ms | simulation |
+| Mixer, playing: renderer | 8.5 % of a core | 3.6 % | headless Chrome, mock backend |
+| Channel page, stopped: renderer | 5 % | about 0 | |
+| Minimised window | keeps painting | 0.6 % | the real shell with a bare page |
+| Settings saved during a drag | 81 to 119 a second | 4 | |
+
+**Playback has one lead of 22 ms over the output instead of two margins of 32.** An output that refuses a 60 ms buffer keeps the old margins. **One case got worse:** at 6 wakes a minute that come 10 to 16 ms late, 24 clicks in 1.6 simulated hours where there were none. Later wakes click less than before (78 against 108). That is the price of the 12 ms. The README's "about 35 ms" is from 2026-09-23, before the cushion went from 8 to 12 ms, and stays until `latency.rs render` has run on the real outputs again.
+
+**Bugs found on the way and fixed:** a NaN reaching the noise removal was undefined behaviour in the FFT library; one failed device listing ended a healthy session; a switched-off headset counted as on; the Windows default could stay on the wrong device after one refused try; clicks when switching the mic's noise removal and thumps between presets; an AutoEq download that came in late wiped an output added meanwhile. One sample far beyond full scale (1e36) broke the noise removal for good. An output that dies every few seconds never gave way to the next one; now it does after ten tries, and it is named like one that won't open. A missing VB-CABLE was called an unplugged microphone. Outputs that come and go are noticed from Windows' own events (`src/watch.rs`).
+
+**QA by three fresh workers** (`docs/qa/2026-12-27-qa-*.md`) found one regression of ours, a tick every 7 minutes on 44.1 kHz devices, fixed before it was released; the rest was older. Left from their lists: the hand-back retry can overrule a calls device picked while Windows was refusing to move it; the Windows default isn't looked at again after a hand-back; an output that goes silent a second time within ten seconds stays silent.
+
+**Not proven on hardware:** all of the playback change by ear and by `latency.rs`, a real plug and unplug through `src/watch.rs`, an output that goes silent without an error, the installer failing after the app has let go. **Known and left:** 4 to 11 s of unprocessed sound at logon until the window has loaded; the log is still written on the audio thread; `--disable-gpu` would save 80 to 100 MB but costs a third more CPU on the EQ page.
