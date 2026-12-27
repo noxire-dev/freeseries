@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeSeries: a free Sonar alternative that keeps your Atmos on</title>
+<meta name="description" content="A free, open-source mixer, EQ and mic cleaner for Windows. It works with any headset, comes after your own Dolby Atmos or DTS, and needs no account.">
+<link rel="canonical" href="https://freeseries.mirako.computer/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://freeseries.mirako.computer/">
+<meta property="og:title" content="FreeSeries: the free Sonar alternative that keeps your Atmos on">
+<meta property="og:description" content="Mixer, EQ and mic cleaner for Windows. Any headset, no account, open source.">
+<meta property="og:image" content="https://freeseries.mirako.computer/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0d0e10">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="mark" href="#top" aria-label="FreeSeries, top of the page">FreeSeries<span aria-hidden="true"><i></i><i></i><i></i></span></a>
+  <nav aria-label="Page">
+    <a href="#sonar">Coming from Sonar</a>
+    <a href="#install">Installing</a>
+    <a href="https://github.com/noxire-dev/freeseries">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero" id="top">
+  <div class="hero-words">
+    <h1>The free Sonar alternative that keeps your Atmos on.</h1>
+    <div class="hero-side">
+      <p>A mixer, an EQ and a clean microphone for Windows. Works with any headset. No account.</p>
+      <a class="get" href="https://github.com/noxire-dev/freeseries/releases/latest/download/FreeSeries-setup.exe">Download for Windows</a>
+      <small>Beta, 3 MB, Windows 11. <a class="whole" href="#install">What Windows will ask</a></small>
+    </div>
+  </div>
+
+  <div class="eq" id="eq">
+    <div class="eq-tools">
+      <button class="listen" id="listen" type="button" aria-pressed="false">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path class="play" d="M4 2.5v11l9-5.5z"/><path class="stop" d="M3.5 3.5h9v9h-9z"/></svg>
+        <span>Hear it</span>
+      </button>
+      <div class="switch" role="group" aria-label="Preset">
+        <button type="button" data-preset="flat" aria-pressed="false">Flat</button>
+        <button type="button" data-preset="steps" aria-pressed="true">Footsteps</button>
+      </div>
+      <p id="eq-says" role="status">Footsteps under a loud rumble. Press Hear it, then switch to Flat.</p>
+    </div>
+    <div class="graph" id="graph">
+      <svg viewBox="0 0 1000 300" preserveAspectRatio="none" aria-hidden="true">
+        <g class="grid" id="grid"></g>
+        <path class="live" id="live"/>
+        <path class="body" id="body"/>
+        <path class="curve" id="curve" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <div class="ticks" id="ticks" aria-hidden="true"></div>
+    </div>
+  </div>
+</section>
+
+<section class="field game">
+  <div class="words">
+    <h2>Game</h2>
+    <p class="lead">Hear the steps, not the rumble.</p>
+    <p>A full parametric EQ on whatever you play. Tie a preset to a game: it loads when the game opens and goes away when it closes.</p>
+    <p>Presets from AutoEq, Peace and Equalizer APO load as they are.</p>
+  </div>
+  <img src="equalizer.webp" width="2080" height="1400" alt="FreeSeries' Game page: the Footsteps preset as an orange curve over the live spectrum, with a table of its five bands." loading="lazy">
+</section>
+
+<section class="field media">
+  <div class="words">
+    <h2>Media</h2>
+    <p class="lead">Turn the music down, not the match.</p>
+    <p>Game, Media and Chat each have their own volume and EQ. Drag Spotify where it belongs and it stays there, also after a restart.</p>
+  </div>
+  <img src="mixer.webp" width="2080" height="1400" alt="The Mixer: Game, Media and Chat side by side, each with its curve, its apps and a fader, next to the output." loading="lazy">
+</section>
+
+<section class="field chat">
+  <div class="words">
+    <h2>Chat</h2>
+    <p class="lead">Your friend's fan stays in their room.</p>
+    <p>Take the noise off other people's voices. Then even them out, so the one who whispers and the one who shouts land in the same place.</p>
+  </div>
+  <img src="chat.webp" width="1316" height="742" alt="Two sliders from the Chat page: Even out loudness at 50 percent, Remove noise at 80 percent." loading="lazy">
+</section>
+
+<section class="field mic">
+  <div class="words">
+    <h2>Mic</h2>
+    <p class="lead">Your keyboard stays out of the call.</p>
+    <p>FreeSeries cleans your voice and hands it to Discord as a microphone called FreeSeries Mic. Headset off? The next mic takes over.</p>
+    <p>This part needs <a href="https://vb-audio.com/Cable/">VB-CABLE</a>, a free virtual cable, and one restart.</p>
+  </div>
+  <img src="mic.webp" width="2080" height="1400" alt="The Mic page: two microphones in order of preference, noise removal at 100 percent and the level of the outgoing voice." loading="lazy">
+</section>
+
+<section class="sonar" id="sonar">
+  <h2>Coming from Sonar?</h2>
+  <div class="path" role="img" aria-label="The order of the sound: your game, then Dolby Atmos or DTS, then the FreeSeries EQ, then your headphones.">
+    <span>Your game</span><b></b><span>Atmos or DTS</span><b></b><span class="us">FreeSeries EQ</span><b></b><span>Your headphones</span>
+  </div>
+  <table>
+    <thead><tr><td></td><th scope="col">FreeSeries</th><th scope="col">Sonar</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Dolby Atmos and DTS</th><td>Stay on. The EQ comes after them</td><td><a href="https://support.steelseries.com/hc/en-us/articles/16955698891021-Can-I-use-Dolby-Atmos-with-Sonar">SteelSeries says to turn them off</a> for its own spatial sound</td></tr>
+      <tr><th scope="row">Account</th><td>None</td><td><a href="https://support.steelseries.com/hc/en-us/articles/14387310051213-How-to-Create-a-SteelSeries-Account">A SteelSeries account</a> for the GG app it lives in</td></tr>
+      <tr><th scope="row">Source code</th><td><a href="https://github.com/noxire-dev/freeseries">Open</a>, AGPL-3.0</td><td>Closed</td></tr>
+      <tr><th scope="row">Headsets</th><td>Any</td><td>Any</td></tr>
+      <tr><th scope="row">Price</th><td>Free</td><td>Free</td></tr>
+      <tr><th scope="row">Spatial sound of its own</th><td>No. It uses the one you have in Windows</td><td>Yes</td></tr>
+      <tr><th scope="row">Separate mix for a stream</th><td>No</td><td>Yes</td></tr>
+    </tbody>
+  </table>
+  <p class="aside">If you live in those last two rows, stay with Sonar.</p>
+</section>
+
+<section class="install" id="install">
+  <h2>What Windows will ask</h2>
+  <ol>
+    <li>
+      <div class="screen smart" role="img" aria-label="Drawing of the Windows warning: Windows protected your PC, with More info and then Run anyway.">
+        <strong>Windows protected your PC</strong>
+        <span>Microsoft Defender SmartScreen prevented an unrecognized app from starting.</span>
+        <u>More info</u>
+        <em>Run anyway</em>
+      </div>
+      <h3>First, a blue warning</h3>
+      <p>The installer isn't code-signed yet, so Windows doesn't know it. Choose <b>More info</b>, then <b>Run anyway</b>. To check the file first, compare its <a class="whole" href="https://github.com/noxire-dev/freeseries/releases/latest">SHA-256</a>.</p>
+    </li>
+    <li>
+      <div class="screen uac" role="img" aria-label="Drawing of the Windows permission question with Yes and No.">
+        <strong>Do you want to allow this app to make changes to your device?</strong>
+        <span><em>Yes</em><i>No</i></span>
+      </div>
+      <h3>Then one permission</h3>
+      <p>Setup adds an audio device your apps play into. Its driver is FxSound's, signed by Microsoft and unchanged.</p>
+    </li>
+    <li>
+      <div class="screen shot"><img src="setup.webp" width="660" height="495" alt="FreeSeries' setup page: choose what you listen on, then press Start." loading="lazy"></div>
+      <h3>Then what you listen on</h3>
+      <p>The output you use now is already picked. Press <b>Start</b>, and that's it.</p>
+    </li>
+  </ol>
+</section>
+
+<section class="know">
+  <h2>Before you download</h2>
+  <ul>
+    <li><b>It's a beta.</b> I use it every day, but on one PC. Yours may find something new. <a href="https://github.com/noxire-dev/freeseries/issues">Tell me what</a>.</li>
+    <li><b>It adds about 35 ms of delay.</b> The mic path adds about 115 ms.</li>
+    <li><b>It hardly goes online.</b> Once a day it asks GitHub for a new version, which you can switch off, and it fetches the headphone correction you search for. No telemetry.</li>
+    <li><b>You can take it off again.</b> Uninstall it in Windows Settings and your old output comes back. The audio device stays until you remove "FxSound Audio Enhancer" in Device Manager.</li>
+  </ul>
+</section>
+</main>
+
+<footer class="end">
+  <p>Keep your Atmos.</p>
+  <a class="get" href="https://github.com/noxire-dev/freeseries/releases/latest/download/FreeSeries-setup.exe">Download for Windows</a>
+  <div class="small">
+    <span><a href="https://github.com/noxire-dev/freeseries">Source</a> <a href="https://github.com/noxire-dev/freeseries/blob/master/CHANGELOG.md">Changes</a> <a href="https://github.com/noxire-dev/freeseries/blob/master/LICENSE">License</a> <a href="https://mirako.computer">Made at Mirako</a></span>
+    <span>Not connected to SteelSeries, Dolby, DTS or FxSound. Their names belong to them.</span>
+  </div>
+</footer>
+<script src="eq.js" defer></script>
+</body>
+</html>

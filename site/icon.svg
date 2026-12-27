@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3c3c3f"/>
+      <stop offset="1" stop-color="#18181a"/>
+    </linearGradient>
+  </defs>
+  <!-- One idea, drawn big enough to survive 16 px in the tray: an EQ curve with the band in hand. -->
+  <rect x="24" y="24" width="976" height="976" rx="224" fill="url(#tile)"/>
+  <rect x="28" y="28" width="968" height="968" rx="220" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="8"/>
+  <path d="M136 664H250C392 664 398 336 512 336S632 664 774 664H888" fill="none" stroke="#ffffff" stroke-width="88" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="512" cy="336" r="108" fill="#0a84ff" stroke="#1c1c1e" stroke-width="40"/>
+</svg>
