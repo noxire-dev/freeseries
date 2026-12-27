@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentApi, HotkeyAction, HeadsetApi, HeadsetFeatures, HeadsetState, FilesApi, AppsApi, AutoEqApi, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, Snapshot, SpatialApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AgentApi, HotkeyAction, HeadsetApi, HeadsetFeatures, HeadsetState, FilesApi, AppsApi, AutoEqApi, AutoEqEntry, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, Snapshot, SpatialApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
 import { pickedVolume, trayMenu, trayPick } from "./tray";
 import type { FlyoutState } from "./tray";
 import { exportSettings, importSettings } from "./backup";
@@ -14,6 +14,7 @@ import type { AgentHost } from "./agent";
 import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, freeName, offered, keepUnsaved, pushUndo } from "./store";
 import type { NamedPreset, Saved, SavedChannel, SavedMic, SavedOutput, SettingsStore, UndoStep } from "./store";
 import { levelMatch } from "./eqmath";
+import { spaced } from "./pace";
 import { OFF, spatialError, spatialName } from "./spatial";
 import type { Spatial } from "./spatial";
 import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
@@ -32,6 +33,9 @@ const NAV_ICONS = {
 const TITLES: Partial<Record<View, string>> = { mixer: "Mixer", devices: "Devices", ear: "Ear test", mic: "Mic", plugins: "Plugins", settings: "Settings", log: "Log", setup: "Set up FreeSeries" };
 /** Pages reached from Settings keep it lit in the sidebar. */
 const UNDER_SETTINGS = new Set<View>(["log"]);
+
+/** How often a drag sends the engine its next step. */
+const PLAN_MS = 33;
 
 export default function App(p: {
   engine: EngineApi;
@@ -161,10 +165,26 @@ export default function App(p: {
   }, [engine]);
 
   const current: Saved = { source, outputs, removed, running, autoSwitch, chosen: chosenOutput, lookForUpdates, hotkeys: hotkeysOn, shortcuts, channels: mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
+  const installing = updates.update.state === "installing"; // the installer ends the app without a word to it
   useEffect(
-    () => settings.save(current),
-    [source, outputs, removed, running, autoSwitch, chosenOutput, lookForUpdates, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
+    () => (installing ? settings.save(current) : settings.saveSoon(current)),
+    [installing, source, outputs, removed, running, autoSwitch, chosenOutput, lookForUpdates, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
   );
+
+  const [plan] = useState(() => spaced(PLAN_MS, engine.setPlan));
+  // Nothing stays held back once the page can be gone. It isn't told when the app quits, but the tray takes the focus first.
+  useEffect(() => {
+    const flush = () => (settings.flush(), plan.flush());
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("blur", flush);
+    document.addEventListener("visibilitychange", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("blur", flush);
+      document.removeEventListener("visibilitychange", flush);
+      flush(); // started over with other settings: the old plan must not come after the new one
+    };
+  }, [settings, plan]);
 
   // The mic path follows its settings; the backend keeps it open and reopens it by itself.
   // A monitor comes back from a restart under a new endpoint id; the saved entry follows it.
@@ -319,8 +339,9 @@ export default function App(p: {
   const shape = running && plannedChannels.length && planned.length ? `${JSON.stringify(plannedChannels)}|${planned.map((o) => o.id).join("|")}|${JSON.stringify(idle)}` : null;
   useEffect(() => {
     const now = latest.current;
-    engine.setPlan(shape ? { channels: now.plannedChannels, outputs: now.planned.map((o) => ({ id: o.id, preset: o.correction?.preset ?? FLAT })) } : null);
-  }, [engine, shape]);
+    if (shape) plan.soon({ channels: now.plannedChannels, outputs: now.planned.map((o) => ({ id: o.id, preset: o.correction?.preset ?? FLAT })) });
+    else plan.now(null);
+  }, [plan, shape]);
 
   // Windows keeps an app pinned to a channel's device whether FreeSeries runs or not, and without the
   // engine that device is a dead end. So quitting hands every app back to the Windows default
@@ -364,12 +385,14 @@ export default function App(p: {
   // Spatial sound can be changed in Windows as well, so it is looked at again: often while someone may be looking
   // at it here, rarely behind a closed window, where only the tray menu and the rules care.
   const spatialIds = [...channels.map((c) => c.device.id), ...outputs.map((o) => o.id).filter((id) => devices.some((d) => d.id === id))].join("|");
+  const spatialNow = useRef(spatialIds); // switching takes a while, and the list is read again after it
+  spatialNow.current = spatialIds;
   const spatialRound = useRef(0); // an answer from before a switch is old news
   const readSpatial = useCallback(async () => {
     const round = ++spatialRound.current;
-    const found = await p.spatial.read(spatialIds ? spatialIds.split("|") : []).catch(() => null);
+    const found = await p.spatial.read(spatialNow.current ? spatialNow.current.split("|") : []).catch(() => null);
     if (found && round === spatialRound.current) setSpatial(unchanged(found));
-  }, [p.spatial, spatialIds]);
+  }, [p.spatial]);
   useEffect(() => {
     let last = 0;
     const look = () => {
@@ -384,7 +407,7 @@ export default function App(p: {
       clearInterval(poll);
       document.removeEventListener("visibilitychange", look);
     };
-  }, [readSpatial]);
+  }, [readSpatial, spatialIds]);
   /** Switches a device's spatial sound. Its audio cuts out for a moment. Rejects with a sentence, which the pages show too. */
   const switchSpatial = async (device: string, format: string) => {
     spatialRound.current++;
@@ -446,18 +469,20 @@ export default function App(p: {
     sound: (mixer.main ?? DEFAULT_CHANNEL).presetName,
   });
 
-  // Stable identities: the graph restarts its analyser loop when these change.
-  // Nothing is playing, so there is nothing to analyse: say so without asking the engine
-  // 30 times a second. The graph clears itself when it is handed null.
-  const spectrum = useCallback(() => (audioOn ? engine.spectrum(96) : Promise.resolve(null)), [engine, audioOn]);
+  // Stable identities: the graph restarts its analyser loop when these change. Null: nothing is playing, so the graph
+  // clears itself and rests.
+  const spectrum = useMemo(() => (audioOn ? () => engine.spectrum(96) : null), [engine, audioOn]);
   const setAnalysing = useCallback((on: boolean) => void engine.setAnalysing(on), [engine]);
   const micLive = mic.on && micStatus.running; // the status is not asked for while the mic is off, so it goes stale
-  const micSpectrum = useCallback(() => (micLive ? p.mic.spectrum(96) : Promise.resolve(null)), [p.mic, micLive]);
+  const micSpectrum = useMemo(() => (micLive ? () => p.mic.spectrum(96) : null), [p.mic, micLive]);
   const setMicAnalysing = useCallback((on: boolean) => void p.mic.setAnalysing(on).catch(() => {}), [p.mic]);
 
   // The output whose correction is shown and changed: the one that is playing, or the preferred one while stopped.
   const activeId = status.state === "running" ? status.output : undefined;
   const editing = outputs.find((o) => o.id === activeId) ?? outputs[0];
+  /** For whatever waited (a download, a file being read): the page has moved on since the render it started in. */
+  const now = useRef({ settings: current, activeId });
+  now.current = { settings: current, activeId };
   // The channel whose page is open.
   const editingChannel = channels.find((c) => c.key === editingKey) ?? channels[0];
   const sound = (editingChannel && mixer[editingChannel.key]) ?? DEFAULT_CHANNEL;
@@ -483,8 +508,9 @@ export default function App(p: {
 
   /** Loads a whole preset over a channel's sound, from anywhere. A curve tuned by hand and never saved goes into the presets first. */
   const loadPreset = (key: string, { name, preset }: NamedPreset, why = "unsaved", agent?: true) => {
-    setLibrary((old) => keepUnsaved(old, mixer[key] ?? DEFAULT_CHANNEL, why));
-    remember(key, mixer[key] ?? DEFAULT_CHANNEL, true);
+    const before = now.current.settings.channels[key] ?? DEFAULT_CHANNEL;
+    setLibrary((old) => keepUnsaved(old, before, why));
+    remember(key, before, true);
     setMixer((old) => ({ ...old, [key]: { ...(old[key] ?? DEFAULT_CHANNEL), presetName: name, preset, agent } }));
   };
   const viewRef = useRef(view);
@@ -571,9 +597,20 @@ export default function App(p: {
     for (const [key, format] of Object.entries(result.formats)) pickSpatial(channels.find((c) => c.key === key)!.device.id, format);
   }, [openApps, appSpatial, assignments, testing, layout, spatial]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Counts the choices per output, so a download that comes in after another one is dropped. */
+  const corrections = useRef<Record<string, number>>({});
+  const chooseCorrection = (outputId: string) => (corrections.current[outputId] = (corrections.current[outputId] ?? 0) + 1);
   const applyCorrection = (outputId: string, correction: SavedOutput["correction"]) => {
-    setOutputs(outputs.map((o) => (o.id === outputId ? { ...o, correction } : o)));
-    if (outputId === activeId) engine.setPreset(correction?.preset ?? FLAT);
+    chooseCorrection(outputId);
+    setOutputs((old) => old.map((o) => (o.id === outputId ? { ...o, correction } : o)));
+    if (outputId !== now.current.activeId) return;
+    plan.flush(); // a plan held back still has the old one in it
+    engine.setPreset(correction?.preset ?? FLAT);
+  };
+  const downloadCorrection = async (outputId: string, entry: AutoEqEntry) => {
+    const choice = chooseCorrection(outputId);
+    const { preset } = await engine.parsePreset(await p.autoEq.fetchPreset(entry));
+    if (choice === corrections.current[outputId]) applyCorrection(outputId, { name: entry.name, source: entry.source, path: entry.path, preset });
   };
 
   // Shortcuts arrive while a game has the screen, so they act on the latest state without the
@@ -693,7 +730,7 @@ export default function App(p: {
     spectrum: async (bands, channel) => {
       engine.setAnalysing(true);
       clearTimeout(analyserOff.current);
-      analyserOff.current = window.setTimeout(() => viewRef.current !== "channel" && engine.setAnalysing(false), 1500);
+      analyserOff.current = window.setTimeout(() => (viewRef.current !== "channel" || document.hidden) && engine.setAnalysing(false), 1500);
       return channel ? engine.channelSpectrum(channel.key, channel.afterEq, bands) : engine.spectrum(bands);
     },
     searchHeadphones: async (query) => {
@@ -704,7 +741,7 @@ export default function App(p: {
       if (!editing) return false;
       if (name === null) return applyCorrection(editing.id, null), true;
       const entry = (await p.autoEq.index()).find((e) => e.name === name);
-      if (entry) applyCorrection(editing.id, { name: entry.name, source: entry.source, path: entry.path, preset: (await engine.parsePreset(await p.autoEq.fetchPreset(entry))).preset });
+      if (entry) await downloadCorrection(editing.id, entry);
       return !!entry;
     },
     mic: async () => {
@@ -715,13 +752,16 @@ export default function App(p: {
     micSpectrum: async (bands) => {
       p.mic.setAnalysing(true);
       clearTimeout(micAnalyserOff.current);
-      micAnalyserOff.current = window.setTimeout(() => viewRef.current !== "mic" && p.mic.setAnalysing(false), 1500);
+      micAnalyserOff.current = window.setTimeout(() => (viewRef.current !== "mic" || document.hidden) && p.mic.setAnalysing(false), 1500);
       return p.mic.spectrum(bands);
     },
   };
   useEffect(() => {
     const version = p.info.about().then((a) => a.version, () => "unknown");
-    const answer = async (message: string) => createAgent(agentHost.current, await version)(message);
+    const answer = async (message: string) => {
+      const known = await version; // before the state is looked at, not after
+      return createAgent(agentHost.current, known)(message);
+    };
     const stop = p.agent.subscribe(answer);
     return () => void stop.then((unsubscribe) => unsubscribe());
   }, [p.agent, p.info]);
@@ -766,7 +806,7 @@ export default function App(p: {
         onImport={async (name, text) => {
           const { preset, skipped } = await engine.parsePreset(text);
           if (!preset.bands.length && !preset.preampDb) throw new Error(skipped.length ? `FreeSeries has none of the filters in that file (${[...new Set(skipped)].join(", ")}).` : "There is no EQ in that file.");
-          const named = { name: freeName(library, name), preset };
+          const named = { name: freeName(now.current.settings.library, name), preset };
           loadPreset(key, named);
           setLibrary((old) => [...old, named]); // a file someone went to get is theirs to keep
           return skipped;
@@ -1097,7 +1137,7 @@ export default function App(p: {
               replaced: p.replaced,
               onExport: () => p.files.save(`FreeSeries settings ${new Date().toLocaleDateString("sv")}.json`, exportSettings(current)),
               onShow: p.files.show,
-              onImport: (text) => p.onReplace(importSettings(text, current), current),
+              onImport: (text) => p.onReplace(importSettings(text, now.current.settings), now.current.settings),
             }}
             onSetup={() => setView("setup")}
             onLog={() => setView("log")}
@@ -1187,7 +1227,7 @@ export default function App(p: {
             setup={p.setup}
             autoEq={p.autoEq}
             onCorrection={applyCorrection}
-            onLoadAutoEq={async (id, entry) => applyCorrection(id, { name: entry.name, source: entry.source, path: entry.path, preset: (await engine.parsePreset(await p.autoEq.fetchPreset(entry))).preset })}
+            onLoadAutoEq={downloadCorrection}
             openCorrection={openCorrection}
             onRule={(id, key) => setRule(id, key, null)}
             onEarTest={() => setView("ear")}

@@ -1,6 +1,7 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, peakDb, totalGainDb, parseValue } from "./eqmath.ts";
 import { EMPTY, FLAT, offered, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
+import { spaced, watch } from "./pace.ts";
 import { muteId, pickedVolume, trayMenu, trayPick, volumeId } from "./tray.ts";
 import { DEFAULT_SHORTCUTS, isShortcut, readPress } from "./shortcuts.ts";
 import { exportSettings, importSettings } from "./backup.ts";
@@ -398,6 +399,34 @@ store.save(EMPTY);
 if (store.unreadable() !== "{\"outputs\": [bro") throw new Error("unreadable settings must survive the next save");
 store.dismissUnreadable();
 if (store.unreadable() !== null || ![...disk.values()].includes("{\"outputs\": [bro")) throw new Error("dismissed, not deleted");
+// A drag: its first step is saved at once, its last one always. A save that replaces everything also drops what is held.
+const volume = (v: number) => ({ ...EMPTY, balance: v });
+const onDisk = () => JSON.parse(disk.get("k")!).balance;
+const expect = (want: number, what: string) => {
+  if (onDisk() !== want) throw new Error(`${what}: saved ${onDisk()}, not ${want}`);
+};
+await new Promise((r) => setTimeout(r, 260));
+store.saveSoon(volume(0.1));
+expect(0.1, "the first step is saved at once");
+store.saveSoon(volume(0.2));
+store.saveSoon(volume(0.3));
+expect(0.1, "a drag is held back");
+store.flush();
+expect(0.3, "quitting saves the last step");
+store.saveSoon(volume(0.4));
+await new Promise((r) => setTimeout(r, 300));
+expect(0.4, "the last step comes by itself");
+store.saveSoon(volume(0.5));
+store.saveSoon(volume(0.6));
+store.save(volume(0.9));
+store.flush();
+await new Promise((r) => setTimeout(r, 300));
+expect(0.9, "a settings file replaces what was held");
+store.saveSoon(volume(0.5));
+store.saveSoon(volume(0.6));
+disk.set("k", JSON.stringify(volume(0)));
+store.flush();
+expect(0, "settings that were reset stay reset");
 const tuned = { ...ch("Footsteps"), volume: 0.5, evenOut: 0.4 };
 const mine = { ...EMPTY, source: "here", running: true, agent: true, agentToken: "secret", channelDevices: { main: "1" }, outputs: [{ id: "a", name: "A" }], channels: { main: tuned }, held: { main: [{ app: "Game", preset: "Footsteps", before: { presetName: "Flat", preset: FLAT } }] } };
 const file = exportSettings(mine);
@@ -437,6 +466,49 @@ const gameOpen = followApps({ main: { ...ch("Flat"), evenOut: 0.4 } }, {}, ["G"]
 if (gameOpen.channels.main.evenOut !== 0.4 || "evenOut" in gameOpen.held.main[0].before) throw new Error("a game's preset keeps evenOut");
 if (followApps({ main: { ...gameOpen.channels.main, evenOut: 0.7 } }, gameOpen.held, [], {}, () => "main", look, [])!.channels.main.evenOut !== 0.7) throw new Error("closing the game keeps what was set meanwhile");
 }
+// The meters ask at their own pace, not while the page is hidden, and again by themselves when it is back.
+{
+const page = Object.assign(new EventTarget(), { hidden: false });
+(globalThis as any).document = page;
+const show = (hidden: boolean) => (page.hidden = hidden, page.dispatchEvent(new Event("visibilitychange")));
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let asked = 0;
+let shown = 0;
+const stop = watch(20, async () => (asked++ === 2 ? Promise.reject("no answer") : asked), () => shown++);
+await wait(410);
+if (asked < 18 || asked > 22 || shown !== asked - 1) throw new Error(`20 ms apart: asked ${asked} times in 410 ms, shown ${shown}`);
+show(true);
+await wait(30);
+asked = 5;
+await wait(100);
+if (asked !== 5) throw new Error("asks for a hidden page");
+show(false);
+if ((asked as number) !== 6) throw new Error("back in sight it asks at once");
+stop();
+shown = 0;
+await wait(60);
+show(false);
+if ((asked as number) !== 6 || shown) throw new Error("stopped is stopped");
+// Looked at early a few times, the next one still comes one step later.
+asked = 0;
+const rest = watch(60, async () => asked++);
+for (let i = 0; i < 4; i++) (await wait(2), show(false));
+const early = asked;
+await wait(100);
+rest();
+if (asked === early) throw new Error("the next look was put off");
+// Hidden, nothing is held back: the timers there are late.
+const sent: number[] = [];
+const steps = spaced<number>(1000, (v) => sent.push(v));
+[1, 2, 3].forEach(steps.soon);
+page.hidden = true;
+steps.soon(4);
+steps.flush();
+if (sent.join() !== "1,4") throw new Error(`sent ${sent}`);
+delete (globalThis as any).document;
+}
+console.log("pace ok");
+
 // Hidden built-in presets are out of the tray and the shortcuts, but never the one that is playing.
 const names = (hide: boolean, inUse: string) => offered([{ name: "Mine", preset: FLAT }], hide, inUse).map((n) => n.name).join();
 if (names(true, "Mine") !== "Flat,Mine" || names(true, "Footsteps (edited)") !== "Flat,Footsteps,Mine" || !names(false, "Mine").startsWith("Flat,Footsteps,Bass boost")) throw new Error(`offered: ${names(true, "Footsteps (edited)")}`);

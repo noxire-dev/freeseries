@@ -3,6 +3,7 @@ import { BUILTIN } from "./builtin.ts";
 import { isBroadcast, sameDevice } from "./devices.ts";
 import type { ExtraChannel } from "./devices.ts";
 import type { EarPoint } from "./eartest.ts";
+import { spaced } from "./pace.ts";
 import { DEFAULT_SCREEN } from "./screen.ts";
 import type { ScreenSettings } from "./screen.ts";
 import { DEFAULT_SHORTCUTS } from "./shortcuts.ts";
@@ -131,7 +132,12 @@ export interface Saved {
 
 export interface SettingsStore {
   load(): Saved;
+  /** At once, in place of anything `saveSoon` still holds back. */
   save(saved: Saved): void;
+  /** At once too, unless the last save is a moment ago: a drag is saved four times a second, its last step always. */
+  saveSoon(saved: Saved): void;
+  /** Saves what is held back. */
+  flush(): void;
   /** Settings that could not be read, as they were stored. Null: there are none, or they have been dealt with. */
   unreadable(): string | null;
   /** Stop mentioning them. They stay in storage. */
@@ -194,6 +200,7 @@ export function freeName(library: NamedPreset[], name: string): string {
 /** A sound to go back to. */
 export type UndoStep = { sound: Pick<SavedChannel, "presetName" | "preset" | "agent">; at: number; load: boolean };
 const GESTURE_MS = 700;
+const SAVE_MS = 250;
 
 /**
  * The undo steps with the sound from before a change added. Edits that follow each other within a moment (a drag, a
@@ -420,6 +427,11 @@ export function readSettings(stored: Record<string, any>): Saved {
 
 export function localSettings(key = "freeseries", storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = localStorage): SettingsStore {
   const [unreadable, seen] = [`${key}.unreadable`, `${key}.unreadable.seen`];
+  let written: string;
+  const saves = spaced<Saved>(SAVE_MS, (saved, late) => {
+    if (late && storage.getItem(key) !== written) return; // replaced or cleared since: that stands
+    storage.setItem(key, (written = JSON.stringify(saved)));
+  });
   return {
     load() {
       const text = storage.getItem(key);
@@ -431,7 +443,9 @@ export function localSettings(key = "freeseries", storage: Pick<Storage, "getIte
         return EMPTY;
       }
     },
-    save: (saved) => storage.setItem(key, JSON.stringify(saved)),
+    save: saves.now,
+    saveSoon: saves.soon,
+    flush: saves.flush,
     unreadable: () => storage.getItem(unreadable),
     dismissUnreadable() {
       storage.setItem(seen, storage.getItem(unreadable) ?? "");

@@ -7,6 +7,7 @@ import { EXTRA_CHANNELS, isBroadcast, isCable, isCableInput, isVirtualDevice, sh
 import type { ExtraChannel } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
 import type { EarAnswer, EarPoint } from "./eartest";
+import { watch } from "./pace";
 import { freeName, reservedName } from "./store";
 import type { Correction, NamedPreset, SavedChannel, SavedMic, SavedOutput } from "./store";
 import { OFF, spatialLabel, spatialMissing } from "./spatial";
@@ -110,37 +111,36 @@ function blend(from: Preset, to: Preset, t: number): Preset {
 function useMorph(preset: Preset, key: string): { shown: Preset; morphing: boolean } {
   const [shown, setShown] = useState(preset);
   const [morphing, setMorphing] = useState(false);
-  const state = useRef({ key, shown: preset });
-  state.current.shown = shown;
+  // An edit doesn't go through `shown`, or it would render the editor twice. `at`: the curve drawn last.
+  const state = useRef({ key, at: preset });
+  if (morphing) state.current.at = shown;
 
   useEffect(() => {
     const still = key === state.current.key || matchMedia("(prefers-reduced-motion: reduce)").matches;
     state.current.key = key;
-    if (still) {
-      setShown(preset);
-      return;
-    }
-    const from = state.current.shown;
+    const from = state.current.at;
+    if (still) return void (state.current.at = preset);
     const began = performance.now();
     let frame = 0;
+    setShown(from);
     setMorphing(true);
+    const end = () => {
+      state.current.at = preset;
+      setMorphing(false);
+    };
     const step = (now: number) => {
       const t = Math.min(1, (now - began) / MORPH_MS);
       if (t < 1) {
         setShown(blend(from, preset, 1 - 2 ** (-10 * t))); // exponential ease-out
         frame = requestAnimationFrame(step);
-      } else {
-        setShown(preset);
-        setMorphing(false);
-      }
+      } else end();
     };
     frame = requestAnimationFrame(step);
     // A hidden window (freeseries lives in the tray) gets no animation frames, and the engine can
     // switch outputs while it's hidden. The timer makes sure the morph always ends.
     const deadline = setTimeout(() => {
       cancelAnimationFrame(frame);
-      setShown(preset);
-      setMorphing(false);
+      end();
     }, MORPH_MS + 80);
     return () => {
       cancelAnimationFrame(frame);
@@ -415,7 +415,8 @@ export function Equalizer(p: {
   /** The channel's colour. */
   accent: string;
   morphKey: string;
-  spectrum(): Promise<number[] | null>;
+  /** Null while nothing plays. */
+  spectrum: (() => Promise<number[] | null>) | null;
   onAnalysing(on: boolean): void;
   onPreset(preset: Preset): void;
   /** Takes the last change back. Null: there is nothing to take back. */
@@ -434,10 +435,15 @@ export function Equalizer(p: {
   noise?: { value: number; onChange(value: number): void; rate: number };
 }) {
   const { preset, onPreset } = p;
-  // The engine only taps the audio for the analyser while this page is up.
+  // The engine only taps the audio for the analyser while this page is up and somebody can see it.
   useEffect(() => {
-    p.onAnalysing(true);
-    return () => p.onAnalysing(false);
+    const follow = () => p.onAnalysing(!document.hidden);
+    follow();
+    document.addEventListener("visibilitychange", follow);
+    return () => {
+      document.removeEventListener("visibilitychange", follow);
+      p.onAnalysing(false);
+    };
   }, [p.onAnalysing]);
   const onUndo = useRef(p.onUndo);
   onUndo.current = p.onUndo;
@@ -1926,6 +1932,19 @@ export function Setup(p: {
 const CHANNEL_COLORS: Record<string, string> = { main: "#ff6a3d", media: "#3dd6ff", chat: "#c3ff3d", mic: "#b48cff" };
 export const channelColor = (key: string) => CHANNEL_COLORS[key] ?? "#f2f2f2";
 const METER_FLOOR_DB = -60;
+const METER_MS = 50;
+const meterDb = (peak: number) => Math.max(METER_FLOOR_DB, 20 * Math.log10(Math.max(peak, 1e-6)));
+/**
+ * Fills a meter up to that level. The bar slides out of its meter and the colours in it slide back by as much, so they
+ * stay on their place of the scale: two moves for the GPU, where cutting the bar off would paint it again each time.
+ */
+function fillMeter(bar: HTMLElement, db: number, wide = false) {
+  const cut = db <= METER_FLOOR_DB ? 200 : (db / METER_FLOOR_DB) * 100; // an empty one goes further out: at 100 % a row of pixels can stay in sight
+  const [axis, away] = wide ? ["X", -cut] : ["Y", cut];
+  bar.style.transform = `translate${axis}(${away}%)`;
+  (bar.firstElementChild as HTMLElement).style.transform = `translate${axis}(${-away}%)`;
+}
+
 const THUMB_FREQS = frequencies(56);
 
 /** Fader position (0 to 1) as the gain it stands for. The engine squares the position. */
@@ -2066,6 +2085,8 @@ export function Mixer(p: {
 }) {
   const [apps, setApps] = useState<AudioApp[]>([]);
   const [error, setError] = useState<string>();
+  /** The apps couldn't be listed. Gone with the next look that works. */
+  const [listError, setListError] = useState<string>();
   const [adding, setAdding] = useState<ExtraChannel | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
@@ -2076,55 +2097,24 @@ export function Mixer(p: {
     follow.current = null;
   }, [apps]);
 
-  const refresh = () => p.apps.list().then((a) => setApps(unchanged(a)), (e) => setError(String(e)));
-  useEffect(() => {
-    refresh();
-    const poll = setInterval(refresh, 3000); // apps come and go
-    return () => clearInterval(poll);
-  }, [p.apps]);
+  const refresh = () => p.apps.list().then((a) => (setApps(unchanged(a)), setListError(undefined)), (e) => setListError(String(e)));
+  useEffect(() => watch(3000, refresh), [p.apps]); // apps come and go
 
   // Meters move 20 times a second, so they are painted straight onto their elements, outside React.
-  // Driven by animation frames: they stop by themselves while the window sits in the tray.
   const meters = useRef(new Map<string, HTMLElement>());
   const playing = p.output?.playing ?? false;
   useEffect(() => {
-    // Nothing is going through the engine, so there is nothing to meter: the bars fall back to
-    // the empty state the stylesheet gives them rather than ask 20 times a second for silence.
-    if (!playing) {
-      for (const bar of meters.current.values()) {
-        bar.style.removeProperty("clip-path");
-        bar.classList.remove("is-hot");
-      }
-      return;
-    }
+    // Nothing is going through the engine, so there is nothing to meter: empty bars, rather than ask 20 times a
+    // second for silence.
+    if (!playing) return meters.current.forEach((bar) => fillMeter(bar, METER_FLOOR_DB));
     const shown = new Map<string, number>();
-    let frame = 0;
-    let last = 0;
-    let waiting = false;
-    let live = true;
-    const loop = (now: number) => {
-      frame = requestAnimationFrame(loop);
-      if (waiting || now - last < 50) return;
-      last = now;
-      waiting = true;
-      p.levels()
-        .then((levels) => {
-          if (!live) return;
-          for (const [key, bar] of meters.current) {
-            const db = Math.max(METER_FLOOR_DB, 20 * Math.log10(Math.max(levels[key] ?? 0, 1e-6)));
-            const held = Math.max(db, (shown.get(key) ?? METER_FLOOR_DB) - 2.2); // rises at once, falls ~44 dB/s
-            shown.set(key, held);
-            bar.style.clipPath = `inset(${(held / METER_FLOOR_DB) * 100}% 0 0 0)`; // hide the part of the scale above the level
-            bar.classList.toggle("is-hot", held > -1);
-          }
-        }, () => {})
-        .finally(() => (waiting = false));
-    };
-    frame = requestAnimationFrame(loop);
-    return () => {
-      live = false;
-      cancelAnimationFrame(frame);
-    };
+    return watch(METER_MS, p.levels, (levels) => {
+      for (const [key, bar] of meters.current) {
+        const held = Math.max(meterDb(levels[key] ?? 0), (shown.get(key) ?? METER_FLOOR_DB) - 2.2); // rises at once, falls ~44 dB/s
+        shown.set(key, held);
+        fillMeter(bar, held);
+      }
+    });
   }, [p.levels, playing]);
   const meter = (key: string) => (
     <>
@@ -2136,7 +2126,9 @@ export function Mixer(p: {
         ))}
       </span>
       <span className="meter" aria-hidden="true">
-        <span className="meter-bar" ref={(el) => void (el ? meters.current.set(key, el) : meters.current.delete(key))} />
+        <span className="meter-bar" ref={(el) => void (el ? meters.current.set(key, el) : meters.current.delete(key))}>
+          <i />
+        </span>
       </span>
     </>
   );
@@ -2368,17 +2360,17 @@ export function Mixer(p: {
         </div>
       )}
       {/* Over the strips: a problem must not push the faders around. */}
-      {(error || p.spatialProblem) && (
+      {(error || listError || p.spatialProblem) && (
         <p className="notice notice-float" role="alert">
           <span>
-            {error ?? p.spatialProblem}
-            {!error && (
+            {error ?? listError ?? p.spatialProblem}
+            {!error && !listError && (
               <button className="link" onClick={p.setup.openSoundSettings}>
                 Open Sound settings
               </button>
             )}
           </span>
-          <button className="icon-button" aria-label="Close" title="Close" onClick={() => (error ? setError(undefined) : p.onSpatialSeen())}>
+          <button className="icon-button" aria-label="Close" title="Close" onClick={() => (error ? setError(undefined) : listError ? setListError(undefined) : p.onSpatialSeen())}>
             <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
           </button>
         </p>
@@ -2555,6 +2547,37 @@ export function Plugins(p: {
   );
 }
 
+/** How loud the voice goes out. On its own, so 20 levels a second don't render the page and its EQ. */
+function MicMeter(p: { level(): Promise<number>; running: boolean }) {
+  const bar = useRef<HTMLSpanElement>(null);
+  const [db, setDb] = useState(METER_FLOOR_DB);
+  useEffect(() => {
+    fillMeter(bar.current!, METER_FLOOR_DB, true);
+    setDb(METER_FLOOR_DB);
+    if (!p.running) return;
+    let peak = 0;
+    let round = 0;
+    return watch(METER_MS, p.level, (level) => {
+      peak = Math.max(level, peak * 0.8);
+      fillMeter(bar.current!, meterDb(peak), true);
+      if (round++ % 4 === 0) setDb(Math.round(meterDb(peak))); // five numbers a second is what one can read
+    });
+  }, [p.level, p.running]);
+  return (
+    <>
+      <div className="mic-level-head">
+        <span className="cap">Level</span>
+        <b>{p.running ? (db <= METER_FLOOR_DB ? "Silent" : `${db} dBFS`) : "Off"}</b>
+      </div>
+      <span className="meter meter-wide" role="meter" aria-label="Mic level" aria-valuemin={METER_FLOOR_DB} aria-valuemax={0} aria-valuenow={db}>
+        <span className="meter-bar" ref={bar}>
+          <i />
+        </span>
+      </span>
+    </>
+  );
+}
+
 /** Where the voice goes: a real microphone, background noise removed, into VB-CABLE, which apps see as a microphone. */
 export function Mic(p: {
   mics: Device[];
@@ -2572,8 +2595,8 @@ export function Mic(p: {
   onMic(mic: SavedMic): void;
   onRefresh(): void;
   onCableSite(): void;
-  /** The outgoing voice, for the Mic EQ's analyser. */
-  spectrum(): Promise<number[] | null>;
+  /** The outgoing voice, for the Mic EQ's analyser. Null while the mic is off. */
+  spectrum: (() => Promise<number[] | null>) | null;
   onAnalysing(on: boolean): void;
   onUndoEq: (() => void) | null;
   /** Where "Hear yourself" would play. Null: there is no output yet. */
@@ -2585,13 +2608,6 @@ export function Mic(p: {
   const online = (m: { id: string; name: string }) => mics.some((d) => d.id === m.id) && !(p.headsetAway && nameOf(m).includes(p.headsetAway));
   const available = mics.filter((d) => !p.mic.list.some((m) => m.id === d.id));
   const running = p.mic.on && p.status.running && !p.status.error;
-  const [peak, setPeak] = useState(0);
-  useEffect(() => {
-    if (!running) return void setPeak(0);
-    const poll = setInterval(() => p.level().then((v) => setPeak((held) => Math.max(v, held * 0.8)), () => {}), 50);
-    return () => clearInterval(poll);
-  }, [p.level, running]);
-  const db = Math.max(METER_FLOOR_DB, 20 * Math.log10(Math.max(peak, 1e-6)));
 
   if (!p.cable) {
     return (
@@ -2739,13 +2755,7 @@ export function Mic(p: {
         </ul>
 
         <section className="mic-level" aria-label="Your voice">
-          <div className="mic-level-head">
-            <span className="cap">Level</span>
-            <b>{running ? (db <= METER_FLOOR_DB ? "Silent" : `${Math.round(db)} dBFS`) : "Off"}</b>
-          </div>
-          <span className="meter meter-wide" role="meter" aria-label="Mic level" aria-valuemin={METER_FLOOR_DB} aria-valuemax={0} aria-valuenow={Math.round(db)}>
-            <span className="meter-bar" style={{ clipPath: `inset(0 ${(db / METER_FLOOR_DB) * 100}% 0 0)` }} />
-          </span>
+          <MicMeter level={p.level} running={running} />
           {/* Where the peaks of normal speech belong: -18 to -6 dBFS. */}
           <span className="mic-target" aria-hidden="true">
             <i>Good</i>

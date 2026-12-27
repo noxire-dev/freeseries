@@ -51,5 +51,15 @@ Filled in as findings land.
 | Sound maths: silence that costs 14 times a voice, thumps between presets, mic clicks, NaN, silent sides skipped | `src/voice.rs eq.rs spectrum.rs probe.rs mic.rs` | dsp 1-5, 7. Done (575f9e8). Left out: SIMD, AVX2, cleaning a mono call once |
 | Wrong states: a headset that is off counts as on, Windows' default stuck, one bad endpoint frees no app, HID listing every 2 s | `src/headset.rs routing.rs`, `app/src-tauri/src/handback.rs`, `follow_engine` in `lib.rs` | control 3, 4, 6, 10. Done |
 | Changed outputs noticed at once: `Engine::look()` from the headset's event and `IMMNotificationClient` | `src/engine.rs`, `src/watch.rs`, `lib.rs` | control 7. Done, not tried with a real plug |
+| Mic: corrections for nothing, a packet too long before the first word | `src/mic.rs` | realtime 4, 7. Done |
+| Playback delay: one margin instead of two, no volume calls, a dead output is noticed | `src/native.rs wasapi.rs` | realtime 1, 2, 3, 6, 7. Done, in simulation only (0be4f1e, 889bdcc) |
+| Shell: a minimised window stops painting, a failed update restarts the app, slow commands off the window's thread | `app/src-tauri/src/lib.rs update.rs` | shell 1, 3, 6. Done (34c4bf1), minimise seen in a real window |
+| UI: loops at their own pace, drags that save 100 times a second, two state bugs | `app/src/` | ui 1-8, part of 9. Done |
+
+Left for later: starting from a saved plan at logon (shell 4), `--disable-gpu` (shell, owner's call), closing the tray panel's webview after a minute (25 MB), the log on its own thread (realtime 5).
 
 At most three workers at once, and none started while the full check runs (the PC reset itself at 19:43 on 2026-12-27).
+
+## Round 3: QA
+
+Three fresh workers who built none of it: one uses the app on the mock backend from the first start, one reads every label, prompt and error against what the app does, one reviews the engine and shell diff (`793b2fc..HEAD`) and tries to break it. Reports: `docs/qa/2026-12-27-qa-{use,words,engine}.md`. They change no product code; the lead fixes the worst.

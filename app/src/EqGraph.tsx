@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Band, Preset } from "./api";
 import { DB_RANGE, F_MAX, F_MIN, bandGainDb, clamp, formatDb, formatHz, frequencies, totalGainDb } from "./eqmath";
+import { watch } from "./pace";
 
 // A log grid the way analysers draw it: every step of the leading digit, decades emphasised.
 const GRID_MINOR = [1, 2, 3, 4].flatMap((decade) => [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => n * 10 ** decade)).filter((hz) => hz > F_MIN && hz < F_MAX);
@@ -15,7 +16,7 @@ const FREQS = frequencies(240);
 const TILT_DB_PER_OCTAVE = 4.5;
 const ANALYSER_TOP_DB = -12;
 const ANALYSER_BOTTOM_DB = -84;
-const FRAME_MS = 33;
+const FRAME_MS = 1000 / 30;
 const RELEASE_DB = 0.9; // per frame: bars fall at ~27 dB/s, rise at once
 
 interface Props {
@@ -28,8 +29,8 @@ interface Props {
   accent: string;
   /** False while a preset change is animating: what's drawn isn't what an edit would change. */
   interactive: boolean;
-  /** dBFS per log-spaced band of what is playing; null when there is nothing to show. */
-  spectrum(): Promise<number[] | null>;
+  /** dBFS per log-spaced band of what is playing; null when there is nothing to show. Itself null while nothing plays. */
+  spectrum: (() => Promise<number[] | null>) | null;
   onSelect(index: number | null): void;
   onChange(index: number, band: Band): void;
   onAdd(band: Band): void;
@@ -104,24 +105,32 @@ export default function EqGraph({ preset, base, selected, bypass, accent, intera
   }, []);
 
   // The analyser paints straight onto a canvas, outside React: 30 frames a second must not
-  // re-render the editor. It runs on animation frames, so it stops by itself while the window is hidden.
+  // re-render the editor. It stops while the window is hidden, and while nothing plays.
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const el = canvas.current!;
     const ctx = el.getContext("2d")!;
     const dpr = window.devicePixelRatio || 1;
     el.width = Math.round(size.w * dpr);
-    el.height = Math.round(size.h * dpr);
+    el.height = Math.round(size.h * dpr); // clears it too
+    if (!spectrum) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const bottom = PAD.top + plot.h;
 
     let held: number[] = [];
+    let blank = true;
+    const clear = () => {
+      if (!blank) ctx.clearRect(0, 0, size.w, size.h); // touching a canvas costs a frame, also when nothing changes on it
+      blank = true;
+    };
     const fill = ctx.createLinearGradient(0, PAD.top, 0, bottom);
     fill.addColorStop(0, "rgb(237 237 238 / 0.10)");
     fill.addColorStop(1, "rgb(237 237 238 / 0.01)");
     const draw = (levels: number[] | null) => {
-      ctx.clearRect(0, 0, size.w, size.h);
-      if (!levels) return (held = []);
+      if (!levels) {
+        held = [];
+        return clear();
+      }
       held = levels.map((db, i) => Math.max(db, (held[i] ?? ANALYSER_BOTTOM_DB) - RELEASE_DB));
       const points = held.map((db, i) => {
         const hz = F_MIN * (F_MAX / F_MIN) ** ((i + 0.5) / held.length);
@@ -135,7 +144,9 @@ export default function EqGraph({ preset, base, selected, bypass, accent, intera
         contour.quadraticCurveTo(points[i][0], points[i][1], (points[i][0] + points[i + 1][0]) / 2, (points[i][1] + points[i + 1][1]) / 2);
       }
       contour.lineTo(PAD.left + plot.w, points[points.length - 1][1]);
-      if (points.every(([, py]) => py >= bottom - 0.5)) return; // silence
+      if (points.every(([, py]) => py >= bottom - 0.5)) return clear(); // silence
+      clear();
+      blank = false;
       // One live line with a faint fill under it: the curve stays the thing to look at.
       const body = new Path2D(contour);
       body.lineTo(PAD.left + plot.w, bottom);
@@ -153,24 +164,7 @@ export default function EqGraph({ preset, base, selected, bypass, accent, intera
       ctx.restore();
     };
 
-    let frame = 0;
-    let last = 0;
-    let waiting = false;
-    let live = true;
-    const loop = (now: number) => {
-      frame = requestAnimationFrame(loop);
-      if (waiting || now - last < FRAME_MS) return;
-      last = now;
-      waiting = true;
-      spectrum()
-        .then((levels) => live && draw(levels), () => live && draw(null))
-        .finally(() => (waiting = false));
-    };
-    frame = requestAnimationFrame(loop);
-    return () => {
-      live = false;
-      cancelAnimationFrame(frame);
-    };
+    return watch(FRAME_MS, () => spectrum().catch(() => null), draw);
   }, [spectrum, size]);
 
   const focused = selected !== null ? preset.bands[selected] : undefined;

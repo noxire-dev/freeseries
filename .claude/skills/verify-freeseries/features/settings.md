@@ -10,9 +10,11 @@
 - `journeys update`, `update-offline`, `update-newest`: every answer Check now can give, and a download that breaks off (`?update`, `?offline`).
 - `journeys shortcuts`: new keys, refused keys, taken keys, none, reset. `window.shortcuts` has the ones held.
 - `journeys backup`: export, change something, a bad file, import, undo.
+- `journeys files-late`: a file that is read slowly, with a change made meanwhile.
 - `journeys unreadable`: stored settings that can't be parsed.
 - `journeys lost-name`: `?lostname` takes Media's name away once.
 - `journeys flyout`, `journeys flyout-stopped`: the panel at 320 px, its clicks arriving in an app page in an iframe.
+- `journeys flyout-slider`: the panel's slider when it is let go.
 
 ## Gotchas
 

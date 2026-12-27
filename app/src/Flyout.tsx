@@ -9,10 +9,21 @@ const Check = () => (
   </svg>
 );
 
-/** One channel: its volume and its mute. While the slider is held it shows the hand, not the answer coming back. */
+const ANSWERS_MS = 500;
+
+/**
+ * One channel: its volume and its mute. The slider shows the hand, not the answers coming back: those of a drag are still
+ * on their way when it is let go, so it follows the app again once they have stopped.
+ */
 function ChannelRow(p: { channel: FlyoutState["channels"][number]; onPick(id: string): void }) {
   const { key, label, color, volume, muted } = p.channel;
   const [held, setHeld] = useState<number | null>(null);
+  const [down, setDown] = useState(false);
+  useEffect(() => {
+    if (down || held === null) return;
+    const settled = setTimeout(() => setHeld(null), ANSWERS_MS);
+    return () => clearTimeout(settled);
+  }, [down, held, volume]);
   const shown = held ?? volume;
   return (
     <li className={`flyout-channel${muted ? " is-muted" : ""}`} style={{ "--channel": color } as React.CSSProperties}>
@@ -27,12 +38,13 @@ function ChannelRow(p: { channel: FlyoutState["channels"][number]; onPick(id: st
         style={{ "--at": `${shown * 100}%` } as React.CSSProperties}
         aria-label={`${label} volume`}
         onChange={(e) => {
+          setDown(true);
           setHeld(e.target.valueAsNumber);
           p.onPick(volumeId(key, e.target.valueAsNumber));
         }}
-        onPointerUp={() => setHeld(null)}
-        onKeyUp={() => setHeld(null)}
-        onBlur={() => setHeld(null)}
+        onPointerUp={() => setDown(false)}
+        onKeyUp={() => setDown(false)}
+        onBlur={() => setDown(false)}
       />
       <output>{Math.round(shown * 100)}</output>
       <button className="icon-button" aria-pressed={muted} aria-label={`Mute ${label}`} title={muted ? `Unmute ${label}` : `Mute ${label}`} onClick={() => p.onPick(muteId(key))}>

@@ -10,6 +10,18 @@ export const app = {
 // With one virtual device the channel is called "Everything"; it becomes "Game" once Media exists.
 const playing = ["go /", "click button.link::Add", "click button.link::Add", "click button.button-primary::Start", "see button.status::Playing on"];
 
+// What a click in the tray sends, while a page is open.
+const tray = (id) => `call window.dispatchEvent(new StorageEvent("storage", { key: "freeseries.preview.pick", newValue: ${JSON.stringify(JSON.stringify({ id }))} }))`;
+// The window goes to the tray, and comes back.
+const hidden = (on) => `call (() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => ${on} }); document.dispatchEvent(new Event("visibilitychange")); })()`;
+// A chosen file isn't read until window.arrive() is called.
+const slowFiles = "call (() => { const read = File.prototype.text; File.prototype.text = async function () { await new Promise((go) => (window.arrive = go)); return read.call(this); }; })()";
+// The analyser: how often it was painted in 400 ms, and whether anything is on it.
+const analyser = (test) => `call (async () => { const at = document.querySelector("canvas.analyser"), g = at.getContext("2d"), clear = g.clearRect; let paints = 0; g.clearRect = function (...a) { paints++; return clear.apply(this, a); }; await new Promise((r) => setTimeout(r, 400)); delete g.clearRect; const drawn = g.getImageData(0, 0, at.width, at.height).data.some((v) => v); if (!(${test})) throw new Error(\`\${paints} paints, \${drawn ? "something" : "nothing"} on it\`); })()`;
+// The app in a frame beside the tray panel stands in for the hidden main window.
+const appBeside = "call new Promise((done) => { const f = document.createElement('iframe'); f.src = '/?media&chat'; f.style.cssText = 'position:fixed;left:2000px;width:1040px;height:700px'; f.onload = () => setTimeout(done, 800); document.body.append(f); })";
+const setRange = "const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); }, wait = (ms) => new Promise((r) => setTimeout(r, ms));";
+
 export const journeys = {
   start: [...playing, "see section[aria-label=\"Output\"]", "shot start-mixer", "go /", "see button.status::Playing on"],
   // A stranger's first minute: install the device, take what Windows plays on, start. Then no more setup.
@@ -165,12 +177,41 @@ export const journeys = {
   flyout: ["go /?media&chat", ...playing.slice(1), "click button.nav::Mic", "click button.link::Add", "click button.link::Add", "click input[aria-label=\"Mic on\"]", "click button.nav::Devices", "click button.link::Add", "wait 300",
     "size 320x620", "go /?flyout", "shot flyout", "see .flyout-row.is-current::Odyssey", "see .flyout-row::75 %", "inview .flyout footer button",
     "hover .flyout-row::Arctis", "shot flyout-hover",
-    // The app in a frame beside it stands in for the hidden main window.
-    "call new Promise((done) => { const f = document.createElement('iframe'); f.src = '/?media&chat'; f.style.cssText = 'position:fixed;left:2000px;width:1040px;height:700px'; f.onload = () => setTimeout(done, 800); document.body.append(f); })",
+    appBeside,
     "click .flyout-row::Arctis", "see .flyout-row.is-current::Arctis", "click button[aria-label=\"Mute Media\"]", "see .flyout-channel.is-muted::Media", "click input[aria-label=\"Game volume\"]", "see .flyout-channel output::50",
     "click input[aria-label=\"EQ on\"]", "see input[aria-label=\"EQ on\"]:not(:checked)", "click input[aria-label=\"Mic on\"]", "see input[aria-label=\"Mic on\"]:not(:checked)", "shot flyout-changed",
     "call (() => { const s = JSON.parse(localStorage.getItem('freeseries')); if (s.channels.main.volume !== 0.5 || !s.channels.media.muted || !s.bypass || s.mic.on) throw new Error(JSON.stringify(s.channels)); })()",
     "size 1040x700", "go /?media&chat", "see button.status::Playing, EQ off"],
+  // Something that was waited for must not write back what the page was when the waiting began (2026-12-27).
+  "correction-late": [...playing, "click button.nav::Devices", "call (() => { const real = window.fetch; window.fetch = (url, o) => { url = String(url); if (url.endsWith('INDEX.md')) return Promise.resolve(new Response('- [Arctis One](./x/Arctis%20One) by x\\n- [Arctis Two](./x/Arctis%20Two) by x')); if (url.includes('ParametricEQ')) return new Promise((r) => (window[url.includes('One') ? 'one' : 'two'] = () => r(new Response('Preamp: -3 dB\\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1')))); return real(url, o); }; })()",
+    "click main button::Find yours", "click .picker input", "key Ctrl+a", "type Arctis", "see .picker .row::Arctis One", "call [...document.querySelectorAll('.picker .row')].find((r) => r.textContent.includes('Arctis One')).querySelector('button').click()",
+    "call [...document.querySelectorAll('.group-below:not(.picker *) button.link')].find((b) => b.textContent === 'Add').click()", "wait 100", "call window.one()", "wait 400", "shot correction-late",
+    "call (() => { const { outputs } = JSON.parse(localStorage.freeseries); if (outputs.length !== 3 || outputs[0].correction?.name !== 'Arctis One') throw new Error(JSON.stringify(outputs)); })()",
+    // Two asked for: the one asked for last stays, whichever comes first.
+    "call (async () => { const use = (name) => [...document.querySelectorAll('.picker .row')].find((r) => r.textContent.includes(name)).querySelector('button').click(); use('Arctis Two'); await new Promise((r) => setTimeout(r, 100)); const two = window.two; [...document.querySelectorAll('button.link-danger')].find((b) => b.textContent.includes('Remove')).click(); await new Promise((r) => setTimeout(r, 100)); two(); await new Promise((r) => setTimeout(r, 400)); const { outputs } = JSON.parse(localStorage.freeseries); if (outputs[0].correction) throw new Error('it came back after it was removed'); })()"],
+  "files-late": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Footsteps", "click button.preset-trigger", "click .fold summary::Import or copy", slowFiles,
+    "file .popover input[type=file] >> room.txt >> Preamp: -3 dB\nFilter 1: ON PK Fc 100 Hz Gain -4 dB Q 2", tray("sound:Bass boost"), "see .preset-trigger-name::Bass boost", "call window.arrive()", "see .preset-trigger-name::room",
+    "key Escape", "click button::Undo", "see .preset-trigger-name::Bass boost",
+    "click button.nav::Settings", "click button::Export", "wait 100", "call (() => { const el = document.querySelector('.page input[type=file]'); const d = new DataTransfer(); d.items.add(new File([Object.values(window.files)[0]], 'x.json')); el.files = d.files; el.dispatchEvent(new Event('change', { bubbles: true })); })()",
+    tray("bypass"), "see button.status::Playing, EQ off", "call window.arrive()", "see .row small::Loaded.", "see button.status::Playing on", "click .row button::Undo", "see button.status::Playing, EQ off"],
+  // A drag: the first step is saved at once, then four a second, and always the last one, also when the page goes away.
+  "save-drag": [...playing, "wait 400", `call (async () => { ${setRange} const el = document.querySelector('.fader'), saves = [], put = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'freeseries') saves.push(JSON.parse(v).channels.main.volume); return put.call(this, k, v); }; for (let i = 1; i <= 60; i++) { set(el, 1 - i / 100); await wait(8); if (i === 1 && saves[0] !== 0.99) throw new Error('the first step waits'); } const during = saves.length; await wait(400); Storage.prototype.setItem = put; if (during > 6 || saves.at(-1) !== 0.4) throw new Error(\`\${during} saves, the last \${saves.at(-1)}\`); })()`,
+    `call (async () => { ${setRange} const el = document.querySelector('.fader'); set(el, 0.7); await wait(20); set(el, 0.3); await wait(20); location.reload(); })()`, "wait 600", "see button.status::Playing on", "value .fader >> 0.3",
+    // Windows closes a window it has hidden without a word to the page, so nothing waits there.
+    hidden(true), `call (async () => { ${setRange} const el = document.querySelector('.fader'); for (const v of [0.6, 0.5, 0.45]) { set(el, v); await wait(20); } const { volume } = JSON.parse(localStorage.freeseries).channels.main; if (volume !== 0.45) throw new Error(\`saved \${volume}\`); })()`],
+  // Nothing to draw: nothing is painted. It starts again by itself.
+  analyser: [...playing, "click button.nav::Everything", "wait 300", analyser("drawn && paints >= 8 && paints <= 14"), "shot analyser-playing",
+    hidden(true), "wait 100", analyser("paints === 0"), "call (() => { if (window.analysing) throw new Error('the engine still analyses for a hidden page'); })()",
+    hidden(false), "wait 100", analyser("drawn && paints >= 8"), "call (() => { if (!window.analysing) throw new Error('not analysing'); })()",
+    tray("running"), "see button.status::Playback stopped", "wait 100", analyser("!drawn && paints === 0"), "shot analyser-stopped", "click button.nav::Mixer", "wait 300", "shot mixer-stopped", "click button.nav::Everything", "wait 100", analyser("!drawn && paints === 0"),
+    tray("running"), "see button.status::Playing on", "wait 300", analyser("drawn && paints >= 8")],
+  // One failed look at the apps left its alert up for good.
+  "apps-fail": [...playing, "call apps.fail(true)", "see .notice-float::audio service", "shot apps-fail", "call apps.fail(false)", "gone .notice-float"],
+  // Let go, the panel's slider jumped back to the volume from before for a moment.
+  "flyout-slider": ["go /?media&chat", ...playing.slice(1), "wait 300", "size 320x620", "go /?flyout", appBeside,
+    `call (async () => { ${setRange} const el = document.querySelector('.flyout input[type=range]'), out = el.closest('li').querySelector('output'), seen = []; new MutationObserver(() => seen.push(Number(out.textContent))).observe(out, { childList: true, characterData: true, subtree: true }); for (let v = 95; v >= 40; v -= 5) { set(el, v / 100); await wait(8); } el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); await wait(900); if (seen.some((v, i) => i && v > seen[i - 1]) || seen.at(-1) !== 40) throw new Error(seen.join(' ')); })()`,
+    // It isn't stuck on the hand either: a change from elsewhere shows.
+    "call document.querySelector('iframe').contentWindow.dispatchEvent(new StorageEvent('storage', { key: 'freeseries.preview.pick', newValue: JSON.stringify({ id: 'volume:0.8:main' }) }))", "see .flyout-channel output::80"],
   "flyout-stopped": [...playing, "click button.nav::Devices", "click button::Stop", "wait 300", "size 320x420", "go /?flyout", "see .flyout-stopped::Audio is stopped", "shot flyout-stopped"],
   // New keys for a shortcut: refused ones say why, Esc keeps the old, and the keys are let go while recording.
   shortcuts: ["go /", "click button.nav::Settings", "shot shortcuts", "click .shortcut::Ctrl+Shift+F10", "see .shortcut.is-recording::Press keys", "wait 200",

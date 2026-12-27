@@ -2172,11 +2172,18 @@ select.cell {
 
 /* The colours are fixed to the scale and the bar is revealed from the bottom, so red only ever
    shows when the level is actually up there. */
-.meter-bar {
+.meter-bar,
+.meter-bar i {
   position: absolute;
   inset: 0;
+  overflow: hidden;
+  transform: translateY(200%); /* empty; `fillMeter` moves both */
+  will-change: transform;
+}
+
+.meter-bar i {
   background: linear-gradient(to top, var(--channel) 0 72%, var(--amber) 88%, var(--red) 100%);
-  clip-path: inset(100% 0 0 0);
+  transform: translateY(-200%);
 }
 
 .fader {
@@ -2355,6 +2362,8 @@ select.cell {
 }
 
 .mic-level-head b {
+  width: 5em; /* fixed, so a new number moves nothing */
+  text-align: right;
   font-size: 22px;
   font-weight: 400;
 }
@@ -2388,7 +2397,7 @@ select.cell {
   text-align: center;
 }
 
-.meter-wide .meter-bar {
+.meter-wide .meter-bar i {
   background: linear-gradient(to right, var(--mic) 0 72%, var(--amber) 88%, var(--red) 100%);
 }
 

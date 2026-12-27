@@ -18,6 +18,8 @@ Channels with their own volume and EQ, and apps sorted onto them.
 Preconditions: audio started.
 
 - `journeys mixer`: `Add Media channel`, clicks Spotify, `key ArrowRight`, reloads with `?media`.
+- `journeys save-drag`: how often a fader drag is saved, and that its last step always is.
+- `journeys apps-fail`: the app list fails (`apps.fail(true)`) and works again.
 - `journeys chat-first balance-with`: Chat without Media, and the balance choice in the Mixer and on the plugin page.
 
 ## Gotchas
