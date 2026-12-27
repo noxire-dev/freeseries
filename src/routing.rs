@@ -60,6 +60,20 @@ pub fn release(routing: &dyn AppRouting, devices: &[String]) -> Result<Vec<Strin
     Ok(released)
 }
 
+/// Everything `read` finds on `count` endpoints. One that fails (a device just being unplugged) costs what is on it, not
+/// the rest. An error only if none could be read.
+fn on_each<T, E>(count: u32, mut read: impl FnMut(u32, &mut Vec<T>) -> Result<(), E>) -> Result<Vec<T>, E> {
+    let mut found = Vec::new();
+    let mut failed = Vec::new();
+    for i in 0..count {
+        failed.extend(read(i, &mut found).err());
+    }
+    match failed.pop() {
+        Some(e) if failed.len() + 1 == count as usize => Err(e),
+        _ => Ok(found),
+    }
+}
+
 pub struct WindowsRouting;
 
 const DEVICE_ID_PREFIX: &str = "wasapi:"; // how cpal spells a device id; Windows' own id follows
@@ -136,10 +150,9 @@ impl AppRouting for WindowsRouting {
         let mut apps: Vec<AudioApp> = Vec::new();
         let scan = || -> windows::core::Result<Vec<(u32, Option<String>)>> {
             unsafe {
-                let mut pids = Vec::new();
                 let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
                 let endpoints = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
-                for i in 0..endpoints.GetCount()? {
+                on_each(endpoints.GetCount()?, |i, pids| {
                     let endpoint = endpoints.Item(i)?;
                     let id = {
                         let raw = endpoint.GetId()?;
@@ -156,8 +169,8 @@ impl AppRouting for WindowsRouting {
                             pids.push((session.GetProcessId()?, (state == AudioSessionStateActive).then(|| id.clone())));
                         }
                     }
-                }
-                Ok(pids)
+                    Ok(())
+                })
             }
         };
         let sessions = scan().map_err(|e| e.to_string())?;
@@ -343,5 +356,13 @@ mod tests {
         let threads: Vec<_> = exes.into_iter().map(|exe| std::thread::spawn(move || (exe, super::icon_of(&format!(r"C:\Windows\{exe}")).is_some()))).collect();
         let missing: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).filter(|(_, found)| !found).map(|(exe, _)| exe).collect();
         assert!(missing.is_empty(), "no icon for {missing:?}");
+    }
+
+    #[test]
+    fn one_bad_endpoint_does_not_hide_the_apps_on_the_others() {
+        let read = |bad: &'static [u32]| move |i, found: &mut Vec<u32>| if bad.contains(&i) { Err("device invalidated") } else { Ok(found.push(i)) };
+        assert_eq!(super::on_each(3, read(&[1])), Ok(vec![0, 2]));
+        assert_eq!(super::on_each(2, read(&[0, 1])), Err("device invalidated"), "nothing could be read: that is not \"no apps\"");
+        assert_eq!(super::on_each(0, read(&[])), Ok(vec![]));
     }
 }

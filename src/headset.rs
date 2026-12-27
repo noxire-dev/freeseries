@@ -205,6 +205,10 @@ pub trait HidTransport: Send + 'static {
 }
 
 const POLL: Duration = Duration::from_secs(2);
+/// Listing every USB device takes 50 ms, and most people have none of these headsets: with none there, look this rarely.
+const SEARCH: Duration = Duration::from_secs(10);
+/// How long a headset that was off when we lost it still counts as off. A USB error is over in one or two looks.
+const REMEMBER: Duration = Duration::from_secs(10);
 const LISTEN: Duration = Duration::from_millis(100);
 /// The dial's mode lives in the device, and anything else that talks to it (a vendor app, our own
 /// probe) can switch it back. So "the dial is ours" is said again this often, not just once.
@@ -218,6 +222,8 @@ enum Order {
 
 struct Shared {
     state: Mutex<State>,
+    /// The headset that was off when its connection broke, and when that was.
+    lost_while_off: Mutex<Option<(&'static str, Instant)>>,
     orders: Mutex<Vec<Order>>,
     dial_wanted: AtomicBool,
     stop: AtomicBool,
@@ -235,7 +241,7 @@ pub struct Headset {
 impl Headset {
     /// `on_change` runs on the watcher's thread whenever the state changed.
     pub fn start<T: HidTransport>(mut transport: T, models: &'static [&'static Model], on_change: impl Fn(&State) + Send + 'static) -> Headset {
-        let shared = Arc::new(Shared { state: Mutex::default(), orders: Mutex::default(), dial_wanted: AtomicBool::new(false), stop: AtomicBool::new(false) });
+        let shared = Arc::new(Shared { state: Mutex::default(), lost_while_off: Mutex::default(), orders: Mutex::default(), dial_wanted: AtomicBool::new(false), stop: AtomicBool::new(false) });
         let theirs = shared.clone();
         let worker = std::thread::Builder::new().name("headset".into()).spawn(move || {
             let publish = |next: State| {
@@ -246,6 +252,7 @@ impl Headset {
                     on_change(&next);
                 }
             };
+            let mut seen = false; // who has one plugs it back in, and wants it noticed then
             while !theirs.stop.load(Ordering::Relaxed) {
                 match transport.open(models) {
                     Some((model, mut link)) => {
@@ -253,10 +260,16 @@ impl Headset {
                         if let Err(e) = converse(model, &mut link, &theirs, &publish) {
                             log::info!("headset: {} went away ({e})", model.name);
                         }
+                        let now = Instant::now();
+                        seen = true;
+                        let last = theirs.state.lock().unwrap().clone();
+                        if let (Some(name), Some(online)) = (last.model, last.online) {
+                            *theirs.lost_while_off.lock().unwrap() = (!online).then_some((name, now)); // before the state forgets it
+                        }
                         publish(State::default());
                         sleep_unless_stopped(&theirs, POLL);
                     }
-                    None => sleep_unless_stopped(&theirs, POLL),
+                    None => sleep_unless_stopped(&theirs, if seen { POLL } else { SEARCH }),
                 }
             }
         });
@@ -382,8 +395,13 @@ fn converse(model: &'static Model, link: &mut impl HidLink, shared: &Shared, pub
 impl Presence for Headset {
     fn is_on(&self, output: &DeviceInfo) -> bool {
         // Only the output our headset plays on, and only when it said so itself: anything unknown counts as on.
-        let ours = self.model().is_ok_and(|m| output.name.contains(m.output_name));
-        !ours || self.state().online.unwrap_or(true)
+        // A broken connection is not news about the headset, so what it said last holds for a while.
+        let state = self.state();
+        let off = match state.online {
+            Some(online) => state.model.filter(|_| !online),
+            None => self.shared.lost_while_off.lock().unwrap().filter(|(_, at)| at.elapsed() < REMEMBER).map(|(name, _)| name),
+        };
+        !self.models.iter().any(|m| Some(m.name) == off && output.name.contains(m.output_name))
     }
 }
 
@@ -528,5 +546,87 @@ mod tests {
         assert_eq!(commands.first(), Some(&vec![0x01, 0x00]), "asks for the status first");
         assert_eq!(commands[commands.len() - 2..], [vec![0xAA, 0x00], vec![0x95, 0x00]], "the dial and the display go back to the hardware before we leave");
         assert_eq!(commands.iter().filter(|c| **c == [0xAA, 0x01]).count(), 1);
+    }
+
+    /// Says what `online` holds when asked, and fails once `broken` is set.
+    struct Flaky {
+        online: bool,
+        broken: Arc<AtomicBool>,
+        asked: bool,
+    }
+    impl HidLink for Flaky {
+        fn write(&mut self, _: &[u8]) -> Result<(), String> {
+            self.asked = true;
+            Ok(())
+        }
+        fn feature(&mut self, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn read(&mut self, into: &mut [u8], _: Duration) -> Result<usize, String> {
+            if self.broken.swap(false, Ordering::Relaxed) {
+                return Err("usb hiccup".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            if !std::mem::take(&mut self.asked) {
+                return Ok(0);
+            }
+            into[..2].copy_from_slice(&[0x01, self.online as u8]);
+            Ok(2)
+        }
+    }
+    /// What each look at the USB bus finds, in order: a headset that is on or off, or nothing. Nothing from then on.
+    struct Looks {
+        finds: std::vec::IntoIter<Option<bool>>,
+        broken: Arc<AtomicBool>,
+        count: Arc<std::sync::atomic::AtomicU32>,
+    }
+    impl HidTransport for Looks {
+        type Link = Flaky;
+        fn open(&mut self, models: &'static [&'static Model]) -> Option<(&'static Model, Flaky)> {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            let online = self.finds.next()??;
+            Some((models[0], Flaky { online, broken: self.broken.clone(), asked: false }))
+        }
+    }
+    fn output(name: &str) -> DeviceInfo {
+        DeviceInfo { id: "x".into(), name: name.into(), channels: 2, sample_rate: 48000, spatial: false }
+    }
+
+    #[test]
+    fn a_usb_error_does_not_switch_a_headset_on() {
+        let broken = Arc::new(AtomicBool::new(false));
+        let looks = Looks { finds: vec![Some(false), None, Some(true)].into_iter(), broken: broken.clone(), count: Arc::default() };
+        let (changed, changes) = mpsc::channel();
+        let headset = Headset::start(looks, &TOYS, move |s| drop(changed.send(s.clone())));
+        let toy = output("Speakers (Toy Headset)");
+        let next = || changes.recv_timeout(Duration::from_secs(6)).expect("a change");
+
+        assert_eq!(next().online, Some(false));
+        assert!(!headset.is_on(&toy));
+
+        broken.store(true, Ordering::Relaxed);
+        assert_eq!(next(), State::default(), "the UI still hears that it is gone");
+        while headset.state().online.is_none() {
+            assert!(!headset.is_on(&toy) || headset.state().online.is_some(), "it was off a moment ago and nothing said otherwise");
+            assert!(headset.is_on(&output("Monitor")));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(next().online, Some(true));
+        assert!(headset.is_on(&toy), "a new reply replaces what we remembered");
+        headset.stop();
+
+        *headset.shared.lost_while_off.lock().unwrap() = Some(("Toy", Instant::now()));
+        assert!(!headset.is_on(&toy));
+        *headset.shared.lost_while_off.lock().unwrap() = Instant::now().checked_sub(REMEMBER).map(|at| ("Toy", at));
+        assert!(headset.is_on(&toy), "not forever");
+    }
+
+    #[test]
+    fn with_no_headset_the_usb_bus_is_listed_rarely() {
+        let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let headset = Headset::start(Looks { finds: vec![].into_iter(), broken: Arc::default(), count: count.clone() }, &TOYS, |_| {});
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        headset.stop();
     }
 }

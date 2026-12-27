@@ -396,11 +396,11 @@ fn mic_apply(mic: &std::sync::Arc<MicShared>, generation: u64) {
             });
         }
     };
+    mic.alive.store(true, Relaxed); // before the start: a session that dies right away clears it, and that has to stand
     match freeseries::mic::start(&from, &into, monitor.as_deref(), mic.settings.clone(), Box::new(retry.clone())) {
         Ok(session) => {
             s.session = Some(session);
             s.error = None;
-            mic.alive.store(true, Relaxed);
         }
         Err(e) => {
             // AUDCLNT_E_DEVICE_INVALIDATED, "element not found": the device under its saved id is gone.
@@ -595,6 +595,10 @@ type WindowsHandback = handback::Handback<freeseries::default_output::WindowsDef
 /// tray says so, and Windows shows one notification.
 const HICCUP: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How often moving the Windows default is tried again while it isn't finished: each try lists every
+/// device three times, and one that Windows refuses is a line in the log.
+const HANDBACK_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// One thing that can fail (the output, the mic), followed over time. Failures were found by friends
 /// in Discord calls or in the log (2026-11-20: the mic retried a missing headset 1411 times in 47
 /// minutes, and the app said nothing).
@@ -641,6 +645,7 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
         use tauri_plugin_notification::NotificationExt;
         let handback = WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file) };
         let mut playing_on: Option<String> = None;
+        let mut unfinished: Option<std::time::Instant> = None; // the default isn't where it belongs yet, last tried then
         let (mut output, mut better, mut mic) = (Failing::default(), Failing::default(), Failing::default());
         let mut tooltip = String::new();
         loop {
@@ -659,20 +664,22 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
                 Status::Reconnecting { .. } if output_problem.is_some() => None,
                 Status::Reconnecting { .. } => playing_on.clone(), // a hiccup, not an absence
             };
-            if installed && target != playing_on {
+            if installed && (target != playing_on || unfinished.is_some_and(|tried| now.duration_since(tried) >= HANDBACK_RETRY)) {
                 let ours = virtual_devices();
-                match &target {
+                let done = match &target {
                     Some(output) => {
-                        handback.running(output, main_virtual_device(&ours).as_deref(), &real_outputs());
+                        let done = handback.running(output, main_virtual_device(&ours).as_deref(), &real_outputs());
                         if freeseries::default_output::calls_off_cable(&handback.defaults, &cables()) {
                             log::info!("the Windows device for calls was the mic cable: calls play where everything else does now");
                         }
+                        done
                     }
                     None => {
                         release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
-                        handback.away(&ids(ours), &real_outputs());
+                        handback.away(&ids(ours), &real_outputs())
                     }
-                }
+                };
+                unfinished = (!done).then_some(now);
             }
             playing_on = target;
 
