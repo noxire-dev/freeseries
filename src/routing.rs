@@ -72,6 +72,11 @@ const IID_DOWNLEVEL: GUID = GUID::from_u128(0x2a59116d_6c4f_45e0_a74f_707e3fef92
 const SET_PERSISTED: usize = 25;
 const GET_PERSISTED: usize = 26;
 
+/// A playback device as WinRT names it, from the id the rest of Windows audio uses.
+pub(crate) fn interface_path(id: &str) -> String {
+    format!("{MMDEVAPI}{id}{RENDER_INTERFACE}")
+}
+
 type SetFn = unsafe extern "system" fn(*mut c_void, u32, i32, i32, *mut c_void) -> HRESULT;
 type GetFn = unsafe extern "system" fn(*mut c_void, u32, i32, i32, *mut *mut c_void) -> HRESULT;
 
@@ -183,7 +188,7 @@ impl AppRouting for WindowsRouting {
     fn assign(&self, pid: u32, device: Option<&str>) -> Result<(), String> {
         let policy = Policy::open()?;
         // An empty HSTRING (a null handle) clears the pin.
-        let target = device.map(|id| HSTRING::from(format!("{MMDEVAPI}{}{RENDER_INTERFACE}", id.strip_prefix(DEVICE_ID_PREFIX).unwrap_or(id))));
+        let target = device.map(|id| HSTRING::from(interface_path(id.strip_prefix(DEVICE_ID_PREFIX).unwrap_or(id))));
         unsafe {
             let set: SetFn = policy.method(SET_PERSISTED);
             let handle: *mut c_void = target.as_ref().map_or(std::ptr::null_mut(), |h| std::mem::transmute_copy(h));

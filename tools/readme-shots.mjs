@@ -58,6 +58,8 @@ const shot = async (name) => {
 await send("Page.enable");
 await send("Runtime.enable");
 await send("Emulation.setDeviceMetricsOverride", { width: 1040, height: 700, deviceScaleFactor: 2, mobile: false });
+// Spatial sound on Game only, as it should be: the mock starts with it on the monitor as well.
+await send("Page.addScriptToEvaluateOnNewDocument", { source: `sessionStorage.setItem("spatial", '{"wasapi:hdmi":"off"}')` });
 await send("Page.navigate", { url });
 await wait(3000);
 // The analyser line moves; a fixed seed is not available, so just let it settle.

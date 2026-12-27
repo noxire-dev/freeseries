@@ -9,8 +9,9 @@ The EQ sits after Dolby Atmos for Headphones or DTS Headphone:X, so you keep the
 ## What it does
 
 - **Parametric EQ** on everything you hear, drawn and dragged on a live spectrum: peak and shelf bands, preamp, a peak limiter. One switch bypasses it on every channel. "Loud" plays boosted presets at full level instead of turned down by their preamp. Import and export are Equalizer APO text, so Peace and AutoEq presets load unchanged.
+- **Spatial sound per channel**: switch Dolby Atmos, DTS Headphone:X or Windows Sonic from the Mixer, on for the game and off for the music. It is Windows' own, so Atmos and DTS need their app and licence.
 - **Presets** sit in a menu on the channel's page and in its Mixer strip: built-ins, yours, import, blind comparison. A curve you tuned and never saved is kept under a name of its own when something loads over it.
-- **An EQ per game**: tie a preset to an app. It loads when the app opens, and the channel goes back to the sound it had when the app closes.
+- **An EQ per game**: tie a preset to an app. It loads when the app opens, and the channel goes back to the sound it had when the app closes. The spatial sound can go with it.
 - **Mixer**: Game, Media and Chat channels, each with its own volume and EQ. Drag Discord onto Chat and Spotify onto Media; FreeSeries pins them there and puts them back after a restart. The volume keys, the taskbar slider and mute move everything FreeSeries plays, because they act on FreeSeries Main, the Windows default; a channel's own slider in the Windows mixer moves that channel alone.
 - **Headphone correction** per output from the AutoEq database, downloaded when you pick your model. Your presets sit on top of it.
 - **Outputs that follow you**: an ordered list of headphones and speakers. Headset off, audio moves to the monitor and its EQ; headset back, audio moves back. An output can also load a preset of its own into a channel whenever it starts playing ("On this device" in the preset menu).
@@ -19,7 +20,7 @@ The EQ sits after Dolby Atmos for Headphones or DTS Headphone:X, so you keep the
 - **Microphone**: the same ordered list as the outputs. Pin the one you want, or let it fall to the next when a headset goes off. RNNoise removes background noise, with a strength slider, mic volume from -12 to +12 dB (Windows' slider on FreeSeries Mic stays at 100 %), a mic EQ and "hear yourself". Discord and games read a virtual microphone called FreeSeries Mic.
 - **Headset plugins**: the Arctis Nova Pro Wireless base station shows battery, mute and the dial, and its OLED can show the time, the battery and the preset you have on.
 - **Tray, hotkeys, start with Windows.** Switch outputs, presets or microphone from the tray icon without opening the window.
-- **An AI agent can tune it.** A local MCP endpoint, off by default, lets Claude Code read the spectrum (the whole mix, or one channel before or after its EQ), hear the mic as a spectrum, work out and save curves without applying them, run a blind A/B, read your ear test, and set the EQ with you. `get_state` shows whether spatial sound is on and the headset's settings.
+- **An AI agent can tune it.** A local MCP endpoint, off by default, lets Claude Code read the spectrum (the whole mix, or one channel before or after its EQ), hear the mic as a spectrum, work out and save curves without applying them, run a blind A/B, read your ear test, and set the EQ with you. It can switch spatial sound too, and `get_state` shows which format is on and the headset's settings.
 
 ![The mixer](docs/screenshots/mixer.png)
 

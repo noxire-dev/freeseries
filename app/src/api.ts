@@ -1,5 +1,7 @@
 import type { ExtraChannel } from "./devices";
 import type { TrayItem } from "./tray";
+import { OFF } from "./spatial";
+import type { Spatial } from "./spatial";
 export type { TrayItem } from "./tray";
 // Everything the UI needs from outside the webview goes through these interfaces. The Tauri
 // implementations are built in main.tsx; a browser preview (plain `npm run dev`) gets the mocks.
@@ -145,6 +147,14 @@ export interface Icon { width: number; height: number; rgba: number[] }
 
 /** `device` is where the app is pinned, `playing` where it has a running stream: an app with its own output setting ignores the pin. */
 export interface AudioApp { pid: number; name: string; path: string; device: string | null; playing: string[] }
+
+/** Windows spatial sound (Atmos, DTS, Sonic) per device. */
+export interface SpatialApi {
+  /** A device Windows can't be asked about is missing from the answer. */
+  read(devices: string[]): Promise<Record<string, Spatial>>;
+  /** `OFF` or one of the device's `available`. Rejects with a word `spatialError` has a sentence for. Its sound cuts out for a moment. */
+  set(device: string, format: string): Promise<void>;
+}
 
 /** Which app plays into which device: the per-app output setting of the Windows volume mixer. */
 export interface AppsApi {
@@ -473,6 +483,27 @@ export async function tauriTray(): Promise<TrayApi> {
 }
 
 export const mockTray = (): TrayApi => ({ setMenu: async () => {}, subscribe: async () => () => {} });
+
+export async function tauriSpatial(): Promise<SpatialApi> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return { read: (devices) => invoke("spatial_sound", { devices }), set: (device, format) => invoke("set_spatial_sound", { device, format }) };
+}
+
+/** Atmos on Game and on the monitor, as on the PC this was built on. `?sonic`: neither Dolby's nor DTS's app is installed. DTS's trial has ended. */
+export function mockSpatial(): SpatialApi {
+  const [sonic, atmos, speakers, dts] = ["{B53D940C-B846-4831-9F76-D102B9B725A0}", "{1459AC38-3875-49BF-BB59-0FE80F4D395D}", "{4C81E564-C8EF-4AD9-9F2C-9EF995533790}", "{4444ACB0-8DC0-4C2C-A0D8-2C76DB470F86}"];
+  const free = location.search.includes("sonic");
+  const formats: Record<string, string> = free ? {} : { "wasapi:fx": atmos, "wasapi:hdmi": atmos, ...JSON.parse(sessionStorage.getItem("spatial") ?? "{}") };
+  return {
+    read: async (devices) => Object.fromEntries(devices.map((id) => [id, { format: formats[id] ?? OFF, available: free ? [sonic] : [sonic, atmos, speakers, dts] }])),
+    set: async (device, format) => {
+      await new Promise((done) => setTimeout(done, 200));
+      if (format === dts) throw "license";
+      formats[device] = format;
+      sessionStorage.setItem("spatial", JSON.stringify(formats)); // Windows remembers it, so a reload does too
+    },
+  };
+}
 
 export function mockApps(): AppsApi {
   const apps: AudioApp[] = [

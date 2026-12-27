@@ -10,6 +10,7 @@ use freeseries::engine::{AudioBackend, DeviceInfo, Engine, Plan, Status};
 use freeseries::eq::Preset;
 use freeseries::routing::{AppRouting, AudioApp, Icon, WindowsRouting};
 use freeseries::native::Native;
+use freeseries::spatial::{Spatial, SpatialSound, WindowsSpatial};
 use freeseries::wasapi::Wasapi;
 use std::os::windows::process::CommandExt;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -242,6 +243,19 @@ fn levels(app: State<App>) -> std::collections::HashMap<String, f32> {
 #[tauri::command(async)]
 fn assign_app(routing: State<Box<dyn AppRouting>>, pid: u32, device: Option<String>) -> Result<(), String> {
     routing.assign(pid, device.as_deref())
+}
+
+/// Spatial sound of these devices. One that can't be asked is left out.
+#[tauri::command(async)]
+fn spatial_sound(spatial: State<Box<dyn SpatialSound>>, devices: Vec<String>) -> std::collections::HashMap<String, Spatial> {
+    devices.into_iter().filter_map(|id| spatial.read(&id).ok().map(|s| (id, s))).collect()
+}
+
+#[tauri::command(async)]
+fn set_spatial_sound(spatial: State<Box<dyn SpatialSound>>, device: String, format: String) -> Result<(), String> {
+    let result = spatial.set(&device, &format);
+    log::info!("spatial sound of {device} to {format}: {result:?}");
+    result
 }
 
 #[tauri::command]
@@ -801,6 +815,8 @@ pub fn run() {
             levels,
             assign_app,
             open_sound_settings,
+            spatial_sound,
+            set_spatial_sound,
             about,
             set_hotkeys,
             set_tray_menu,
@@ -835,6 +851,7 @@ pub fn run() {
             let _ = bridge.app.set(app.handle().clone());
             app.manage(bridge);
             app.manage(Box::new(WindowsRouting) as Box<dyn AppRouting>);
+            app.manage(Box::new(WindowsSpatial) as Box<dyn SpatialSound>);
             app.manage(Box::new(ScriptSetup { script: resources.join("setup.ps1"), package: resources.join("fxvad") }) as Box<dyn Setup>);
             tray(app)?;
             // The window is created hidden; a boot launch leaves it that way, webview included,

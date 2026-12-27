@@ -1,9 +1,10 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, totalGainDb, parseValue } from "./eqmath.ts";
-import { FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
+import { FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
 import { trayMenu, trayPick } from "./tray.ts";
 import { adoptRenamed, balanceChannel, pickMic, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
 import { migrateMic } from "./store.ts";
+import { OFF, spatialByName, spatialError, spatialMissing } from "./spatial.ts";
 
 const near = (actual: number, expected: number, what: string) => {
   if (Math.abs(actual - expected) >= 0.1) throw new Error(`${what}: got ${actual.toFixed(2)}, expected ${expected}`);
@@ -144,6 +145,16 @@ if (followOutput({}, { main: "Footsteps" }, find, [])?.channels.main.presetName 
   is(step(under, []), "Bass", "and the output's is there afterwards");
   is(followOutput(picked.channels, { main: "Footsteps" }, look, [], picked.held)!, "Footsteps", "unless the game's preset was already replaced by hand");
 
+  // Spatial sound follows an app the same way, on the channel's device.
+  const film = followSpatial({ main: "atmos" }, {}, ["Game"], { Game: OFF }, onMain)!;
+  if (film.formats.main !== OFF || film.held.main[0].before !== "atmos") throw new Error(`a game with spatial off: ${JSON.stringify(film)}`);
+  if (followSpatial({ main: OFF }, film.held, ["Game"], { Game: OFF }, onMain) !== null) throw new Error("switched: nothing more to do");
+  const back = followSpatial({ main: OFF }, film.held, [], { Game: OFF }, onMain)!;
+  if (back.formats.main !== "atmos" || back.held.main) throw new Error(`and back when it closes: ${JSON.stringify(back)}`);
+  if (Object.keys(followSpatial({ main: "dts" }, film.held, [], { Game: OFF }, onMain)!.formats).length) throw new Error("another format picked meanwhile stays, and so does one Windows refused to switch");
+  if (followSpatial({}, film.held, [], { Game: OFF }, onMain) !== null) throw new Error("a channel whose format isn't known yet waits");
+  if (Object.keys(followSpatial({ main: OFF }, {}, ["Game"], { Game: OFF }, onMain)!.formats).length) throw new Error("already on it: no switch, so no gap in the sound");
+
   // One missed look isn't a closed app: games drop their audio for a moment when the device changes.
   let seen = openNow({}, ["Game"]);
   seen = openNow(seen, []);
@@ -159,13 +170,15 @@ const applied: { channel: string; name: string; preset: ReturnType<typeof toPres
 const saved: { name: string; preset: ReturnType<typeof toPreset> }[] = [];
 const listened: unknown[] = [];
 const rules: [string, string | null][] = [];
-const appRules: [string, string | null][] = [];
+const appRules: [string, unknown][] = [];
+const ATMOS = "{1459AC38-3875-49BF-BB59-0FE80F4D395D}";
+const switched: string[] = [];
 let comparing: [string, string, string] | null = null;
 let ended: unknown;
 let earOpened = false;
 let mic = { strength: 1, eq: { preampDb: 0, bands: [] } as ReturnType<typeof toPreset> };
 const host = {
-  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false }], output: { name: "Arctis", correction: null, spatial: false, presets: {}, earTest: { date: "2026-12-18", correction: null, points: [{ hz: 63, deviationDb: 4.5, limited: false }] } }, device: { name: "FreeSeries", spatial: true }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"], apps: [{ name: "Game.exe", open: true, channel: "Game", preset: null }], comparison: null }),
+  state: () => ({ running: true, bypass: false, channels: [{ key: "main", label: "Game", presetName: "Flat", preset: { preampDb: 0, bands: [] }, volume: 1, muted: false, spatial: { format: OFF, available: [ATMOS] } }], output: { name: "Arctis", correction: null, spatial: ATMOS, presets: {}, earTest: { date: "2026-12-18", correction: null, points: [{ hz: 63, deviationDb: 4.5, limited: false }] } }, headset: { model: "Arctis Nova Pro Wireless", settings: { "Noise cancelling": "On" } }, presets: ["Footsteps"], apps: [{ name: "Game.exe", open: true, channel: "Game", preset: null, spatial: null }], comparison: null }),
   preset: (name: string) => (name === "Footsteps" ? { preampDb: -3, bands: [{ kind: "peak", fc: 3000, gainDb: 3, q: 1.41 }] } : null),
   saveCurve: (name: string, preset: ReturnType<typeof toPreset>) => void saved.push({ name, preset }),
   setSound: (channel: string, name: string, preset: ReturnType<typeof toPreset>) => void applied.push({ channel, name, preset }),
@@ -174,7 +187,8 @@ const host = {
   startComparison: (channel: string, a: { name: string }, b: { name: string }) => void (comparing = [channel, a.name, b.name]),
   endComparison: (keep: 1 | 2 | null) => (comparing ? ((ended = keep), { one: comparing[1], two: comparing[2], kept: keep && comparing[keep] }) : null),
   setDevicePreset: (channel: string, name: string | null) => void rules.push([channel, name]),
-  setAppPreset: (app: string, name: string | null) => void appRules.push([app, name]),
+  setAppRule: (app: string, rule: unknown) => void appRules.push([app, rule]),
+  setSpatial: async (channel: string, format: string) => void switched.push(`${channel} ${format}`),
   mic: async () => ({ cable: true, on: true, running: true, error: null, device: "Arctis", devices: ["Arctis"], ...mic }),
   setMic: (change: Partial<typeof mic>) => void (mic = { ...mic, ...change }),
   spectrum: async (bands: number, channel?: { key: string; afterEq: boolean }) => (listened.push(channel), new Array(bands).fill(channel?.afterEq === false ? -30 : -20)),
@@ -187,7 +201,7 @@ const hello = await rpc("initialize", { protocolVersion: "2025-06-18", capabilit
 if (hello.result.protocolVersion !== "2025-06-18" || !hello.result.capabilities.tools) throw new Error(`initialize: ${JSON.stringify(hello)}`);
 if ((await rpc("initialize", { protocolVersion: "1999-01-01" })).result.protocolVersion !== "2025-11-25") throw new Error("an unknown version gets our latest");
 if ((await rpc("notifications/initialized", undefined, true)) !== null) throw new Error("notifications get no answer");
-if ((await rpc("tools/list")).result.tools.length !== 17) throw new Error("seventeen tools");
+if ((await rpc("tools/list")).result.tools.length !== 18) throw new Error("eighteen tools");
 if ((await rpc("nope")).error.code !== -32601) throw new Error("unknown method");
 if ((await rpc("tools/call", { name: "nope" })).error.code !== -32602) throw new Error("unknown tool");
 
@@ -231,13 +245,19 @@ if (!(await tool("save_preset", { name: "Footsteps", bands: [] })).error || !(aw
 const read = await tool("get_preset", { name: "Footsteps" });
 if (read.error || read.bands[0].fc !== 3000 || !(await tool("get_preset", { name: "Nope" })).error) throw new Error(`get_preset: ${JSON.stringify(read)}`);
 const state = await tool("get_state", {});
-if (!state.freeseries_device.spatial_sound.startsWith("on") || state.output.spatial_sound !== "off" || state.headset.set_by_freeseries["Noise cancelling"] !== "On") throw new Error(`get_state: ${JSON.stringify(state)}`);
+if (state.channels[0].spatial_sound !== "Off" || state.channels[0].spatial_sound_choices.join() !== "Off,Atmos Headphones" || state.output.spatial_sound !== "Atmos Headphones" || state.headset.set_by_freeseries["Noise cancelling"] !== "On") throw new Error(`get_state: ${JSON.stringify(state)}`);
 // set_device_preset: a known preset or null reaches the host by channel key; an unknown one doesn't.
 if ((await tool("set_device_preset", { channel: "Game", name: "Footsteps" })).error || (await tool("set_device_preset", { channel: "main", name: null })).error) throw new Error("set_device_preset");
 if (!(await tool("set_device_preset", { channel: "main", name: "Nope" })).error || JSON.stringify(rules) !== '[["main","Footsteps"],["main",null]]') throw new Error(`set_device_preset rules: ${JSON.stringify(rules)}`);
 // set_app_preset: the same for an app get_state knows, however it is capitalised.
 if ((await tool("set_app_preset", { app: "game.EXE", name: "Footsteps" })).error || (await tool("set_app_preset", { app: "Game.exe", name: null })).error) throw new Error("set_app_preset");
-if (!(await tool("set_app_preset", { app: "Game.exe", name: "Nope" })).error || !(await tool("set_app_preset", { app: "Other", name: "Flat" })).error || JSON.stringify(appRules) !== '[["Game.exe","Footsteps"],["Game.exe",null]]') throw new Error(`set_app_preset rules: ${JSON.stringify(appRules)}`);
+if (!(await tool("set_app_preset", { app: "Game.exe", name: "Nope" })).error || !(await tool("set_app_preset", { app: "Other", name: "Flat" })).error || JSON.stringify(appRules) !== '[["Game.exe",{"preset":"Footsteps"}],["Game.exe",{"preset":null}]]') throw new Error(`set_app_preset rules: ${JSON.stringify(appRules)}`);
+if ((await tool("set_app_preset", { app: "Game.exe", name: null, spatial_sound: "atmos headphones" })).error || JSON.stringify(appRules[2]) !== JSON.stringify(["Game.exe", { preset: null, spatial: ATMOS }])) throw new Error(`a rule for spatial sound alone: ${JSON.stringify(appRules)}`);
+// set_spatial_sound: by name, only what the channel can have, and a warning when the output does it too.
+const atmosOn = await tool("set_spatial_sound", { channel: "Game", format: "Atmos Headphones" });
+if (atmosOn.error || switched.join() !== `main ${ATMOS}` || !JSON.stringify(atmosOn).includes("twice")) throw new Error(`set_spatial_sound: ${JSON.stringify(atmosOn)} ${switched}`);
+if (!(await tool("set_spatial_sound", { channel: "Game", format: "DTS Headphone:X" })).error || (await tool("set_spatial_sound", { channel: "Game", format: "off" })).error || switched.length !== 1) throw new Error("a format it can't have, and the one it already has");
+if (spatialByName("OFF", []) !== OFF || spatialMissing([ATMOS]).join() !== "DTS needs DTS Sound Unbound" || !spatialError(ATMOS, "license").includes("Dolby Access")) throw new Error("spatial names");
 // compare_presets: both presets must exist and differ; end_comparison passes keep through and names them.
 if (!(await tool("compare_presets", { channel: "main", a: "Flat", b: "Flat" })).error || !(await tool("compare_presets", { channel: "main", a: "Flat", b: "Nope" })).error || comparing) throw new Error("compare_presets refuses a pair it can't play");
 if ((await tool("compare_presets", { channel: "Game", a: "Flat", b: "Footsteps" })).error || JSON.stringify(comparing) !== '["main","Flat","Footsteps"]') throw new Error(`compare_presets: ${JSON.stringify(comparing)}`);
@@ -263,6 +283,8 @@ if (tray.some((i) => i.id === "mic")) throw new Error("no mic item without a cab
 if (!tray.find((i) => i.id === "bypass")!.checked) throw new Error("EQ on is ticked while not bypassed");
 const micTray = trayMenu({ outputs: [], sounds: [], sound: "Flat", bypass: false, running: true, mics: [{ id: "a:1", name: "Arctis" }, { id: "r", name: "Array" }], micInUse: "a:1", micOn: true }).find((i) => i.id === "mics");
 if (!micTray?.items![0].checked || micTray.items![1].checked || trayPick(micTray.items![0].id).join("|") !== "usemic|a:1") throw new Error(`mics in the tray: ${JSON.stringify(micTray)}`);
+const spatialTray = trayMenu({ outputs: [], sounds: [], sound: "Flat", spatial: { format: ATMOS, choices: [{ id: OFF, name: "Off" }, { id: ATMOS, name: "Atmos" }] }, bypass: false, running: true, mics: [], micOn: null }).find((i) => i.id === "spatials");
+if (spatialTray?.items![0].checked || !spatialTray?.items![1].checked || trayPick(spatialTray.items![1].id).join("|") !== `spatial|${ATMOS}`) throw new Error(`spatial sound in the tray: ${JSON.stringify(spatialTray)}`);
 console.log("tray ok");
 
 // A monitor back under a new endpoint id is adopted by its saved entry (correction and all); a

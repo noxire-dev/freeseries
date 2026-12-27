@@ -89,6 +89,9 @@ export interface Saved {
   appPresets: Record<string, string>;
   /** The apps whose preset is loaded right now, per channel, and what to go back to when they close. */
   held: Record<string, Hold[]>;
+  /** The spatial format per app name, on the app's channel while it is open: "off" or the format's GUID. What a channel has otherwise is Windows' own setting. */
+  appSpatial: Record<string, string>;
+  heldSpatial: Record<string, Hold<string>[]>;
   /** The headset's ChatMix dial sets the balance. */
   dial: boolean;
   /** Show the balance on the headset's display while the dial turns. */
@@ -108,7 +111,7 @@ export interface SettingsStore {
   save(saved: Saved): void;
 }
 
-const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, appPresets: {}, held: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
+const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, appPresets: {}, held: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {
@@ -235,18 +238,61 @@ export function followOutput(channels: Record<string, SavedChannel>, rules: Reco
   return changed ? { channels: next, library, held: holds } : null;
 }
 
-/** An open app whose preset was loaded into a channel, and the sound that was there before it. */
-export interface Hold {
+/** An open app whose preset (or spatial format) was loaded into a channel, and what was there before it. */
+export interface Hold<S = UndoStep["sound"]> {
   app: string;
   preset: string;
-  before: UndoStep["sound"];
+  before: S;
 }
 
 /**
- * The channels after apps with a preset of their own opened or closed. Opening one loads its preset, closing it
- * brings back the sound from before, unless something else was picked meanwhile. With several open on a channel
- * the one opened last wins. `held` lists them per channel in that order, and is saved: a game that closes while
- * FreeSeries is off still gives its channel back. Null: nothing changes.
+ * What a channel plays after apps with a rule opened or closed on it. `stack` has the open ones in order, the last
+ * one wins. Closing one brings back what was there before it, unless something else was picked meanwhile.
+ * `rule` is what an app loads, null for an app without one.
+ */
+function settle<S>(held: Hold<S>[], here: string[], rule: (app: string) => { name: string; sound: S } | null, start: S, nameOf: (sound: S) => string, onLoad: (over: S, why: string) => void = () => {}) {
+  const stack = [...held];
+  let now = start;
+  let changed = false;
+  const load = (sound: S, why: string) => {
+    onLoad(now, why);
+    now = sound;
+  };
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const hold = stack[i];
+    const above = stack[i + 1];
+    const inEffect = nameOf(above ? above.before : now) === hold.preset;
+    const isOpen = here.includes(hold.app);
+    const wants = rule(hold.app);
+    if (isOpen && wants?.name === hold.preset) continue;
+    changed = true;
+    if (isOpen && wants) {
+      // Its rule names something else now.
+      if (above && inEffect) stack[i + 1] = { ...above, before: wants.sound };
+      else if (!above && nameOf(now) !== wants.name) load(wants.sound, "before app opened");
+      stack[i] = { ...hold, preset: wants.name };
+      continue;
+    }
+    // Closed, or moved to another channel. An app that only lost its rule leaves the sound as it is.
+    if (!isOpen && inEffect && nameOf(hold.before) !== hold.preset) {
+      if (above) stack[i + 1] = { ...above, before: hold.before };
+      else load(hold.before, "before app closed");
+    }
+    stack.splice(i, 1);
+  }
+  for (const app of here) {
+    const wants = rule(app);
+    if (!wants || stack.some((h) => h.app === app)) continue;
+    changed = true;
+    stack.push({ app, preset: wants.name, before: now });
+    if (nameOf(now) !== wants.name) load(wants.sound, "before app opened");
+  }
+  return { stack, now, changed };
+}
+
+/**
+ * The channels after apps with a preset of their own opened or closed. `held` lists the open ones per channel
+ * and is saved: a game that closes while FreeSeries is off still gives its channel back. Null: nothing changes.
  */
 export function followApps(
   channels: Record<string, SavedChannel>,
@@ -261,48 +307,40 @@ export function followApps(
   const holds: Record<string, Hold[]> = {};
   let changed = false;
   for (const key of new Set([...Object.keys(held), ...open.map(channelOf)])) {
-    let channel = channels[key] ?? DEFAULT_CHANNEL;
-    const load = (sound: Hold["before"], why: string) => {
-      library = keepUnsaved(library, channel, why);
-      channel = { volume: channel.volume, muted: channel.muted, ...sound };
-    };
-    const here = open.filter((app) => channelOf(app) === key);
-    const stack = [...(held[key] ?? [])];
-    for (let i = stack.length - 1; i >= 0; i--) {
-      const hold = stack[i];
-      const above = stack[i + 1];
-      const now = above ? above.before : channel;
-      const inEffect = baseName(now.presetName) === hold.preset;
-      const preset = presetFor(rules[hold.app], find);
-      const isOpen = here.includes(hold.app);
-      if (isOpen && preset && rules[hold.app] === hold.preset) continue;
-      changed = true;
-      if (isOpen && preset) {
-        // Its rule names another preset now.
-        const sound = { presetName: rules[hold.app], preset };
-        if (above && inEffect) stack[i + 1] = { ...above, before: sound };
-        else if (!above && baseName(channel.presetName) !== sound.presetName) load(sound, "before app opened");
-        stack[i] = { ...hold, preset: sound.presetName };
-        continue;
-      }
-      // Closed, or moved to another channel. An app that only lost its rule leaves the sound as it is.
-      if (!isOpen && inEffect && baseName(hold.before.presetName) !== hold.preset) {
-        if (above) stack[i + 1] = { ...above, before: hold.before };
-        else load(hold.before, "before app closed");
-      }
-      stack.splice(i, 1);
-    }
-    for (const app of here) {
+    const channel = channels[key] ?? DEFAULT_CHANNEL;
+    const { volume, muted, ...sound } = channel;
+    const rule = (app: string) => {
       const preset = presetFor(rules[app], find);
-      if (!preset || stack.some((h) => h.app === app)) continue;
-      changed = true;
-      stack.push({ app, preset: rules[app], before: { presetName: channel.presetName, preset: channel.preset, agent: channel.agent } });
-      if (baseName(channel.presetName) !== rules[app]) load({ presetName: rules[app], preset }, "before app opened");
-    }
-    if (stack.length) holds[key] = stack;
-    if (channel !== (channels[key] ?? DEFAULT_CHANNEL)) next[key] = channel;
+      return preset && { name: rules[app], sound: { presetName: rules[app], preset } };
+    };
+    const result = settle<Hold["before"]>(held[key] ?? [], open.filter((app) => channelOf(app) === key), rule, sound, (s) => baseName(s.presetName), (over, why) => (library = keepUnsaved(library, { volume, muted, ...over }, why)));
+    changed ||= result.changed;
+    if (result.stack.length) holds[key] = result.stack;
+    if (result.now !== sound) next[key] = { volume, muted, ...result.now };
   }
   return changed ? { channels: next, held: holds, library } : null;
+}
+
+/** The same for spatial sound, where a channel has a format instead of a preset. A channel whose format isn't known yet waits. */
+export function followSpatial(
+  formats: Record<string, string>,
+  held: Record<string, Hold<string>[]>,
+  open: string[],
+  rules: Record<string, string>,
+  channelOf: (app: string) => string,
+): { formats: Record<string, string>; held: Record<string, Hold<string>[]> } | null {
+  const next: Record<string, string> = {};
+  const holds = { ...held };
+  let changed = false;
+  for (const key of new Set([...Object.keys(held), ...open.map(channelOf)])) {
+    if (formats[key] === undefined) continue;
+    const result = settle(held[key] ?? [], open.filter((app) => channelOf(app) === key), (app) => (rules[app] ? { name: rules[app], sound: rules[app] } : null), formats[key], (format) => format);
+    changed ||= result.changed;
+    if (result.stack.length) holds[key] = result.stack;
+    else delete holds[key];
+    if (result.now !== formats[key]) next[key] = result.now;
+  }
+  return changed ? { formats: next, held: holds } : null;
 }
 
 /**

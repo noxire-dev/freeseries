@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentApi, HeadsetApi, HeadsetFeatures, HeadsetState, AppsApi, AutoEqApi, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
+import type { AgentApi, HeadsetApi, HeadsetFeatures, HeadsetState, AppsApi, AutoEqApi, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, SpatialApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
 import { trayMenu, trayPick } from "./tray";
 import { unchanged } from "./api";
 import { adoptRenamed, balanceChannel, findVirtualDevice, isBroadcast, isCable, isCableInput, isCableUnnamed, pickMic, shortName, virtualChannels } from "./devices";
@@ -7,9 +7,11 @@ import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
 import { useScreen } from "./screen";
 import type { AgentHost } from "./agent";
-import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, openNow, freeName, keepUnsaved, pushUndo } from "./store";
+import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, freeName, keepUnsaved, pushUndo } from "./store";
 import type { NamedPreset, SavedMic, SavedOutput, SettingsStore, UndoStep } from "./store";
 import { levelMatch } from "./eqmath";
+import { OFF, spatialError, spatialName } from "./spatial";
+import type { Spatial } from "./spatial";
 import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
 
 /** "channel" is the EQ page of the channel in `editingKey`: its sound, its presets, its switches. */
@@ -36,6 +38,7 @@ export default function App(p: {
   info: InfoApi;
   hotkeys: HotkeyApi;
   apps: AppsApi;
+  spatial: SpatialApi;
   agent: AgentApi;
   headset: HeadsetApi;
   mic: MicApi;
@@ -91,6 +94,11 @@ export default function App(p: {
   const [assignments, setAssignments] = useState(saved.assignments);
   const [appPresets, setAppPresets] = useState(saved.appPresets);
   const [held, setHeld] = useState(saved.held);
+  const [appSpatial, setAppSpatial] = useState(saved.appSpatial);
+  const [heldSpatial, setHeldSpatial] = useState(saved.heldSpatial);
+  /** Windows spatial sound by device id, for the channels and the outputs. Windows owns it: this is what it last said. */
+  const [spatial, setSpatial] = useState<Record<string, Spatial>>({});
+  const [spatialProblem, setSpatialProblem] = useState<string | null>(null);
   /** The apps with an audio session, by name. Null: audio is stopped, so nobody is looking. */
   const [openApps, setOpenApps] = useState<string[] | null>(null);
   const [dialOn, setDialOn] = useState(saved.dial);
@@ -126,8 +134,8 @@ export default function App(p: {
   }, [engine]);
 
   useEffect(
-    () => settings.save({ source, outputs, removed, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, channels: mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, mic }),
-    [source, outputs, removed, running, autoSwitch, chosenOutput, hotkeysOn, mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, mic],
+    () => settings.save({ source, outputs, removed, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, channels: mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, mic }),
+    [source, outputs, removed, running, autoSwitch, chosenOutput, hotkeysOn, mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, mic],
   );
 
   // The mic path follows its settings; the backend keeps it open and reopens it by itself.
@@ -287,6 +295,51 @@ export default function App(p: {
     };
   }, [p.apps, audioOn]);
 
+  // Spatial sound can be changed in Windows as well, so it is looked at again: often while someone may be looking
+  // at it here, rarely behind a closed window, where only the tray menu and the rules care.
+  const spatialIds = [...channels.map((c) => c.device.id), ...outputs.map((o) => o.id).filter((id) => devices.some((d) => d.id === id))].join("|");
+  const spatialRound = useRef(0); // an answer from before a switch is old news
+  const readSpatial = useCallback(async () => {
+    const round = ++spatialRound.current;
+    const found = await p.spatial.read(spatialIds ? spatialIds.split("|") : []).catch(() => null);
+    if (found && round === spatialRound.current) setSpatial(unchanged(found));
+  }, [p.spatial, spatialIds]);
+  useEffect(() => {
+    let last = 0;
+    const look = () => {
+      if (document.hidden && Date.now() - last < 30_000) return;
+      last = Date.now();
+      readSpatial();
+    };
+    look();
+    const poll = setInterval(look, 5000);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      clearInterval(poll);
+      document.removeEventListener("visibilitychange", look);
+    };
+  }, [readSpatial]);
+  /** Switches a device's spatial sound. Its audio cuts out for a moment. Rejects with a sentence, which the pages show too. */
+  const switchSpatial = async (device: string, format: string) => {
+    spatialRound.current++;
+    setSpatialProblem(null);
+    try {
+      await p.spatial.set(device, format);
+      setSpatial((old) => (old[device] ? { ...old, [device]: { ...old[device], format } } : old));
+    } catch (e) {
+      const problem = spatialError(format, String((e as Error)?.message ?? e));
+      setSpatialProblem(problem);
+      throw new Error(problem);
+    } finally {
+      readSpatial();
+    }
+  };
+  /** The same from a menu, where the page shows what went wrong. */
+  const pickSpatial = (device: string, format: string) => switchSpatial(device, format).catch(() => {});
+  const spatialOf = (key: string) => spatial[channels.find((c) => c.key === key)?.device.id ?? ""];
+  // Heard twice: made spatial on a channel, and again on the output it plays on.
+  const spatialTwice = channels.some((c) => (spatialOf(c.key)?.format ?? OFF) !== OFF) ? outputs.map((o) => o.id).filter((id) => (spatial[id]?.format ?? OFF) !== OFF) : [];
+
   // The headset's own dial is the balance, for as long as there is a second channel to balance against.
   const hasBalance = channels.length > 1;
   useEffect(() => void p.headset.setDial(dialOn && hasBalance).catch(() => {}), [p.headset, dialOn, hasBalance]);
@@ -422,8 +475,16 @@ export default function App(p: {
 
   /** Everything plays into the first channel unless it was put on another one that exists. */
   const channelOfApp = (app: string) => channels.slice(1).find((c) => c.key === assignments[app])?.key ?? "main";
-  /** The preset an app loads into its channel while it is open. Null removes the rule. */
-  const setAppRule = (app: string, name: string | null) => setAppPresets(({ [app]: _, ...rest }) => (name === null ? rest : { ...rest, [app]: name }));
+  /** What an app loads into its channel while it is open. Null removes that part of the rule, undefined leaves it. */
+  const setAppRule = (app: string, rule: { preset?: string | null; spatial?: string | null }) => {
+    const put = (value: string | null | undefined) => (old: Record<string, string>) => {
+      if (value === undefined) return old;
+      const { [app]: _, ...rest } = old;
+      return value === null ? rest : { ...rest, [app]: value };
+    };
+    setAppPresets(put(rule.preset));
+    setAppSpatial(put(rule.spatial));
+  };
   // Presets that follow an app. Not during a blind test: they load when it ends.
   const layout = channels.map((c) => c.key).join();
   useEffect(() => {
@@ -431,6 +492,14 @@ export default function App(p: {
     const result = followApps(mixer, held, openApps, appPresets, channelOfApp, findPreset, library);
     if (result) follow(result);
   }, [openApps, appPresets, assignments, testing, layout]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!openApps || testing || !layout) return;
+    const formats = Object.fromEntries(channels.flatMap((c) => (spatialOf(c.key) ? [[c.key, spatialOf(c.key)!.format]] : [])));
+    const result = followSpatial(formats, heldSpatial, openApps, appSpatial, channelOfApp);
+    if (!result) return;
+    setHeldSpatial(result.held);
+    for (const [key, format] of Object.entries(result.formats)) pickSpatial(channels.find((c) => c.key === key)!.device.id, format);
+  }, [openApps, appSpatial, assignments, testing, layout, spatial]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const applyCorrection = (outputId: string, correction: SavedOutput["correction"]) => {
     setOutputs(outputs.map((o) => (o.id === outputId ? { ...o, correction } : o)));
@@ -458,6 +527,7 @@ export default function App(p: {
     listening,
     sounds: loadable.map((n) => n.name),
     sound: mainSound.presetName,
+    spatial: spatialOf("main") ? { format: spatialOf("main")!.format, choices: [OFF, ...spatialOf("main")!.available].map((id) => ({ id, name: spatialName(id) })) } : null,
     bypass,
     running,
     mics: mic.list.map((m) => ({ id: m.id, name: shortName(m.name) })),
@@ -473,7 +543,8 @@ export default function App(p: {
     else if (kind === "sound") {
       const named = loadable.find((n) => n.name === value);
       if (named && channels[0] && !testing) loadPreset(channels[0].key, named);
-    } else if (kind === "bypass") toggleBypass();
+    } else if (kind === "spatial") channels[0] && pickSpatial(channels[0].device.id, value);
+    else if (kind === "bypass") toggleBypass();
     else if (kind === "usemic") setMicSettings((m) => ({ ...m, chosen: value }));
     else if (kind === "mic") setMicSettings((m) => ({ ...m, on: !m.on }));
     else if (kind === "running") setRunning(!running);
@@ -489,9 +560,8 @@ export default function App(p: {
     state: () => ({
       running: activeId !== undefined,
       bypass,
-      channels: channels.map((c) => ({ key: c.key, label: c.label, ...(mixer[c.key] ?? DEFAULT_CHANNEL) })),
-      output: editing ? { name: nameOf(editing.id), correction: editing.correction ?? null, spatial: devices.find((d) => d.id === editing.id)?.spatial ?? null, presets: editing.presets ?? {}, earTest: editing.earTest ?? null } : null,
-      device: findVirtualDevice(devices) ? { name: findVirtualDevice(devices)!.name, spatial: findVirtualDevice(devices)!.spatial ?? null } : null,
+      channels: channels.map((c) => ({ key: c.key, label: c.label, ...(mixer[c.key] ?? DEFAULT_CHANNEL), spatial: spatialOf(c.key) ?? null })),
+      output: editing ? { name: nameOf(editing.id), correction: editing.correction ?? null, spatial: spatial[editing.id]?.format ?? null, presets: editing.presets ?? {}, earTest: editing.earTest ?? null } : null,
       headset:
         features && headset?.online
           ? {
@@ -505,7 +575,7 @@ export default function App(p: {
             }
           : null,
       presets: sounds.map((n) => n.name),
-      apps: [...new Set([...(openApps ?? []), ...Object.keys(appPresets)])].map((app) => ({ name: app, open: openApps?.includes(app) ?? false, channel: channels.find((c) => c.key === channelOfApp(app))?.label ?? "", preset: appPresets[app] ?? null })),
+      apps: [...new Set([...(openApps ?? []), ...Object.keys(appPresets), ...Object.keys(appSpatial)])].map((app) => ({ name: app, open: openApps?.includes(app) ?? false, channel: channels.find((c) => c.key === channelOfApp(app))?.label ?? "", preset: appPresets[app] ?? null, spatial: appSpatial[app] ?? null })),
       comparison: comparison && { channel: comparison.channel, playing: comparison.playing ? 2 : 1, revealed: comparison.revealed },
     }),
     preset: findPreset,
@@ -513,7 +583,8 @@ export default function App(p: {
     openEarTest: () => setView("ear"),
     endComparison: (keep) => endComparison(keep === null ? null : keep === 1 ? 0 : 1),
     setDevicePreset: (key, name) => activeId && setRule(activeId, key, name),
-    setAppPreset: setAppRule,
+    setAppRule,
+    setSpatial: (key, format) => switchSpatial(channels.find((c) => c.key === key)!.device.id, format),
     saveCurve: (name, preset) => setLibrary((old) => [...old.filter((n) => n.name !== name), { name, preset }]),
     setSound: (key, name, preset) => loadPreset(key, { name, preset }, "before agent", true),
     usePreset: (key, name) => {
@@ -647,7 +718,8 @@ export default function App(p: {
         onRule={(name) => activeId && setRule(activeId, key, name)}
         apps={{
           open: openApps && openApps.filter((app) => channelOfApp(app) === key),
-          rules: Object.entries(appPresets).filter(([app]) => channelOfApp(app) === key),
+          rules: [...new Set([...Object.keys(appPresets), ...Object.keys(appSpatial)])].filter((app) => channelOfApp(app) === key).map((app) => ({ app, preset: appPresets[app] ?? null, spatial: appSpatial[app] ?? null })),
+          formats: spatialOf(key)?.available ?? [],
         }}
         onAppRule={setAppRule}
         onCompare={(a, b) => startComparison(key, a, b)}
@@ -844,7 +916,7 @@ export default function App(p: {
           <Mixer
             apps={p.apps}
             levels={engine.levels}
-            output={editing && { name: nameOf(activeId ?? editing.id), correction: editing.correction ?? null, playing: activeId !== undefined }}
+            output={editing && { id: activeId ?? editing.id, name: nameOf(activeId ?? editing.id), correction: editing.correction ?? null, playing: activeId !== undefined }}
             headset={headset?.online && headset.model && nameOf(activeId ?? editing?.id ?? "").includes(headset.model.replace(/ Wireless$/, "")) ? headset : undefined}
             channels={channels.map((c) => ({ key: c.key, label: c.label, deviceId: c.device.id, device: c.device.name.replace(/ \(.*\)$/, ""), ...(mixer[c.key] ?? DEFAULT_CHANNEL) }))} // the name to look for in an app's device list
             balance={balance}
@@ -859,6 +931,12 @@ export default function App(p: {
             onEdit={openChannel}
             presetPicker={(channel) => presetPicker(channel, true)}
             appPresets={appPresets}
+            appSpatial={appSpatial}
+            spatial={spatial}
+            onSpatial={pickSpatial}
+            spatialProblem={spatialProblem}
+            onSpatialSeen={() => setSpatialProblem(null)}
+            spatialTwice={editing && spatialTwice.includes(activeId ?? editing.id)}
             onOutput={toDevices}
             onRefresh={() => engine.listOutputs().then(setDevices)}
           />
@@ -950,6 +1028,11 @@ export default function App(p: {
             onChoose={setChosenOutput}
             headsetAway={headsetAway}
             status={status}
+            spatialTwice={spatialTwice}
+            spatialProblem={spatialProblem}
+            onSpatialOff={async () => {
+              for (const id of spatialTwice) await switchSpatial(id, OFF);
+            }}
             onSource={setSource}
             onOutputs={(next) => {
               const change = changeOutputs(outputs, next, removed);

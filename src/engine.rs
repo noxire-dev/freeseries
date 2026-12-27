@@ -108,11 +108,18 @@ pub struct Timing {
     pub retry: Duration,
     /// Between checks for a better or vanished output while playing.
     pub watch: Duration,
+    /// Between attempts to get a session back that just died on an output that is still there.
+    pub again: Duration,
 }
+
+/// How often such a session is tried again on its own output before the next one gets the audio. A device
+/// that restarts (its spatial sound or format changed) can't be opened for a few hundred milliseconds,
+/// and a channel's device doing so is no reason to leave the headset.
+const TRIES: u32 = 10;
 
 impl Default for Timing {
     fn default() -> Self {
-        Timing { retry: Duration::from_millis(500), watch: Duration::from_secs(2) }
+        Timing { retry: Duration::from_millis(500), watch: Duration::from_secs(2), again: Duration::from_millis(100) }
     }
 }
 
@@ -341,10 +348,12 @@ impl Engine {
             // A failed attempt takes a generation too, so the live session's own is kept apart:
             // without it, a failed switch made the playing session's "lost" look stale.
             let (mut generation, mut live) = (0u64, 0u64);
+            // The output whose session just died, and how many more times it is tried before the others.
+            let mut again: Option<(String, u32)> = None;
             loop {
                 let wait = match (&plan, &session) {
                     (None, _) => None,
-                    (Some(_), None) => Some(timing.retry),
+                    (Some(_), None) => Some(if again.is_some() { timing.again } else { timing.retry }),
                     (Some(_), Some(_)) => Some(timing.watch),
                 };
                 let cmd = match wait {
@@ -393,7 +402,7 @@ impl Engine {
                         dsp.eq.set(preset);
                         continue;
                     }
-                    Some(Cmd::Lost(g)) if g == live => session = None,
+                    Some(Cmd::Lost(g)) if g == live => again = session.take().map(|(_, on)| (on, TRIES)),
                     Some(Cmd::Lost(_)) => continue,
                     None => {}
                 }
@@ -409,6 +418,7 @@ impl Engine {
                 if session.as_ref().is_some_and(|(_, active)| !usable.iter().any(|o| &o.id == active)) {
                     session = None; // the playing output went away or was switched off
                 }
+                again = again.filter(|(on, _)| session.is_none() && usable.iter().any(|o| &o.id == on));
                 let mut error = "none of your outputs is available".to_string();
                 for output in usable {
                     if session.as_ref().is_some_and(|(_, active)| active == &output.id) {
@@ -425,10 +435,22 @@ impl Engine {
                             dsp.eq.set(output.preset.clone());
                             session = Some((s, output.id.clone()));
                             live = g;
+                            again = None;
                             break;
                         }
-                        Err(e) => error = e,
+                        Err(e) => {
+                            error = e;
+                            if again.as_ref().is_some_and(|(on, _)| on == &output.id) {
+                                again = again.filter(|(_, left)| *left > 1).map(|(on, left)| (on, left - 1));
+                                if again.is_some() {
+                                    break;
+                                }
+                            }
+                        }
                     }
+                }
+                if again.is_some() && session.is_none() {
+                    continue; // over in a moment: not worth a "Reconnecting" that comes and goes
                 }
                 set_status(
                     &status,
@@ -526,7 +548,7 @@ mod tests {
         }
     }
 
-    const FAST: Timing = Timing { retry: Duration::from_millis(10), watch: Duration::from_millis(10) };
+    const FAST: Timing = Timing { retry: Duration::from_millis(10), watch: Duration::from_millis(10), again: Duration::from_millis(2) };
 
     fn wait_for(what: &str, cond: impl Fn() -> bool) {
         let start = Instant::now();
@@ -575,6 +597,44 @@ mod tests {
 
         engine.set_plan(None);
         wait_for("stopped", || engine.status() == Status::Stopped);
+    }
+
+    /// Switching a channel's spatial sound restarts its device: the session dies and the next open fails too,
+    /// for a moment. That used to send the audio to the monitor and back (2026-12-27).
+    #[test]
+    fn a_device_that_restarts_does_not_send_the_audio_to_the_next_output() {
+        let fake = Fake::default();
+        let engine = Engine::start_with(fake.clone(), fake.clone(), FAST);
+        let played = || fake.opened.lock().unwrap().iter().map(|(to, _)| to.clone()).collect::<Vec<_>>();
+        engine.set_plan(Some(plan()));
+        wait_for("running", || engine.status() == running("headset"));
+
+        fake.results.lock().unwrap().push_back(Err("channel media: restarting".into()));
+        (fake.opened.lock().unwrap()[0].1)();
+        wait_for("a new session", || played().len() == 2);
+        assert_eq!(played(), ["headset", "headset"]);
+    }
+
+    #[test]
+    fn an_output_that_stays_broken_is_given_up() {
+        let fake = Fake::default();
+        let broken = Arc::new(AtomicBool::new(false));
+        struct Broken(Fake, Arc<AtomicBool>);
+        impl AudioBackend for Broken {
+            type Session = ();
+            fn outputs(&self) -> Result<Vec<DeviceInfo>, String> {
+                self.0.outputs()
+            }
+            fn open(&self, mix: &Mix, dsp: Arc<Dsp>, on_lost: Lost) -> Result<(), String> {
+                if mix.to == "headset" && self.1.load(Relaxed) { Err("broken".into()) } else { self.0.open(mix, dsp, on_lost) }
+            }
+        }
+        let engine = Engine::start_with(Broken(fake.clone(), broken.clone()), fake.clone(), FAST);
+        engine.set_plan(Some(plan()));
+        wait_for("running", || engine.status() == running("headset"));
+        broken.store(true, Relaxed);
+        (fake.opened.lock().unwrap()[0].1)();
+        wait_for("the monitor", || engine.status() == running("monitor"));
     }
 
     #[test]

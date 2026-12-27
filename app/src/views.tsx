@@ -9,6 +9,8 @@ import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest"
 import type { EarAnswer, EarPoint } from "./eartest";
 import { freeName, reservedName } from "./store";
 import type { Correction, NamedPreset, SavedChannel, SavedMic, SavedOutput } from "./store";
+import { OFF, spatialLabel, spatialMissing } from "./spatial";
+import type { Spatial } from "./spatial";
 import type { ScreenMode, ScreenSettings } from "./screen";
 
 const KINDS: { kind: Kind; label: string }[] = [
@@ -633,9 +635,9 @@ export function PresetPicker(p: {
   /** The output that is playing and the preset this channel loads whenever it plays. Null: audio is stopped. */
   device: { name: string; rule: string | null } | null;
   onRule(name: string | null): void;
-  /** The apps on this channel: the open ones (null: audio is stopped), and app and preset of each rule. */
-  apps: { open: string[] | null; rules: [app: string, preset: string][] };
-  onAppRule(app: string, name: string | null): void;
+  /** The apps on this channel: the open ones (null: audio is stopped), what each one with a rule loads, and the spatial formats there are to load. */
+  apps: { open: string[] | null; rules: { app: string; preset: string | null; spatial: string | null }[]; formats: string[] };
+  onAppRule(app: string, rule: { preset?: string | null; spatial?: string | null }): void;
   onCompare(a: NamedPreset, b: NamedPreset): void;
 }) {
   const [name, setName] = useState("");
@@ -690,7 +692,7 @@ export function PresetPicker(p: {
   const flat = p.current === "Flat";
   /** What is loaded is a preset as it was saved, so a rule can name it. */
   const saved = p.current === base && (flat || [...p.builtin, ...p.library].some((n) => n.name === base));
-  const addable = (p.apps.open ?? []).filter((name) => !p.apps.rules.some(([ruled, preset]) => ruled === name && preset === base));
+  const addable = (p.apps.open ?? []).filter((name) => !p.apps.rules.some((rule) => rule.app === name));
   const onFlat = p.current.replace(/ \(edited\)$/, "") === "Flat";
   const row = (named: NamedPreset, removable: boolean) => {
     const current = p.current.replace(/ \(edited\)$/, "") === named.name;
@@ -787,13 +789,25 @@ export function PresetPicker(p: {
           <h3 className="cap">When an app opens</h3>
           {p.apps.rules.length > 0 && (
             <ul className="app-rules">
-              {p.apps.rules.map(([app, preset]) => (
+              {p.apps.rules.map(({ app, preset, spatial }) => (
                 <li key={app}>
                   <span className="row-title" title={app}>{app}</span>
-                  <span className="row-detail" title={preset}>loads {preset}</span>
-                  <button type="button" className="icon-button is-danger" onClick={() => p.onAppRule(app, null)} aria-label={`Stop loading ${preset} for ${app}`} title="Stop loading it">
+                  <button type="button" className="icon-button is-danger" onClick={() => p.onAppRule(app, { preset: null, spatial: null })} aria-label={`Load nothing for ${app}`} title="Load nothing for it">
                     <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
                   </button>
+                  {/* One of the two always says something: a rule that loads nothing is no rule. */}
+                  <select aria-label={`Preset for ${app}`} value={preset ?? ""} onChange={(e) => p.onAppRule(app, { preset: e.target.value || null })}>
+                    <option value="" disabled={!spatial}>Same preset</option>
+                    {all.map((n) => (
+                      <option key={n.name}>{n.name}</option>
+                    ))}
+                  </select>
+                  <select aria-label={`Spatial sound for ${app}`} value={spatial ?? ""} onChange={(e) => p.onAppRule(app, { spatial: e.target.value || null })}>
+                    <option value="" disabled={!preset}>Same spatial</option>
+                    {[...new Set([OFF, ...p.apps.formats, ...(spatial ? [spatial] : [])])].map((format) => (
+                      <option key={format} value={format}>{spatialLabel(format)}</option>
+                    ))}
+                  </select>
                 </li>
               ))}
             </ul>
@@ -803,7 +817,7 @@ export function PresetPicker(p: {
               className="app-rule-form"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (addable.includes(app)) p.onAppRule(app, base);
+                if (addable.includes(app)) p.onAppRule(app, { preset: base });
                 setApp("");
               }}
             >
@@ -1111,7 +1125,12 @@ export function Devices(p: {
   /** Stop loading a preset into this channel when the output starts playing. */
   onRule(outputId: string, channel: string): void;
   onEarTest(): void;
+  /** Outputs with spatial sound on top of a channel's. */
+  spatialTwice: string[];
+  spatialProblem: string | null;
+  onSpatialOff(): Promise<void>;
 }) {
+  const [turningOff, setTurningOff] = useState(false);
   const virtual = p.detected?.id ?? p.source;
   // The output whose correction is open for picking, if any.
   const [picking, setPicking] = useState<string | null>(p.openCorrection ?? null);
@@ -1127,8 +1146,7 @@ export function Devices(p: {
   const chosen = new Set(p.outputs.map((o) => o.id));
   const nameOf = (o: SavedOutput) => p.devices.find((d) => d.id === o.id)?.name ?? o.name;
   const online = (o: SavedOutput) => p.devices.some((d) => d.id === o.id) && !(p.headsetAway && nameOf(o).includes(p.headsetAway));
-  // Spatial sound on the FreeSeries device and on an output too: everything goes through it twice.
-  const doubled = p.devices.find((d) => d.id === virtual)?.spatial ? p.devices.filter((d) => chosen.has(d.id) && d.spatial).map((d) => d.name.replace(/ \(.*\)$/, "")) : [];
+  const doubled = p.spatialTwice.map((id) => (p.devices.find((d) => d.id === id)?.name ?? "").replace(/ \(.*\)$/, ""));
   const available = p.devices.filter((d) => d.id !== virtual && !chosen.has(d.id) && !isVirtualDevice(d) && !isCableInput(d));
   // With switching off only the first output (or the one picked by hand) ever plays.
   const pinned = p.chosen && chosen.has(p.chosen) ? p.chosen : null;
@@ -1161,7 +1179,7 @@ export function Devices(p: {
             </li>
           </ul>
           <p className="hint hint-below">
-            Everything plays into this device and FreeSeries passes it on to what you listen on. Turn spatial sound on for it if you use Atmos or DTS.
+            Everything plays into this device and FreeSeries passes it on to what you listen on. Atmos, DTS and Windows Sonic are switched on in the Mixer, per channel.
             Stop, or Quit in the tray, gives Windows back the output it had before.
             {extras.length > 0 && ` ${extras.join(" and ")} ${extras.length === 1 ? "is a channel" : "are channels"} for the Mixer, not a default to pick.`}
           </p>
@@ -1242,8 +1260,16 @@ export function Devices(p: {
       </div>
       {doubled.length > 0 && (
         <p className="notice">
-          Spatial sound is also switched on for {doubled.join(" and ")}. Sound that was already made spatial on the FreeSeries device goes
-          through it a second time there, and comes out hollow. Set Spatial sound to Off for {doubled.length === 1 ? "it" : "them"}.
+          Spatial sound is also switched on for {doubled.join(" and ")}. Sound that a channel already made spatial goes through it a second
+          time there, and comes out hollow.
+          <button className="link" disabled={turningOff} onClick={() => (setTurningOff(true), p.onSpatialOff().catch(() => {}).finally(() => setTurningOff(false)))}>
+            Turn it off for {doubled.join(" and ")}
+          </button>
+        </p>
+      )}
+      {p.spatialProblem && (
+        <p className="notice">
+          {p.spatialProblem}
           <button className="link" onClick={p.setup.openSoundSettings}>
             Open Sound settings
           </button>
@@ -1586,8 +1612,8 @@ export function Setup(p: { setup: SetupApi; detected: Device | undefined; hasOut
           "Choose what you listen on and press Start",
           <>
             <p className="hint">
-              Add your headphones in Devices, then press Start there. For surround in games, turn spatial sound on for the FreeSeries device
-              and off for your headphones, so it's only applied once. Dolby Atmos and DTS Headphone:X work if you own them; Windows Sonic
+              Add your headphones in Devices, then press Start there. For surround in games, pick a spatial sound for Game in the Mixer
+              and leave it off for your headphones, so it's only applied once. Dolby Atmos and DTS Headphone:X work if you own them; Windows Sonic
               for Headphones is built in and free.
             </p>
             <button className={`button${isDefault && !p.hasOutputs ? " button-primary" : ""}`} onClick={p.onDone} disabled={!installed}>
@@ -1653,6 +1679,37 @@ function EqThumb(p: { preset: Preset | undefined }) {
   );
 }
 
+/** A channel's spatial sound: Windows' own setting for its device, switched from here. */
+function SpatialSelect(p: { channel: string; spatial: Spatial | undefined; onPick(format: string): Promise<void> }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const { format, available } = p.spatial ?? { format: OFF, available: [] };
+  return (
+    <select
+      className={`strip-spatial${format === OFF ? "" : " is-on"}`}
+      aria-label={`Spatial sound for ${p.channel}`}
+      title="Windows spatial sound for this channel. Switching it cuts the sound out for a moment."
+      value={busy ?? format}
+      disabled={!p.spatial || busy !== null}
+      onChange={(e) => {
+        const to = e.target.value;
+        setBusy(to);
+        p.onPick(to).finally(() => setBusy(null));
+      }}
+    >
+      {[...new Set([OFF, ...available, format])].map((f) => (
+        <option key={f} value={f}>
+          {spatialLabel(f)}
+        </option>
+      ))}
+      {p.spatial && spatialMissing(available).map((text) => (
+        <option key={text} disabled>
+          {text}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 type Strip = { key: string; label: string; deviceId: string; device: string } & SavedChannel;
 
 /** What the balance sets against Game: a choice while both Media and Chat exist, otherwise just the name of the one that does. */
@@ -1675,7 +1732,7 @@ export function Mixer(p: {
   apps: AppsApi;
   levels(): Promise<Record<string, number>>;
   channels: Strip[];
-  output: { name: string; correction: NamedPreset | null; playing: boolean } | undefined;
+  output: { id: string; name: string; correction: NamedPreset | null; playing: boolean } | undefined;
   /** The headset the output belongs to, while it is switched on. */
   headset: HeadsetState | undefined;
   balance: number;
@@ -1694,6 +1751,16 @@ export function Mixer(p: {
   presetPicker(channel: { key: string; label: string }): React.ReactNode;
   /** The preset an app loads while it is open, by app name. */
   appPresets: Record<string, string>;
+  /** The same for spatial sound. */
+  appSpatial: Record<string, string>;
+  /** Windows spatial sound by device id. */
+  spatial: Record<string, Spatial>;
+  onSpatial(deviceId: string, format: string): Promise<void>;
+  /** Why the last switch failed, until it is closed or another one works. */
+  spatialProblem: string | null;
+  onSpatialSeen(): void;
+  /** The output adds spatial sound to a channel that already has it. */
+  spatialTwice: boolean | undefined;
   /** Open the output's headphone correction in Devices. */
   onOutput(): void;
   /** The user moved an app: remembered, so it can be put back after FreeSeries was closed. */
@@ -1856,16 +1923,18 @@ export function Mixer(p: {
                   <EqThumb preset={c.preset} />
                 </button>
                 {p.presetPicker(strip)}
+                <SpatialSelect channel={label} spatial={p.spatial[strip.deviceId]} onPick={(format) => p.onSpatial(strip.deviceId, format)} />
               </div>
 
               <ul className="strip-apps">
                 {mine.map((name) => {
                   const stray = straysInto(name, apps, p.channels, strip);
+                  const loads = [p.appPresets[name], p.appSpatial[name] && spatialLabel(p.appSpatial[name])].filter(Boolean).join(", ");
                   return (
                   <li
                     key={name}
                     data-app={name}
-                    className={`app${stray ? " is-stray" : ""}${p.appPresets[name] ? " has-preset" : ""}${dragging === name ? " is-dragging" : ""}`}
+                    className={`app${stray ? " is-stray" : ""}${loads ? " has-preset" : ""}${dragging === name ? " is-dragging" : ""}`}
                     draggable
                     // The same move without a mouse: focus the app, then left or right.
                     tabIndex={0}
@@ -1893,7 +1962,7 @@ export function Mixer(p: {
                         <path d="M3 3h.01M7 3h.01M3 8h.01M7 8h.01M3 13h.01M7 13h.01" />
                       </svg>
                     )}
-                    {p.appPresets[name] && <small className="app-preset" title={`${label} loads ${p.appPresets[name]} while ${name} is open`}>Loads {p.appPresets[name]}</small>}
+                    {loads && <small className="app-preset" title={`${label} loads ${loads} while ${name} is open`}>Loads {loads}</small>}
                     {stray && (
                       <small className="app-stray">
                         Playing into {stray.label}. Set the output to Default in the app's own settings, then it follows the Mixer.
@@ -1965,6 +2034,13 @@ export function Mixer(p: {
                 <EqThumb preset={p.output.correction?.preset} />
               </button>
               <span className="strip-correction">{p.output.correction ? p.output.correction.name : "No correction"}</span>
+              {p.spatialTwice ? (
+                <button className="link strip-twice" onClick={p.onOutput} title="A channel and this output both have spatial sound on. Devices can turn it off here.">
+                  Spatial sound twice
+                </button>
+              ) : (
+                <span className="strip-correction strip-spatial-out">{p.spatial[p.output.id] && spatialLabel(p.spatial[p.output.id].format)}</span>
+              )}
             </div>
             <div className="strip-fader">{meter("out")}</div>
             <div className="strip-foot">
@@ -1994,7 +2070,22 @@ export function Mixer(p: {
         <p className="hint">Drag an app onto another channel, or move it with the arrow keys, to give it that volume and EQ.</p>
         </div>
       )}
-      {error && <p className="notice">{error}</p>}
+      {/* Over the strips: a problem must not push the faders around. */}
+      {(error || p.spatialProblem) && (
+        <p className="notice notice-float" role="alert">
+          <span>
+            {error ?? p.spatialProblem}
+            {!error && (
+              <button className="link" onClick={p.setup.openSoundSettings}>
+                Open Sound settings
+              </button>
+            )}
+          </span>
+          <button className="icon-button" aria-label="Close" title="Close" onClick={() => (error ? setError(undefined) : p.onSpatialSeen())}>
+            <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+          </button>
+        </p>
+      )}
     </div>
   );
 }

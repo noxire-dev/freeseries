@@ -301,3 +301,14 @@ Open: no rename or paste for presets; Tab goes across the bands, not down one; t
 - "Open" means the app has an audio session, looked at every 5 s while audio runs. One missed look is forgiven, so closing shows after 5 to 10 s. A game loads its preset when it first opens its audio, not when its process starts.
 
 Checked: the rules in `eqmath.check.ts`, both flows as journeys on the mock backend at 1040x700 and 860x600. Unproven: a real game. In particular whether some games drop their audio session for more than 5 s while running (loading, alt-tab), which would take the preset away and load it again.
+
+## Spatial sound from FreeSeries (2026-12-27)
+
+`Windows.Media.Audio.SpatialAudioDeviceConfiguration` reads and sets a device's format. Microsoft's page says only the app that owns a format may set it. Measured here (Windows 11 build 26300, unelevated, unpackaged): FreeSeries Media went off, Windows Sonic, Atmos for Headphones, DTS Headphone:X and off again, each `Succeeded` in 60 to 250 ms and read back as set. Reading a device takes 5 to 8 ms (`examples/spatial_switch.rs`).
+
+- `src/spatial.rs`, a menu per channel in the Mixer, "Game spatial sound" in the tray, `set_spatial_sound` and per-channel formats in `get_state` for an agent. The format is Windows' setting and isn't stored; it is read again every 5 s, every 30 s while the window is closed.
+- An app's rule can carry a format beside or instead of a preset (`appSpatial`, `heldSpatial`), with the same rules for going back.
+- Devices turns it off on an output that adds it to a channel's, instead of sending people to Windows' settings.
+- Fixed with it: switching restarts the channel's device, the running session dies (0x88890004) and the first reopen fails for a moment. The engine took that for a broken headset and moved to the monitor for a second. It now tries the output it was on ten times, 100 ms apart, before the next one gets the audio.
+
+Checked: the rules, the tray and the agent in `eqmath.check.ts`, the reopening in `engine.rs`, the pages as journeys at 1040x700 and 860x600. Unproven: the engine's fix against a real switch and how long the gap is with it (the switch above was made under the installed version from before it, which was back in about a second, partly on the monitor), what Windows answers for an expired licence, whether a running game picks up a new format without a restart.

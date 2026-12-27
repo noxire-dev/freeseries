@@ -5,6 +5,7 @@ pub mod headsets;
 pub mod idle;
 pub mod eq;
 pub mod routing;
+pub mod spatial;
 pub mod spectrum;
 pub mod mic;
 pub mod native;
