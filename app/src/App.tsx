@@ -369,11 +369,13 @@ export default function App(p: {
   }, [searching, engine, p.mic]);
   const idle = planned.filter((o) => o.id !== activeNow).map((o) => o.correction?.preset);
   const shape = running && plannedChannels.length && planned.length ? `${JSON.stringify(plannedChannels)}|${planned.map((o) => o.id).join("|")}|${JSON.stringify(idle)}` : null;
+  // At a start the shell plays what played last before this page is up. That goes on until the devices are known.
+  const nothing = !shape && (!running || devices.length > 0);
   useEffect(() => {
     const now = latest.current;
     if (shape) plan.soon({ channels: now.plannedChannels, outputs: now.planned.map((o) => ({ id: o.id, preset: o.correction?.preset ?? FLAT })) });
-    else plan.now(null);
-  }, [plan, shape]);
+    else if (nothing) plan.now(null);
+  }, [plan, shape, nothing]);
 
   // Windows keeps an app pinned to a channel's device whether FreeSeries runs or not, and without the
   // engine that device is a dead end. So quitting hands every app back to the Windows default

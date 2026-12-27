@@ -476,6 +476,7 @@ export function mockEngine(): EngineApi {
     snapshot: async () => state,
     setPlan: async (plan) => {
       picked = plan?.outputs.map((o) => o.id) ?? [];
+      ((window as any).plans ??= []).push(plan);
       if (none && plan) return void (state = { ...state, status: { state: "reconnecting", error: "None of your outputs is on" } });
       const opens = plan?.outputs.filter((o) => !stuck || o.id !== "wasapi:arctis") ?? [];
       const above = stuck && plan?.outputs[0]?.id === "wasapi:arctis";

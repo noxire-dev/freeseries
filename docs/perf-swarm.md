@@ -56,7 +56,7 @@ Filled in as findings land.
 | Shell: a minimised window stops painting, a failed update restarts the app, slow commands off the window's thread | `app/src-tauri/src/lib.rs update.rs` | shell 1, 3, 6. Done (34c4bf1), minimise seen in a real window |
 | UI: loops at their own pace, drags that save 100 times a second, two state bugs | `app/src/` | ui 1-8, part of 9. Done |
 
-Left for later: starting from a saved plan at logon (shell 4), `--disable-gpu` (shell, owner's call), closing the tray panel's webview after a minute (25 MB), the log on its own thread (realtime 5).
+Left for later: `--disable-gpu` (shell, owner's call), closing the tray panel's webview after a minute (25 MB), the log on its own thread (realtime 5).
 
 At most three workers at once, and none started while the full check runs (the PC reset itself at 19:43 on 2026-12-27).
 
