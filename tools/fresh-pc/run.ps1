@@ -29,6 +29,32 @@ public static class Sound {
   public static string[] Outputs() { IC c; ((IE)new E()).Enum(0, 1, out c); int n; c.Count(out n); var r = new List<string>(); for (int i = 0; i < n; i++) { ID d; c.Item(i, out d); r.Add(Name(d)); } return r.ToArray(); }
 }
 '@
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class Wizard {
+  delegate bool Each(IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr w, Each f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+  [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr w);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out int pid);
+  [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr w, int id);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
+  static string Text(IntPtr w) { var s = new StringBuilder(2000); GetWindowText(w, s, 2000); return s.ToString(); }
+  /// What the installer shows now, and a press on its Next / I Agree / Install / Finish / OK, once that can be pressed.
+  public static string Next(int process) {
+    IntPtr window = IntPtr.Zero;
+    EnumWindows((w, l) => { int pid; GetWindowThreadProcessId(w, out pid); if (pid == process && IsWindowVisible(w) && IsWindowEnabled(w) && Text(w) != "") { window = w; return false; } return true; }, IntPtr.Zero);
+    var button = GetDlgItem(window, 1);
+    if (window == IntPtr.Zero || button == IntPtr.Zero || !IsWindowEnabled(button)) return "";
+    var all = new StringBuilder();
+    EnumChildWindows(window, (w, l) => { if (IsWindowVisible(w) && Text(w) != "") all.Append(Text(w)).Append(" | "); return true; }, IntPtr.Zero);
+    PostMessage(window, 0x111, (IntPtr)1, button);
+    return all.ToString();
+  }
+}
+'@
 function Check([string]$what, [scriptblock]$test) {
     for ($i = 0; $i -lt 60; $i++) { if (& $test) { Write-Host "ok   $what"; return }; Start-Sleep -Milliseconds 500 }
     throw "FAILED: $what. Default: $([Sound]::DefaultOutput()). Outputs: $([Sound]::Outputs() -join '; ')"
@@ -71,6 +97,22 @@ try {
     if ($LASTEXITCODE) { throw "the update failed" }
     Stop-Process -InputObject $server
     Check "Windows plays into FreeSeries again" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
+
+    # Someone downloads the new installer and clicks through it, over an old version that is playing.
+    Start-Process $Old -ArgumentList '/S' -Wait
+    Start-Process $exe
+    Check "the old version plays" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
+    $installer = Start-Process $New -PassThru
+    for ($i = 0; $i -lt 180 -and -not $installer.HasExited; $i++) {
+        $page = [Wizard]::Next($installer.Id)
+        if ($page) { Write-Host "     installer: $page" }
+        if ($page -match 'Uninstall before|older version') { $installer.Kill(); throw "FAILED: the installer asks to uninstall the old version" }
+        Start-Sleep -Milliseconds 700
+    }
+    if (-not $installer.HasExited) { throw "FAILED: the installer never finished" }
+    node "$PSScriptRoot/drive.mjs" upgraded $Out $Version
+    if ($LASTEXITCODE) { throw "installing over the old version failed" }
+    Check "and Windows plays into it" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
 
     # Ended the hard way, the sound goes back by itself; and so it does when the app is uninstalled while it plays.
     Get-CimInstance Win32_Process -Filter "Name='freeseries-app.exe'" | Where-Object CommandLine -notmatch 'watchdog' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }

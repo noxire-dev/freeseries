@@ -1,5 +1,5 @@
 // Clicks through the real app over its WebView's debugging port. Called by run.ps1.
-//   node drive.mjs setup <out> | update <out> <version>
+//   node drive.mjs setup <out> | update <out> <version> | upgraded <out> <version>
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -61,6 +61,19 @@ async function click(label) {
   throw new Error(`no button "${label}". The page says:\n${await text()}`);
 }
 
+/** Waits until the page that answers is the new version's. */
+async function newVersion() {
+  ws.close();
+  for (let i = 0; ; i++) {
+    ws = await attach().catch(() => ws);
+    const now = await Promise.race([js(`window.__TAURI_INTERNALS__.invoke("about").then((a) => a.version)`), sleep(3000)]).catch(() => null);
+    if (now === version) break;
+    if (i > 60) throw new Error(`still ${now} after the update`);
+    await sleep(1000);
+  }
+  console.log(`ok   ${version} came up by itself`);
+}
+
 try {
   if (part === "setup") {
     await see("Install the FreeSeries audio device");
@@ -74,6 +87,16 @@ try {
     await click("Open the Mixer");
     await see("Playing on");
     await shot("3-mixer");
+  } else if (part === "upgraded") {
+    await newVersion();
+    await see("Playing on", 40);
+    await see("Test Speakers");
+    await click("Settings");
+    await see("Start with Windows");
+    await sleep(1000);
+    if (!(await js(`[...document.querySelectorAll(".row")].find((r) => r.textContent.includes("Start with Windows")).querySelector("input").checked`))) throw new Error("Start with Windows was switched off");
+    console.log("ok   output and Start with Windows are as they were");
+    await shot("6-upgraded");
   } else {
     await click("Settings");
     await see("FreeSeries 0.0.1"); // or finding the new version below would prove nothing
@@ -82,15 +105,7 @@ try {
     await shot("4-update");
     await click("Update");
     await sleep(2000);
-    ws.close();
-    for (let i = 0; ; i++) {
-      ws = await attach().catch(() => ws);
-      const now = await Promise.race([js(`window.__TAURI_INTERNALS__.invoke("about").then((a) => a.version)`), sleep(3000)]).catch(() => null);
-      if (now === version) break;
-      if (i > 60) throw new Error(`still ${now} after the update`);
-      await sleep(1000);
-    }
-    console.log(`ok   ${version} came up by itself`);
+    await newVersion();
     // Straight to playing, on what was picked in setup: the settings came along.
     await see("Playing on", 40);
     await see("Test Speakers");
