@@ -75,7 +75,7 @@ fn agent_reply(bridge: State<std::sync::Arc<UiBridge>>, id: u64, message: Option
 }
 
 /// Opens or closes the MCP endpoint. Returns its URL while open.
-#[tauri::command]
+#[tauri::command(async)] // waits for the old endpoint's thread
 fn set_agent(app: State<App>, bridge: State<std::sync::Arc<UiBridge>>, enabled: bool, token: String) -> Result<Option<String>, String> {
     let mut server = app.agent.lock().unwrap();
     *server = None; // frees the port before it is taken again
@@ -175,7 +175,7 @@ fn show_in_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
 }
 
 /// The output Windows plays to by default, so setup can tell when the virtual device has taken over.
-#[tauri::command]
+#[tauri::command(async)]
 fn default_output() -> Option<String> {
     Wasapi.default_output_id()
 }
@@ -532,12 +532,26 @@ fn hide_main(app: &tauri::AppHandle) {
     }
 }
 
-#[tauri::command]
+/// Minimised, the page counts as visible to WebView2 and paints on: about a fifth of a core, measured 2026-12-27 with
+/// the meters running. So the webview goes with the window here too, and comes back with it.
+fn follow_minimize(window: &tauri::Window) {
+    static MINIMIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Ok(now) = window.is_minimized() else { return };
+    if MINIMIZED.swap(now, std::sync::atomic::Ordering::Relaxed) == now {
+        return;
+    }
+    if let Some(main) = window.app_handle().get_webview_window("main") {
+        let webview: &tauri::Webview<_> = main.as_ref();
+        let _ = if now { webview.hide() } else { webview.show() };
+    }
+}
+
+#[tauri::command(async)] // starts schtasks.exe and waits for it, 20 to 50 ms
 fn starts_with_windows(app: State<App>) -> Result<bool, String> {
     app.autostart.is_enabled()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_starts_with_windows(app: State<App>, enabled: bool) -> Result<(), String> {
     // A dev build would register target\debug\...exe, which needs the Vite server and breaks at boot.
     if cfg!(debug_assertions) {
@@ -990,6 +1004,8 @@ pub fn run() {
                     api.prevent_close();
                     if window.label() == flyout::LABEL { flyout::hide(app) } else { hide_main(app) }
                 }
+                // Windows says "resized" for both ways of a minimise.
+                WindowEvent::Resized(_) if window.label() == "main" => follow_minimize(window),
                 // Visible only: a window being made loses the focus as well, before anyone has seen it.
                 WindowEvent::Focused(false) if window.label() == flyout::LABEL && window.is_visible().unwrap_or(false) => flyout::hide(app),
                 _ => {}
