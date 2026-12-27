@@ -6,6 +6,7 @@ freeseries is licensed under the GNU Affero General Public License v3.0 (see `LI
 
 - **FxSound virtual audio driver** (`app/src-tauri/resources/fxvad/`: `fxvad.sys`, `fxvad.inf`, `fxvadntamd64.cat`). Copyright FxSound LLC, AGPL-3.0, derived from Microsoft's SYSVAD sample (MS-LPL). Unmodified binaries from <https://github.com/fxsound2/fxsound-app> (`Installer/Drivers/Version14/win10/x64`), signed by the Microsoft Windows Hardware Compatibility Publisher. Source: <https://github.com/fxsound2/fxsound-driver>. The files must stay byte-identical: rebuilding or re-saving them loses the signature. The INF in FxSound's git repository is LF-normalised; the copy here has its original CRLF line endings restored so it matches the signed catalog.
 - **Inter** typeface, via `@fontsource-variable/inter`. Copyright The Inter Project Authors, SIL Open Font License 1.1.
+- **Installer template** (`app/src-tauri/windows/installer.nsi`) from Tauri, MIT or Apache-2.0, with one change.
 - **Settings icon** path from Lucide (<https://lucide.dev>), ISC License.
 
 ## Used at run time, not shipped

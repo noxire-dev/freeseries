@@ -62,7 +62,7 @@ Added latency, measured with `examples/latency.rs` in `render` mode: about 35 ms
 
 For the microphone, install [VB-CABLE](https://vb-audio.com/Cable/) and restart Windows; FreeSeries renames its ends so the right one is obvious. Leave spatial sound off on your real headphones and on for the FreeSeries device. If you use FxSound, quit it while FreeSeries runs: both want to be the Windows output. Its own device is left alone.
 
-**Updates.** FreeSeries asks GitHub once a day whether there is a new version and says so in Settings and in the tray menu. Nothing installs until you click Update; your settings stay. The daily look can be switched off. The only other time it goes online is for a headphone correction you search for.
+**Updates.** FreeSeries asks GitHub once a day whether there is a new version and says so in Settings and in the tray menu. Nothing installs until you click Update; your settings stay. Running a newer installer over the old version does the same. The daily look can be switched off. The only other time it goes online is for a headphone correction you search for.
 
 **Removing it.** Uninstall it in Windows Settings; Windows gets your old output back. The audio device stays, because removing a driver needs administrator rights: Device Manager lists it as "FxSound Audio Enhancer" under Sound, video and game controllers.
 
@@ -92,7 +92,7 @@ The layout: `src/` is the audio engine crate (`cargo run` is a CLI for it), `app
 
 ## Status
 
-Used daily on one PC with an Arctis Nova Pro Wireless, a monitor and Realtek speakers. Version 0.4.0, a beta. What changed is in [CHANGELOG.md](CHANGELOG.md). The screenshots show the December 2026 interface. Things that are built but not yet proven on hardware are marked in the roadmap. Other headsets need a plugin table; see [docs/headsets.md](docs/headsets.md) for how to add one.
+Used daily on one PC with an Arctis Nova Pro Wireless, a monitor and Realtek speakers. Version 0.4.1, a beta. What changed is in [CHANGELOG.md](CHANGELOG.md). The screenshots show the December 2026 interface. Things that are built but not yet proven on hardware are marked in the roadmap. Other headsets need a plugin table; see [docs/headsets.md](docs/headsets.md) for how to add one.
 
 ## License
 

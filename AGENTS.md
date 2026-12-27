@@ -51,6 +51,8 @@ CI (`.github/workflows/build.yml`) runs the tests on every push to master and bu
 2. Push master, run the workflow by hand, and wait for the fresh-PC job.
 3. `git tag v<version> && git push origin v<version>`. CI repeats all of it and publishes the release with `latest.json`, which installed copies ask for. Publishing is public: ask the owner first.
 
+The installer is built from our copy of Tauri's template (`app/src-tauri/windows/installer.nsi`), one change marked `FreeSeries:`. Moving the Tauri CLI means fetching the template of that version again.
+
 Updates are signed with a key that is only in the owner's `~/.tauri/freeseries.key` and in the repository secret `TAURI_SIGNING_PRIVATE_KEY`. Without that key installed copies can never be updated again. Don't mark a release as a pre-release: GitHub's "latest" skips those.
 
 Never skip, delete or loosen a check to get a pass. If a check is wrong, say so and show why.

@@ -357,4 +357,6 @@ Surfaces: pages, tray panel, agent (`set_channel_cleanup`, `set_mic` even_out, `
 
 **Proven on a clean Windows Server 2025 in CI,** with a virtual cable for speakers: install, setup, the driver, an update that keeps the output and plays again, a crash and an uninstall that hand the default back. It found that setup failed when the app was started from a PowerShell 7 window.
 
+**0.4.1, the same day.** The installer offered to uninstall the old version first, preselected, and that switched Start with Windows off. The user met it; the CI test had installed silently. The page is gone, and the test now clicks through the installer over a playing old version.
+
 **Not proven on hardware:** handing back at sign-out and shutdown, FxSound beside us, mixed sample rates, 5.1 and mono outputs, a second-input mic, the crossfades by ear, the mic falling over to the next one with a real stuck headset. Known and left: the audio thread still writes to the log when something glitches.

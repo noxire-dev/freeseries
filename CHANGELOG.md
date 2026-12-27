@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Running the installer over an older version just updates it. It no longer suggests uninstalling first. Your presets, devices and Start with Windows stay.
+
 ## 0.4.0
 
 The first release you can download. It is a beta: used daily on one PC, so expect rough edges on yours, and please [open an issue](https://github.com/noxire-dev/freeseries/issues) when you find one.
