@@ -176,5 +176,11 @@ for (const button of document.querySelectorAll("[data-preset]")) button.addEvent
 });
 
 $("grid").innerHTML = [-12, -6, 0, 6, 12].map((db) => `<line x1="0" x2="1000" y1="${y(db) * 300}" y2="${y(db) * 300}"${db ? "" : ' class="zero"'}/>`).join("") + [50, 100, 200, 500, 1000, 2000, 5000, 10000].map((f) => `<line y1="0" y2="300" x1="${x(f) * 1000}" x2="${x(f) * 1000}"/>`).join("");
-$("ticks").innerHTML = [[50, "50"], [200, "200"], [1000, "1 kHz"], [5000, "5 kHz"], [10000, "10 kHz"]].map(([f, t]) => `<span style="left:${x(f) * 100}%">${t}</span>`).join("");
+$("ticks").innerHTML = [[50, "50"], [200, "200"], [1000, "1 kHz"], [5000, "5 kHz"], [10000, "10 kHz"]].map(([f, t]) => `<span style="left:${x(f) * 100}%">${t}</span>`).join("") + [6, -6].map((db) => `<span class="db" style="top:${y(db) * 100}%">${db > 0 ? "+" : "−"}6 dB</span>`).join("");
+
+// A phone can't use the installer, so there the button sends the page on instead.
+if (/Android|iPhone|iPad/.test(navigator.userAgent) && navigator.share) for (const get of document.querySelectorAll(".get")) {
+  get.textContent = "Send this to your PC";
+  get.addEventListener("click", (e) => (e.preventDefault(), navigator.share({ title: document.title, url: location.href }).catch(() => {})));
+}
 draw();

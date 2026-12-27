@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FreeSeries: a free Sonar alternative that keeps your Atmos on</title>
-<meta name="description" content="A free, open-source mixer, EQ and mic cleaner for Windows. It works with any headset, comes after your own Dolby Atmos or DTS, and needs no account.">
+<title>FreeSeries: open-source Sonar alternative for any headphones</title>
+<meta name="description" content="Game, music and friends, each with its own volume and EQ, and voices without the noise. Free and open source, for any headphones, no account.">
 <link rel="canonical" href="https://freeseries.mirako.computer/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://freeseries.mirako.computer/">
-<meta property="og:title" content="FreeSeries: the free Sonar alternative that keeps your Atmos on">
-<meta property="og:description" content="Mixer, EQ and mic cleaner for Windows. Any headset, no account, open source.">
+<meta property="og:title" content="Game, music, friends. Each with its own sound.">
+<meta property="og:description" content="FreeSeries is an open-source Sonar alternative for Windows. Any headphones, no account.">
 <meta property="og:image" content="https://freeseries.mirako.computer/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0d0e10">
@@ -31,11 +31,11 @@
 <main id="main">
 <section class="hero" id="top">
   <div class="hero-words">
-    <h1>The free Sonar alternative that keeps your Atmos on.</h1>
+    <h1><span class="g">Game</span>, <span class="m">music</span>, <span class="c">friends</span>. <br>Each with its own sound.</h1>
     <div class="hero-side">
-      <p>A mixer, an EQ and a clean microphone for Windows. Works with any headset. No account.</p>
+      <p>A volume and an EQ for each, and voices without the noise. Open source, any headphones, no account.</p>
       <a class="get" href="https://github.com/noxire-dev/freeseries/releases/latest/download/FreeSeries-setup.exe">Download for Windows</a>
-      <small>Beta, 3 MB, Windows 11. <a class="whole" href="#install">What Windows will ask</a></small>
+      <small>Free beta, 3 MB, Windows 11. <a class="whole" href="#install">What Windows will ask</a></small>
     </div>
   </div>
 
@@ -87,6 +87,7 @@
     <h2>Chat</h2>
     <p class="lead">Your friend's fan stays in their room.</p>
     <p>Take the noise off other people's voices. Then even them out, so the one who whispers and the one who shouts land in the same place.</p>
+    <p>It happens on your PC. Your friends install nothing, and you need no extra cable for it.</p>
   </div>
   <img src="chat.webp" width="1316" height="742" alt="Two sliders from the Chat page: Even out loudness at 50 percent, Remove noise at 80 percent." loading="lazy">
 </section>
@@ -113,6 +114,8 @@
       <tr><th scope="row">Account</th><td>None</td><td><a href="https://support.steelseries.com/hc/en-us/articles/14387310051213-How-to-Create-a-SteelSeries-Account">A SteelSeries account</a> for the GG app it lives in</td></tr>
       <tr><th scope="row">Source code</th><td><a href="https://github.com/noxire-dev/freeseries">Open</a>, AGPL-3.0</td><td>Closed</td></tr>
       <tr><th scope="row">Headsets</th><td>Any</td><td>Any</td></tr>
+      <tr><th scope="row">Noise removal for your mic</th><td>Yes, with VB-CABLE installed</td><td>Yes, built in</td></tr>
+      <tr><th scope="row">Noise removal for your friends</th><td>Yes</td><td>Yes</td></tr>
       <tr><th scope="row">Price</th><td>Free</td><td>Free</td></tr>
       <tr><th scope="row">Spatial sound of its own</th><td>No. It uses the one you have in Windows</td><td>Yes</td></tr>
       <tr><th scope="row">Separate mix for a stream</th><td>No</td><td>Yes</td></tr>
@@ -154,7 +157,9 @@
   <h2>Before you download</h2>
   <ul>
     <li><b>It's a beta.</b> I use it every day, but on one PC. Yours may find something new. <a href="https://github.com/noxire-dev/freeseries/issues">Tell me what</a>.</li>
-    <li><b>It adds about 35 ms of delay.</b> The mic path adds about 115 ms.</li>
+    <li><b>You hear everything about 35 ms later.</b> That is two frames at 60 fps. Your voice reaches the call about 115 ms later.</li>
+    <li><b>It stays out of your games.</b> It reads a game's name to find its sound, and puts nothing inside it. No anti-cheat maker has approved it, though.</li>
+    <li><b>Already on Equalizer APO?</b> Turn it off for the headphones FreeSeries plays to, or you hear two EQs.</li>
     <li><b>It hardly goes online.</b> Once a day it asks GitHub for a new version, which you can switch off, and it fetches the headphone correction you search for. No telemetry.</li>
     <li><b>You can take it off again.</b> Uninstall it in Windows Settings and your old output comes back. The audio device stays until you remove "FxSound Audio Enhancer" in Device Manager.</li>
   </ul>
@@ -162,7 +167,7 @@
 </main>
 
 <footer class="end">
-  <p>Keep your Atmos.</p>
+  <p>Hear the footsteps. Not your friend's fan.</p>
   <a class="get" href="https://github.com/noxire-dev/freeseries/releases/latest/download/FreeSeries-setup.exe">Download for Windows</a>
   <div class="small">
     <span><a href="https://github.com/noxire-dev/freeseries">Source</a> <a href="https://github.com/noxire-dev/freeseries/blob/master/CHANGELOG.md">Changes</a> <a href="https://github.com/noxire-dev/freeseries/blob/master/LICENSE">License</a> <a href="https://mirako.computer">Made at Mirako</a></span>
