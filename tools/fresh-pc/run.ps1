@@ -106,7 +106,7 @@ try {
     for ($i = 0; $i -lt 180 -and -not $installer.HasExited; $i++) {
         $page = [Wizard]::Next($installer.Id)
         if ($page) { Write-Host "     installer: $page" }
-        if ($page -match 'Uninstall before|older version') { $installer.Kill(); throw "FAILED: the installer asks to uninstall the old version" }
+        if ($page -match 'Uninstall before|older version|kill') { $installer.Kill(); throw "FAILED: the installer says something that scares people off" }
         Start-Sleep -Milliseconds 700
     }
     if (-not $installer.HasExited) { throw "FAILED: the installer never finished" }

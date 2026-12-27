@@ -59,6 +59,7 @@
     "windows": {
       "nsis": {
         "template": "./windows/installer.nsi",
+        "customLanguageFiles": { "English": "./windows/English.nsh" },
         "installerHooks": "./windows/hooks.nsh"
       }
     }

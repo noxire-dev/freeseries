@@ -3,6 +3,7 @@
 ## 0.4.1
 
 - Running the installer over an older version just updates it. It no longer suggests uninstalling first. Your presets, devices and Start with Windows stay.
+- If FreeSeries is open, the installer says it will close it, instead of offering to "kill" it.
 
 ## 0.4.0
 
