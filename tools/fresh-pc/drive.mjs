@@ -43,7 +43,7 @@ const shot = async (name) => {
   const r = await send("Page.captureScreenshot", { format: "png" }).catch(() => null);
   if (r?.data) writeFileSync(join(out, `${name}.png`), Buffer.from(r.data, "base64"));
 };
-const text = () => js("document.body.innerText");
+const text = () => js("document.body?.innerText ?? ''");
 async function see(what, seconds = 20) {
   for (let i = 0; i < seconds * 4; i++) {
     if ((await text()).includes(what)) return console.log(`ok   sees "${what}"`);

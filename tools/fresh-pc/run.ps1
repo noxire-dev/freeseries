@@ -45,9 +45,8 @@ foreach ($id in [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($outputs).Ge
     $driverName, $deviceName | ForEach-Object { $key.SetValue($_, 'Test Speakers') }
     $key.Close()
 }
-Restart-Service AudioEndpointBuilder -Force
-Start-Service Audiosrv
-Check "there is something to listen on" { [Sound]::DefaultOutput() -match 'Test Speakers' }
+# No restart of the audio service: it would write the driver's own name back.
+Check "there is something to listen on" { [Sound]::DefaultOutput() -eq 'Test Speakers (Test Speakers)' }
 
 # So the page inside the app can be driven like the browser preview is.
 $policy = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
