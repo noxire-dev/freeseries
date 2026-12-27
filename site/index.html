@@ -63,6 +63,25 @@
   </div>
 </section>
 
+<section class="weight">
+  <h2>3 MB. Not 442.</h2>
+  <p class="lead">Sonar only comes inside SteelSeries GG, with its lighting, its clips and its login. FreeSeries is just the sound.</p>
+  <div class="bars">
+    <div><span>SteelSeries GG</span><b>442 MB</b><i></i></div>
+    <div class="us"><span>FreeSeries</span><b>3 MB</b><i></i></div>
+  </div>
+  <div class="points">
+    <p><b>Opens on your mixer.</b> The first thing you see is your volumes.</p>
+    <p><b>Nothing to sign in to.</b> Your settings stay on your PC.</p>
+    <p><b>Works with any headphones.</b> Change the headset, keep your sound.</p>
+  </div>
+  <blockquote>
+    <p>“The software is an overcomplicated, bloated nightmare just to adjust basic settings.”</p>
+    <footer>A Razer customer, <a href="https://ca.trustpilot.com/review/www.razer.com">on Trustpilot</a></footer>
+  </blockquote>
+  <small>Both bars are to scale: the Windows installers of GG 126 and FreeSeries 0.4.1, December 2026.</small>
+</section>
+
 <section class="field game">
   <div class="words">
     <h2>Game</h2>
@@ -104,24 +123,22 @@
 
 <section class="sonar" id="sonar">
   <h2>Coming from Sonar?</h2>
-  <div class="path" role="img" aria-label="The order of the sound: your game, then Dolby Atmos or DTS, then the FreeSeries EQ, then your headphones.">
-    <span>Your game</span><b></b><span>Atmos or DTS</span><b></b><span class="us">FreeSeries EQ</span><b></b><span>Your headphones</span>
-  </div>
   <table>
     <thead><tr><td></td><th scope="col">FreeSeries</th><th scope="col">Sonar</th></tr></thead>
     <tbody>
-      <tr><th scope="row">Dolby Atmos and DTS</th><td>Stay on. The EQ comes after them</td><td><a href="https://support.steelseries.com/hc/en-us/articles/16955698891021-Can-I-use-Dolby-Atmos-with-Sonar">SteelSeries says to turn them off</a> for its own spatial sound</td></tr>
+      <tr><th scope="row">Download</th><td>3 MB</td><td>442 MB</td></tr>
+      <tr><th scope="row">Space once installed</th><td>9 MB</td><td>1.2 GB, with the rest of GG</td></tr>
       <tr><th scope="row">Account</th><td>None</td><td><a href="https://support.steelseries.com/hc/en-us/articles/14387310051213-How-to-Create-a-SteelSeries-Account">A SteelSeries account</a> for the GG app it lives in</td></tr>
       <tr><th scope="row">Source code</th><td><a href="https://github.com/noxire-dev/freeseries">Open</a>, AGPL-3.0</td><td>Closed</td></tr>
       <tr><th scope="row">Headsets</th><td>Any</td><td>Any</td></tr>
       <tr><th scope="row">Noise removal for your mic</th><td>Yes, with VB-CABLE installed</td><td>Yes, built in</td></tr>
       <tr><th scope="row">Noise removal for your friends</th><td>Yes</td><td>Yes</td></tr>
       <tr><th scope="row">Price</th><td>Free</td><td>Free</td></tr>
+      <tr><th scope="row">If you use Dolby Atmos or DTS</th><td>Leave it on</td><td><a href="https://support.steelseries.com/hc/en-us/articles/16955698891021-Can-I-use-Dolby-Atmos-with-Sonar">SteelSeries says to turn them off</a> for its own spatial sound</td></tr>
       <tr><th scope="row">Spatial sound of its own</th><td>No. It uses the one you have in Windows</td><td>Yes</td></tr>
       <tr><th scope="row">Separate mix for a stream</th><td>No</td><td>Yes</td></tr>
     </tbody>
   </table>
-  <p class="aside">If you live in those last two rows, stay with Sonar.</p>
 </section>
 
 <section class="install" id="install">
@@ -148,22 +165,11 @@
     <li>
       <div class="screen shot"><img src="setup.webp" width="660" height="495" alt="FreeSeries' setup page: choose what you listen on, then press Start." loading="lazy"></div>
       <h3>Then what you listen on</h3>
-      <p>The output you use now is already picked. Press <b>Start</b>, and that's it.</p>
+      <p>The output you use now is already picked. Press <b>Start</b>, and that's it. More about <a href="https://github.com/noxire-dev/freeseries#install">installing and removing it</a>.</p>
     </li>
   </ol>
 </section>
 
-<section class="know">
-  <h2>Before you download</h2>
-  <ul>
-    <li><b>It's a beta.</b> I use it every day, but on one PC. Yours may find something new. <a href="https://github.com/noxire-dev/freeseries/issues">Tell me what</a>.</li>
-    <li><b>You hear everything about 35 ms later.</b> That is two frames at 60 fps. Your voice reaches the call about 115 ms later.</li>
-    <li><b>It stays out of your games.</b> It reads a game's name to find its sound, and puts nothing inside it. No anti-cheat maker has approved it, though.</li>
-    <li><b>Already on Equalizer APO?</b> Turn it off for the headphones FreeSeries plays to, or you hear two EQs.</li>
-    <li><b>It hardly goes online.</b> Once a day it asks GitHub for a new version, which you can switch off, and it fetches the headphone correction you search for. No telemetry.</li>
-    <li><b>You can take it off again.</b> Uninstall it in Windows Settings and your old output comes back. The audio device stays until you remove "FxSound Audio Enhancer" in Device Manager.</li>
-  </ul>
-</section>
 </main>
 
 <footer class="end">

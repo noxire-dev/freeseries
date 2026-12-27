@@ -60,7 +60,9 @@ Added latency, measured with `examples/latency.rs` in `render` mode: about 35 ms
 2. The installer isn't code-signed yet, so Windows shows "Windows protected your PC". Choose **More info**, then **Run anyway**. If you'd rather check first: the SHA-256 is next to the download on the [release page](https://github.com/noxire-dev/freeseries/releases/latest), and GitHub builds the installer from this source in the open.
 3. FreeSeries opens on a setup page with two steps. **Install** adds the virtual audio device; Windows asks for permission once. Then choose what you listen on and press **Start**.
 
-For the microphone, install [VB-CABLE](https://vb-audio.com/Cable/) and restart Windows; FreeSeries renames its ends so the right one is obvious. Leave spatial sound off on your real headphones and on for the FreeSeries device. If you use FxSound, quit it while FreeSeries runs: both want to be the Windows output. Its own device is left alone.
+For the microphone, install [VB-CABLE](https://vb-audio.com/Cable/) and restart Windows; FreeSeries renames its ends so the right one is obvious. Leave spatial sound off on your real headphones and on for the FreeSeries device. If you use FxSound, quit it while FreeSeries runs: both want to be the Windows output. Its own device is left alone. If Equalizer APO is active on the headphones FreeSeries plays to, turn it off there, or you hear two EQs.
+
+FreeSeries reads a running game's name to find its sound and puts nothing inside the game. No anti-cheat maker has approved it.
 
 **Updates.** FreeSeries asks GitHub once a day whether there is a new version and says so in Settings and in the tray menu. Nothing installs until you click Update; your settings stay. Running a newer installer over the old version does the same. The daily look can be switched off. The only other time it goes online is for a headphone correction you search for.
 
