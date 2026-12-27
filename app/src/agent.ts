@@ -169,7 +169,7 @@ export const TOOLS = [
   {
     name: "set_device_preset",
     title: "Tie a preset to the output that is playing",
-    description: 'Optional rule: whenever the output that is playing now starts playing again (the person switches back to it), the channel loads this preset. Use it when the person has different gear with different sounds, e.g. a headset and speakers. Does not change what plays now; use use_preset for that. name null removes the rule. Channels without a rule keep whatever is loaded. get_state shows the rules under output.presets.',
+    description: 'Optional rule: whenever the output that is playing now starts playing again (the person switches back to it), the channel loads this preset. Use it when the person has different gear with different sounds, e.g. a headset and speakers. Does not change what plays now; use use_preset for that. name null removes the rule. On an output without a rule the channel goes back to the sound it had before. get_state shows the rules under output.presets.',
     inputSchema: { type: "object", required: ["channel", "name"], properties: { channel: channelArg, name: { type: ["string", "null"], description: 'A preset from get_state, "Flat", or null to remove the rule.' } } },
   },
   {

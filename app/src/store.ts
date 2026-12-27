@@ -108,6 +108,8 @@ export interface Saved {
   appPresets: Record<string, string>;
   /** The apps whose preset is loaded right now, per channel, and what to go back to when they close. */
   held: Record<string, Hold[]>;
+  /** What a channel goes back to when the output whose rule loaded something into it stops playing. */
+  outputHeld: Record<string, OutputHold>;
   /** The spatial format per app name, on the app's channel while it is open: "off" or the format's GUID. What a channel has otherwise is Windows' own setting. */
   appSpatial: Record<string, string>;
   heldSpatial: Record<string, Hold<string>[]>;
@@ -136,7 +138,7 @@ export interface SettingsStore {
   dismissUnreadable(): void;
 }
 
-export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, lookForUpdates: true, hotkeys: true, shortcuts: DEFAULT_SHORTCUTS, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], hideBuiltin: false, assignments: {}, appPresets: {}, held: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
+export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, lookForUpdates: true, hotkeys: true, shortcuts: DEFAULT_SHORTCUTS, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], hideBuiltin: false, assignments: {}, appPresets: {}, held: {}, outputHeld: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {
@@ -242,29 +244,48 @@ const baseName = (presetName: string) => presetName.replace(/ \(edited\)$/, "");
 type Find = (name: string) => Preset | null;
 const presetFor = (name: string | undefined, find: Find) => (name === "Flat" ? FLAT : name === undefined ? null : find(name));
 
+/** A preset an output loaded into a channel, and what was there before it. */
+export type OutputHold = Omit<Hold, "app">;
+
 /**
- * The channels after an output with rules starts playing, and the library with the unsaved curves
- * that had to be kept first. Null: nothing changes. A channel already on the rule's preset, edited or not,
- * is left alone, and a rule naming a preset that is gone is skipped. While an app's preset is on a channel
- * it stays, and the output's becomes the sound to go back to.
+ * The channels after another output starts playing, and the library with the unsaved curves that had to be kept first.
+ * Its rules load their presets. A channel it has no rule for gets back what it had before the last output's rule, unless
+ * something else was picked meanwhile (`outputHeld`, saved). Null: nothing changes. A channel already on the rule's
+ * preset, edited or not, is left alone. While an app's preset is on a channel it stays, and all this happens to the
+ * sound under it.
  */
-export function followOutput(channels: Record<string, SavedChannel>, rules: Record<string, string> | undefined, find: Find, library: NamedPreset[], held: Record<string, Hold[]> = {}): { channels: Record<string, SavedChannel>; library: NamedPreset[]; held: Record<string, Hold[]> } | null {
+export function followOutput(
+  channels: Record<string, SavedChannel>,
+  rules: Record<string, string> | undefined,
+  find: Find,
+  library: NamedPreset[],
+  held: Record<string, Hold[]> = {},
+  outputHeld: Record<string, OutputHold> = {},
+): { channels: Record<string, SavedChannel>; library: NamedPreset[]; held: Record<string, Hold[]>; outputHeld: Record<string, OutputHold> } | null {
   const next = { ...channels };
   const holds = { ...held };
+  const outputHolds = { ...outputHeld };
   let changed = false;
-  for (const [key, name] of Object.entries(rules ?? {})) {
+  for (const key of new Set([...Object.keys(outputHeld), ...Object.keys(rules ?? {})])) {
     const channel = channels[key] ?? DEFAULT_CHANNEL;
     const stack = held[key] ?? [];
     const under = stack.length > 0 && baseName(channel.presetName) === stack[stack.length - 1].preset;
     const sound = under ? { ...channel, agent: undefined, ...stack[0].before } : channel;
-    const preset = presetFor(name, find);
-    if (!preset || baseName(sound.presetName) === name) continue;
+    const name = rules?.[key];
+    const preset = presetFor(name, find); // null too for a preset that is gone
+    const hold = outputHeld[key];
+    const inEffect = hold && baseName(sound.presetName) === hold.preset;
+    if (preset && baseName(sound.presetName) === name) continue;
+    const load = preset ? { presetName: name!, preset } : inEffect ? hold.before : null;
+    if (hold) (delete outputHolds[key], (changed = true));
+    if (!load) continue;
     library = keepUnsaved(library, sound, "before switching output");
-    if (under) holds[key] = [{ ...stack[0], before: { presetName: name, preset } }, ...stack.slice(1)];
-    else next[key] = withSound(channel, { presetName: name, preset });
+    if (preset) outputHolds[key] = { preset: name!, before: inEffect ? hold.before : { presetName: sound.presetName, preset: sound.preset } };
+    if (under) holds[key] = [{ ...stack[0], before: load }, ...stack.slice(1)];
+    else next[key] = withSound(channel, load);
     changed = true;
   }
-  return changed ? { channels: next, library, held: holds } : null;
+  return changed ? { channels: next, library, held: holds, outputHeld: outputHolds } : null;
 }
 
 /** An open app whose preset (or spatial format) was loaded into a channel, and what was there before it. */

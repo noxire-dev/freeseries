@@ -19,6 +19,7 @@ New since the source-only versions:
 Fixed:
 
 - A headset that Windows lists but won't open is named, with what to do about it. The next output or microphone takes over until it is back.
+- A preset you tied to one output (the monitor) no longer stays on when the sound moves to another (the headset).
 - No clicks when an EQ, a volume or mute changes.
 - Channels at another sample rate, mono and surround outputs, and a microphone on an interface's second input work.
 - Windows gets its output back when you shut down, sign out, update or uninstall.

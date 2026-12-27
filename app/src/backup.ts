@@ -1,19 +1,21 @@
 // The settings as a file: for a new PC, a reinstall, or trying something you may want back.
 
-import { EMPTY, followApps, readSettings } from "./store.ts";
+import { EMPTY, followApps, followOutput, readSettings } from "./store.ts";
 import type { Saved } from "./store.ts";
 import { ACTIONS, isShortcut } from "./shortcuts.ts";
 
 const VERSION = 1;
 
 /** Left out of a file: what only means something on this PC, right now, and the agent's key. */
-type Kept = Omit<Saved, "source" | "running" | "agent" | "agentToken" | "held" | "heldSpatial" | "channelDevices">;
+type Kept = Omit<Saved, "source" | "running" | "agent" | "agentToken" | "held" | "outputHeld" | "heldSpatial" | "channelDevices">;
 
-/** What goes into the file. A channel that is on a game's preset is saved with the sound it goes back to. */
+/** What goes into the file. A channel that is on a game's or an output's preset is saved with the sound it goes back to. */
 export function exportSettings(saved: Saved): string {
-  const { source, running, agent, agentToken, held, heldSpatial, channelDevices, ...settings } = saved;
+  const { source, running, agent, agentToken, held, outputHeld, heldSpatial, channelDevices, ...settings } = saved;
   const closed = followApps(saved.channels, held, [], {}, () => "main", () => null, saved.library);
-  const kept: Kept = closed ? { ...settings, channels: closed.channels, library: closed.library } : settings;
+  const own = { channels: saved.channels, library: saved.library, ...closed };
+  const { channels, library } = followOutput(own.channels, undefined, () => null, own.library, {}, outputHeld) ?? own;
+  const kept: Kept = { ...settings, channels, library };
   return `${JSON.stringify({ app: "FreeSeries", version: VERSION, settings: kept }, null, 2)}\n`;
 }
 
@@ -81,7 +83,7 @@ export function importSettings(file: string, now: Saved): Saved {
   if (!read || bad) throw new Error(`That file is damaged${bad && read ? ` (${bad[0]})` : ""}. Nothing was changed.`);
   const kept = Object.fromEntries(Object.keys(CHECKS).map((key) => [key, read[key as keyof Kept]])) as unknown as Kept;
   const { source, agent, agentToken, channelDevices } = now;
-  return { ...kept, source, agent, agentToken, channelDevices, held: {}, heldSpatial: {}, running: now.running && kept.outputs.length > 0, mic: { ...kept.mic, on: now.mic.on && kept.mic.list.length > 0 } };
+  return { ...kept, source, agent, agentToken, channelDevices, held: {}, outputHeld: {}, heldSpatial: {}, running: now.running && kept.outputs.length > 0, mic: { ...kept.mic, on: now.mic.on && kept.mic.list.length > 0 } };
 }
 
 /** A file from an older version is brought up to date like stored settings are. Null: it isn't even that. */

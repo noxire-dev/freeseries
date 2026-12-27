@@ -111,6 +111,11 @@ export const journeys = {
   "output-back": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Footsteps", "click button.preset-trigger", "click .fold summary::On this device", "click .device-rule input", "key Escape",
     "click button.nav::Devices", "see .row small::Loads Footsteps", "click button[aria-label^=\"Remove Odyssey\"]", "gone .row small::Loads Footsteps",
     "click .group-below button.link::Add", "see .row small::Loads Footsteps", "shot output-back"],
+  // The monitor's preset must not stay on for the headset. Odyssey has the rule, Realtek has none.
+  "output-preset": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Bass boost", "click button.nav::Devices", "click button.link::Play here", "see button.status::Realtek",
+    "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Footsteps", "click button.preset-trigger", "click .fold summary::On this device", "click .device-rule input", "key Escape",
+    "click button.preset-trigger", "click button.preset-row::Bass boost", "click button.nav::Devices", "click button.link::Play here", "see button.status::Odyssey", "see button.nav::Bass boost",
+    "click button.link::Play here", "see button.status::Realtek", "see button.nav::Footsteps", "go /", "see button.nav::Footsteps", "click button.nav::Devices", "click button.link::Play here", "see button.status::Odyssey", "see button.nav::Bass boost", "shot output-preset"],
   muted: [...playing, "click button[aria-label=\"Mute Everything\"]", "see button.nav::Muted", "click button.nav::Everything", "see .eq-notice::is muted", "shot muted", "click .eq-notice button::Unmute it", "gone .eq-notice .notice"],
   // The mic is live whether or not anything plays: "Stopped" alone read as "nobody hears me".
   "mic-alone": ["go /", "click button.nav::Mic", "click button.link::Add", "see input[role=switch]:disabled", "click input[aria-label=\"Mic on\"]", "see button.status::Mic live", "see button.status::Playback stopped", "shot mic-alone",

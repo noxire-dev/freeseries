@@ -350,6 +350,7 @@ Surfaces: pages, tray panel, agent (`set_channel_cleanup`, `set_mic` even_out, `
 - Quit, sign-out, shutdown, an update and uninstalling hand the Windows default back before the app ends.
 - Engine: EQ changes crossfade over 10 ms; volume and mute ramp; a channel at another sample rate is converted instead of dropped; mono and 5.1/7.1 outputs get the right channels; a leak in every device listing is closed; a lost device is noticed when its events just stop; denormals and NaN can't stay in a filter.
 - An output that Windows lists but won't open is named in the rail, on Devices, in the tray and in one notification, and is tried less and less often (2 s to 30 s) while another plays. It used to be dropped without a word: on this PC the Arctis answered 0x887C003A after a resume from sleep until it was replugged. A mic that won't open hands over to the next in the list and is taken back when it opens.
+- A preset tied to an output is taken off again on an output without a rule (`outputHeld` in `store.ts`, saved, left out of the backup). The monitor's curve used to stay on the headphones, which sounded thin.
 - Mic: a microphone on an interface's second input is found, and "hear yourself" comes back after its output was gone.
 - Ear test: its noise bands were up to 2.3 dB too quiet in the treble. **Results saved before 0.4.0 carry that error; the test has to be done again.**
 - Setup no longer switches System Restore on where it was off.

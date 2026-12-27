@@ -119,6 +119,7 @@ export default function App(p: {
   const [assignments, setAssignments] = useState(saved.assignments);
   const [appPresets, setAppPresets] = useState(saved.appPresets);
   const [held, setHeld] = useState(saved.held);
+  const [outputHeld, setOutputHeld] = useState(saved.outputHeld);
   const [appSpatial, setAppSpatial] = useState(saved.appSpatial);
   const [heldSpatial, setHeldSpatial] = useState(saved.heldSpatial);
   /** Windows spatial sound by device id, for the channels and the outputs. Windows owns it: this is what it last said. */
@@ -159,10 +160,10 @@ export default function App(p: {
     return () => clearInterval(poll);
   }, [engine]);
 
-  const current: Saved = { source, outputs, removed, running, autoSwitch, chosen: chosenOutput, lookForUpdates, hotkeys: hotkeysOn, shortcuts, channels: mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
+  const current: Saved = { source, outputs, removed, running, autoSwitch, chosen: chosenOutput, lookForUpdates, hotkeys: hotkeysOn, shortcuts, channels: mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
   useEffect(
     () => settings.save(current),
-    [source, outputs, removed, running, autoSwitch, chosenOutput, lookForUpdates, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
+    [source, outputs, removed, running, autoSwitch, chosenOutput, lookForUpdates, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   // The mic path follows its settings; the backend keeps it open and reopens it by itself.
@@ -529,14 +530,17 @@ export default function App(p: {
     setHeld(next.held);
   };
 
-  // Presets that follow the output: when another output starts playing, its rules load their presets.
+  // Presets that follow the output: when another output starts playing, its rules load their presets, and where it has
+  // none the sound from before the last output's comes back.
   // Only on a real change of output, so a reconnect to the same one doesn't undo an edit.
   const followed = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!activeId || activeId === followed.current) return;
     followed.current = activeId;
-    const result = followOutput(mixer, outputs.find((o) => o.id === activeId)?.presets, findPreset, library, held);
-    if (result) follow(result);
+    const result = followOutput(mixer, outputs.find((o) => o.id === activeId)?.presets, findPreset, library, held, outputHeld);
+    if (!result) return;
+    follow(result);
+    setOutputHeld(result.outputHeld);
   }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Everything plays into the first channel unless it was put on another one that exists. */

@@ -149,6 +149,24 @@ if (followOutput({}, { main: "Footsteps" }, find, [])?.channels.main.presetName 
   is(step(under, []), "Bass", "and the output's is there afterwards");
   is(followOutput(picked.channels, { main: "Footsteps" }, look, [], picked.held)!, "Footsteps", "unless the game's preset was already replaced by hand");
 
+  // The monitor has a rule and the headset has none: the monitor's curve stayed on the headphones (2026-12-27).
+  const monitor = followOutput({ main: ch("Mine") }, { main: "Bass" }, look, [])!;
+  is(monitor, "Bass", "the monitor's rule loads");
+  const headset = followOutput(monitor.channels, undefined, look, [], {}, JSON.parse(JSON.stringify(monitor.outputHeld)));
+  is(headset, "Mine", "an output without a rule gets back what was there");
+  if (Object.keys(headset!.outputHeld).length) throw new Error("nothing is held afterwards");
+  const second = followOutput(monitor.channels, { main: "Footsteps" }, look, [], {}, monitor.outputHeld)!;
+  is(second, "Footsteps", "from one rule to the next");
+  is(followOutput(second.channels, undefined, look, [], {}, second.outputHeld), "Mine", "still goes back to one's own");
+  const byHand = followOutput({ main: ch("Footsteps") }, undefined, look, [], {}, monitor.outputHeld)!;
+  is(byHand, "Footsteps", "something picked on the monitor stays");
+  if (Object.keys(byHand.outputHeld).length) throw new Error("and the old sound is let go");
+  // The headset comes back during a game with a preset of its own: the game keeps it, one's own sound is back under it.
+  const gaming = step({ channels: monitor.channels, held: {}, library: [] }, ["Game"]);
+  const back2 = followOutput(gaming.channels, undefined, look, [], gaming.held, monitor.outputHeld)!;
+  is(back2, "Footsteps", "the game's preset stays");
+  is(step(back2, []), "Mine", "and one's own is there afterwards");
+
   // Spatial sound follows an app the same way, on the channel's device.
   const film = followSpatial({ main: "atmos" }, {}, ["Game"], { Game: OFF }, onMain)!;
   if (film.formats.main !== OFF || film.held.main[0].before !== "atmos") throw new Error(`a game with spatial off: ${JSON.stringify(film)}`);
