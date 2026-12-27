@@ -76,6 +76,10 @@ export const journeys = {
     "click .notice-float button[aria-label=Close]", "gone .notice-float", "pick select[aria-label=\"Spatial sound for Game\"] >> DTS Headphone:X", "see .notice::isn't licensed",
     "pick select[aria-label=\"Spatial sound for Game\"] >> Spatial off", "gone .notice::isn't licensed"],
   "spatial-none": ["go /?media&chat&sonic", ...playing.slice(1), "value select[aria-label=\"Spatial sound for Game\"] >> off", "see .strip-out .strip-correction::Spatial off", "shot spatial-none"],
+  // Full screen: the strips fill the window, up to its padding, and their feet line up.
+  "mixer-big": ["go /?media", ...playing.slice(1), "size 2549x1386", "wait 300",
+    "call (() => { const at = (s) => document.querySelector(s).getBoundingClientRect(); const out = at('.strip-out'), foot = at('.console-foot'); if (innerWidth - out.right > 40 || innerHeight - foot.bottom > 40) throw new Error(`the mixer ends at ${out.right}x${foot.bottom} in ${innerWidth}x${innerHeight}`); const tops = [...document.querySelectorAll('.strip-foot')].map((e) => Math.round(e.getBoundingClientRect().top)); if (new Set(tops).size > 1) throw new Error(`feet at ${tops}`); })()",
+    "shot mixer-2549", "size 1920x1040", "wait 300", "inview .strip-out .strip-foot", "inview .console-foot", "shot mixer-1920"],
   "spatial-app": ["go /?media&chat", ...playing.slice(1), "click section[aria-label=\"Game channel\"] .preset-trigger", "pick .app-rule-form select >> VALORANT-Win64-Shipping", "click .app-rule-form button",
     "pick select[aria-label=\"Spatial sound for VALORANT-Win64-Shipping\"] >> Spatial off", "pick select[aria-label=\"Preset for VALORANT-Win64-Shipping\"] >> Same preset", "shot spatial-rule", "key Escape",
     "value select[aria-label=\"Spatial sound for Game\"] >> off", "see li.app::Loads Spatial off", "shot spatial-app",

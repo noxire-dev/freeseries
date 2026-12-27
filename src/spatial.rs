@@ -18,7 +18,7 @@ const NONE: &str = "{00000000-0000-0000-0000-000000000000}";
 pub struct Spatial {
     /// `OFF`, or the format's GUID in braces. One we have no name for is passed on as it is.
     pub format: String,
-    /// The GUIDs of the formats this device can be switched to.
+    /// The GUIDs of the formats to offer for this device. Its `format` can be another one, set in Windows.
     pub available: Vec<String>,
 }
 
@@ -46,6 +46,13 @@ fn reason(status: Status) -> Option<&'static str> {
     }
 }
 
+/// The formats worth offering on a FreeSeries channel: the ones for headphones. Windows also calls Atmos for
+/// speakers and DTS:X Ultra supported there, and then refuses the switch: those are for a laptop's built-in
+/// speakers, home theater is for an HDMI receiver, and a channel is a virtual device.
+fn offered() -> Vec<HSTRING> {
+    [SpatialAudioFormatSubtype::WindowsSonic(), SpatialAudioFormatSubtype::DolbyAtmosForHeadphones(), SpatialAudioFormatSubtype::DTSHeadphoneX()].into_iter().flatten().collect()
+}
+
 fn open(device: &str) -> Result<SpatialAudioDeviceConfiguration, String> {
     let raw = device.strip_prefix(ID_PREFIX).unwrap_or(device);
     unsafe {
@@ -58,16 +65,7 @@ impl SpatialSound for WindowsSpatial {
     fn read(&self, device: &str) -> Result<Spatial, String> {
         let config = open(device)?;
         let format = config.DefaultSpatialAudioFormat().map_err(|e| e.to_string())?;
-        let known = [
-            SpatialAudioFormatSubtype::WindowsSonic(),
-            SpatialAudioFormatSubtype::DolbyAtmosForHeadphones(),
-            SpatialAudioFormatSubtype::DolbyAtmosForSpeakers(),
-            SpatialAudioFormatSubtype::DolbyAtmosForHomeTheater(),
-            SpatialAudioFormatSubtype::DTSHeadphoneX(),
-            SpatialAudioFormatSubtype::DTSXUltra(),
-            SpatialAudioFormatSubtype::DTSXForHomeTheater(), // Windows 10 before 2004 doesn't know it: left out there
-        ];
-        let available = known.into_iter().flatten().filter(|f| config.IsSpatialAudioFormatSupported(f).unwrap_or(false)).map(|f| key(&f.to_string())).collect();
+        let available = offered().into_iter().filter(|f| config.IsSpatialAudioFormatSupported(f).unwrap_or(false)).map(|f| key(&f.to_string())).collect();
         Ok(Spatial { format: key(&format.to_string()), available })
     }
 
@@ -81,6 +79,12 @@ impl SpatialSound for WindowsSpatial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_formats_for_headphones_are_offered() {
+        let keys: Vec<String> = offered().iter().map(|f| key(&f.to_string())).collect();
+        assert_eq!(keys, ["{B53D940C-B846-4831-9F76-D102B9B725A0}", "{1459AC38-3875-49BF-BB59-0FE80F4D395D}", "{4444ACB0-8DC0-4C2C-A0D8-2C76DB470F86}"]);
+    }
 
     #[test]
     fn off_has_one_name() {

@@ -491,11 +491,11 @@ export async function tauriSpatial(): Promise<SpatialApi> {
 
 /** Atmos on Game and on the monitor, as on the PC this was built on. `?sonic`: neither Dolby's nor DTS's app is installed. DTS's trial has ended. */
 export function mockSpatial(): SpatialApi {
-  const [sonic, atmos, speakers, dts] = ["{B53D940C-B846-4831-9F76-D102B9B725A0}", "{1459AC38-3875-49BF-BB59-0FE80F4D395D}", "{4C81E564-C8EF-4AD9-9F2C-9EF995533790}", "{4444ACB0-8DC0-4C2C-A0D8-2C76DB470F86}"];
+  const [sonic, atmos, dts] = ["{B53D940C-B846-4831-9F76-D102B9B725A0}", "{1459AC38-3875-49BF-BB59-0FE80F4D395D}", "{4444ACB0-8DC0-4C2C-A0D8-2C76DB470F86}"];
   const free = location.search.includes("sonic");
   const formats: Record<string, string> = free ? {} : { "wasapi:fx": atmos, "wasapi:hdmi": atmos, ...JSON.parse(sessionStorage.getItem("spatial") ?? "{}") };
   return {
-    read: async (devices) => Object.fromEntries(devices.map((id) => [id, { format: formats[id] ?? OFF, available: free ? [sonic] : [sonic, atmos, speakers, dts] }])),
+    read: async (devices) => Object.fromEntries(devices.map((id) => [id, { format: formats[id] ?? OFF, available: free ? [sonic] : [sonic, atmos, dts] }])),
     set: async (device, format) => {
       await new Promise((done) => setTimeout(done, 200));
       if (format === dts) throw "license";

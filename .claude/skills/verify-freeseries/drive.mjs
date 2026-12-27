@@ -10,6 +10,7 @@
 //   type <text> | key <Name or Ctrl+Name> | shot <name>
 //   wait <ms> | value <sel> >> <text>  (what a field holds)
 //   pick <sel> >> <option>  (in a select) | call <js>  (a hook the mock puts on window)
+//   size <w>x<h>  (this journey only)
 //   see <sel> | gone <sel> | inview <sel>   (each waits up to 4 s, then fails)
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -19,8 +20,8 @@ import { fileURLToPath } from "node:url";
 import { app, journeys } from "./journeys.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
-const width = Number(process.env.WIDTH ?? app.size?.[0] ?? 1440);
-const height = Number(process.env.HEIGHT ?? app.size?.[1] ?? 900);
+let width = Number(process.env.WIDTH ?? app.size?.[0] ?? 1440);
+let height = Number(process.env.HEIGHT ?? app.size?.[1] ?? 900);
 const out = process.env.OUT ?? mkdtempSync(join(tmpdir(), "verify-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -158,6 +159,7 @@ const steps = {
     if (!ok) throw new Error(`no option "${want}" in ${sel}`);
   },
   call: (code) => js(code),
+  size: async (wh) => { [width, height] = wh.split("x").map(Number); await resize(); },
   see: (sel) => until(`never appeared: ${sel}`, () => box(sel)),
   gone: (sel) => until(`still there: ${sel}`, async () => !(await box(sel))),
   inview: (sel) => until(`not fully inside the ${width}x${height} window: ${sel}`, async () => {
@@ -166,14 +168,17 @@ const steps = {
   }),
 };
 
+const resize = () => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
 await send("Page.enable");
 await send("Runtime.enable");
-await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+await resize();
 
 const list = mode === "run" ? { run: args } : Object.fromEntries((args.length ? args : Object.keys(journeys)).map((n) => [n, journeys[n]]));
 let failed = 0;
+const startSize = [width, height]; // a journey can change it with `size`
 for (const [name, plan] of Object.entries(list)) {
   errors = [];
+  if (width !== startSize[0] || height !== startSize[1]) { [width, height] = startSize; await resize(); }
   await js("sessionStorage.clear(); localStorage.clear()").catch(() => {}); // each journey starts fresh
   let at = "";
   try {

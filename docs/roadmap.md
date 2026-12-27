@@ -311,4 +311,8 @@ Checked: the rules in `eqmath.check.ts`, both flows as journeys on the mock back
 - Devices turns it off on an output that adds it to a channel's, instead of sending people to Windows' settings.
 - Fixed with it: switching restarts the channel's device, the running session dies (0x88890004) and the first reopen fails for a moment. The engine took that for a broken headset and moved to the monitor for a second. It now tries the output it was on ten times, 100 ms apart, before the next one gets the audio.
 
-Checked: the rules, the tray and the agent in `eqmath.check.ts`, the reopening in `engine.rs`, the pages as journeys at 1040x700 and 860x600. Unproven: the engine's fix against a real switch and how long the gap is with it (the switch above was made under the installed version from before it, which was back in about a second, partly on the monitor), what Windows answers for an expired licence, whether a running game picks up a new format without a restart.
+Checked: the rules, the tray and the agent in `eqmath.check.ts`, the reopening in `engine.rs`, the pages as journeys at 1040x700 and 860x600. Unproven: whether a running game picks up a new format without a restart.
+
+After the upgrade, from the installed app's log (2026-12-27, 02:36 to 02:40): seven switches made in the Mixer or in Windows. Each time the session died and was back on the same output within the same second, so the engine's fix holds. The same log shows Windows refusing two formats it calls supported on a FreeSeries device: Atmos for speakers with `NotSupportedOnAudioEndpoint`, DTS:X Ultra as not licensed. Windows' documentation lists both as "Built-in Speakers". A channel now offers only the formats for headphones: Windows Sonic, Atmos Headphones, DTS Headphone:X.
+
+The Mixer fills a big window (it stopped at 250px a strip and 760px of height). Journey `mixer-big`, seen failing on the old styles; looked at in 1280x1000, 1500x900, 1720x760, 1920x1040 and 2549x1386.
