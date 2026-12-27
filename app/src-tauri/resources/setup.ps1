@@ -23,6 +23,8 @@ param(
     [string]$Known = ""
 )
 $ErrorActionPreference = 'Stop'
+# Started from a PowerShell 7 window, the app hands its module folders on, and this PowerShell can't load those.
+$env:PSModulePath = "$PSHOME\Modules"
 # The app may hand over verbatim paths (\\?\C:\... or \\?\UNC\server\...), which Windows PowerShell's
 # Join-Path rejects with "the value of argument 'drive' is NULL". Turn them back into ordinary paths.
 function Plain([string]$path) {
