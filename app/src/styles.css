@@ -647,6 +647,28 @@ kbd {
   white-space: nowrap;
 }
 
+/* A shortcut's keys, which are also the button to change them. Wide enough for any, so nothing moves while recording. */
+.shortcut {
+  flex: none;
+  min-width: 150px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-control);
+  background: var(--raise);
+  font-size: 12px;
+}
+
+.shortcut:hover {
+  border-color: var(--line-3);
+}
+
+.shortcut.is-recording {
+  border-color: var(--amber);
+  background: var(--well);
+  outline: none;
+}
+
 .icon-button {
   flex: none;
   width: 28px;

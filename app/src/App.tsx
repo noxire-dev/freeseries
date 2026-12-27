@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentApi, HeadsetApi, HeadsetFeatures, HeadsetState, FilesApi, AppsApi, AutoEqApi, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, SpatialApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
+import type { AgentApi, HotkeyAction, HeadsetApi, HeadsetFeatures, HeadsetState, FilesApi, AppsApi, AutoEqApi, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, SpatialApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
 import { pickedVolume, trayMenu, trayPick } from "./tray";
 import type { FlyoutState } from "./tray";
 import { exportSettings, importSettings } from "./backup";
@@ -75,6 +75,9 @@ export default function App(p: {
   const [micStatus, setMicStatus] = useState<MicSnapshot>({ running: false, error: null });
   const [mics, setMics] = useState<Device[]>([]);
   const [hotkeysOn, setHotkeysOn] = useState(saved.hotkeys);
+  const [shortcuts, setShortcuts] = useState(saved.shortcuts);
+  /** Settings is waiting for new keys: ours are let go, or Windows would keep them from the page. */
+  const [recording, setRecording] = useState(false);
   const [mixer, setMixer] = useState(saved.channels);
   const [balance, setBalance] = useState(saved.balance);
   const [balanceWith, setBalanceWith] = useState(saved.balanceWith);
@@ -89,7 +92,7 @@ export default function App(p: {
   useEffect(() => setComparison((c) => (c && (view !== "channel" || c.channel !== editingKey) ? null : c)), [view, editingKey]);
   // Which output's correction the Devices page should open with, when another page sends people there.
   const [openCorrection, setOpenCorrection] = useState<string>();
-  const [refused, setRefused] = useState<string[]>([]);
+  const [refused, setRefused] = useState<HotkeyAction[]>([]);
   const [bypass, setBypass] = useState(saved.bypass);
   const [loud, setLoud] = useState(saved.loud);
   // A blind test always plays through the EQ: bypassed, its two presets would sound the same.
@@ -147,10 +150,10 @@ export default function App(p: {
     return () => clearInterval(poll);
   }, [engine]);
 
-  const current: Saved = { source, outputs, removed, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, channels: mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
+  const current: Saved = { source, outputs, removed, running, autoSwitch, chosen: chosenOutput, hotkeys: hotkeysOn, shortcuts, channels: mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
   useEffect(
     () => settings.save(current),
-    [source, outputs, removed, running, autoSwitch, chosenOutput, hotkeysOn, mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
+    [source, outputs, removed, running, autoSwitch, chosenOutput, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, assignments, appPresets, held, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   // The mic path follows its settings; the backend keeps it open and reopens it by itself.
@@ -220,7 +223,11 @@ export default function App(p: {
   useEffect(() => {
     if (view === "mic" || mic.on) p.mic.listMics().then(setMics, () => {});
   }, [p.mic, view, mic.on]);
-  useEffect(() => void p.hotkeys.setEnabled(hotkeysOn).then(setRefused, () => {}), [p.hotkeys, hotkeysOn]);
+  useEffect(() => {
+    if (recording) return void p.hotkeys.set({}).catch(() => {});
+    const wanted = hotkeysOn ? Object.fromEntries(Object.entries(shortcuts).filter(([, keys]) => keys)) : {};
+    p.hotkeys.set(wanted).then(setRefused, () => {});
+  }, [p.hotkeys, hotkeysOn, shortcuts, recording]);
 
   const nameOf = (id: string) => shortName(devices.find((d) => d.id === id)?.name ?? outputs.find((o) => o.id === id)?.name ?? "Unknown device");
   /** 0 to 1, when that output is the headset that reports it. */
@@ -1033,8 +1040,11 @@ export default function App(p: {
             info={p.info}
             problems={entries.filter((e) => e.level !== "info").length}
             hotkeys={hotkeysOn}
-            refusedHotkeys={refused}
             onHotkeys={setHotkeysOn}
+            shortcuts={shortcuts}
+            refusedShortcuts={refused}
+            onShortcuts={setShortcuts}
+            onRecording={setRecording}
             agent={{ on: agentOn, url: agentUrl, token: agentToken, error: agentError }}
             onAgent={(on) => {
               if (on && !agentToken) setAgentToken(crypto.randomUUID().replace(/-/g, ""));

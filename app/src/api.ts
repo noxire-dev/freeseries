@@ -1,5 +1,6 @@
 import type { ExtraChannel } from "./devices";
 import type { FlyoutState, TrayItem } from "./tray";
+import type { HotkeyAction } from "./shortcuts";
 import { OFF } from "./spatial";
 import type { Spatial } from "./spatial";
 export type { TrayItem } from "./tray";
@@ -126,11 +127,11 @@ export interface AgentApi {
   subscribe(answer: (message: string) => Promise<string | null>): Promise<() => void>;
 }
 
-export type HotkeyAction = "previous-sound" | "next-sound" | "bypass";
+export type { HotkeyAction } from "./shortcuts";
 
 export interface HotkeyApi {
-  /** Turns the global shortcuts on or off. Resolves to the ones another program already owns. */
-  setEnabled(enabled: boolean): Promise<string[]>;
+  /** Holds exactly these from now on, none for an empty object. Resolves to the actions whose keys another program already owns. */
+  set(wanted: Partial<Record<HotkeyAction, string>>): Promise<HotkeyAction[]>;
   /** Calls `onAction` when a shortcut is pressed, in any app. Resolves to the unsubscribe function. */
   subscribe(onAction: (action: HotkeyAction) => void): Promise<() => void>;
 }
@@ -305,7 +306,7 @@ export async function tauriHotkeys(): Promise<HotkeyApi> {
   const { invoke } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
   return {
-    setEnabled: (enabled) => invoke("set_hotkeys", { enabled }),
+    set: (wanted) => invoke("set_hotkeys", { wanted }),
     subscribe: (onAction) => listen<HotkeyAction>("hotkey", (e) => onAction(e.payload)),
   };
 }
@@ -499,7 +500,14 @@ export const mockAgent = (): AgentApi => ({
   },
 });
 
-export const mockHotkeys = (): HotkeyApi => ({ setEnabled: async () => [], subscribe: async () => () => {} });
+/** `window.shortcuts` has the ones held. Ctrl+Shift+T belongs to "another program". */
+export const mockHotkeys = (): HotkeyApi => ({
+  set: async (wanted) => {
+    (window as any).shortcuts = wanted;
+    return (Object.keys(wanted) as HotkeyAction[]).filter((action) => wanted[action] === "Ctrl+Shift+T");
+  },
+  subscribe: async () => () => {},
+});
 
 export async function tauriTray(): Promise<TrayApi> {
   const { invoke } = await import("@tauri-apps/api/core");

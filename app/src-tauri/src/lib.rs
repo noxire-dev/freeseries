@@ -18,7 +18,7 @@ use std::os::windows::process::CommandExt;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State, WindowEvent};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 use tauri_plugin_opener::OpenerExt;
 
@@ -278,28 +278,28 @@ fn open_sound_settings(app: tauri::AppHandle) -> Result<(), String> {
     app.opener().open_url("ms-settings:sound", None::<&str>).map_err(|e| e.to_string())
 }
 
-/// Work while a game has the keyboard. Ctrl+Shift+F-keys on purpose: Ctrl+Alt is AltGr on most
-/// European layouts, and plain F-keys belong to the game.
-const HOTKEYS: [(Code, &str, &str); 3] = [
-    (Code::F9, "previous-sound", "Ctrl+Shift+F9"),
-    (Code::F10, "next-sound", "Ctrl+Shift+F10"),
-    (Code::F11, "bypass", "Ctrl+Shift+F11"),
-];
-const HOTKEY_MODIFIERS: Modifiers = Modifiers::CONTROL.union(Modifiers::SHIFT);
+/// The global shortcuts we hold, and what each one does. They work while a game has the keyboard.
+#[derive(Default)]
+struct Hotkeys(std::sync::Mutex<Vec<(Shortcut, String)>>);
 
-/// Turns the global shortcuts on or off. Returns the ones that couldn't be taken, usually because
-/// another program already owns them: that must never stop the app from starting.
+/// Holds exactly these shortcuts from now on: action by keys, like "Ctrl+Shift+F9" (see `shortcuts.ts`). Returns the
+/// actions whose keys couldn't be taken, usually because another program already owns them: that must never stop the
+/// app from starting.
 #[tauri::command]
-fn set_hotkeys(app: tauri::AppHandle, enabled: bool) -> Vec<&'static str> {
-    let mut refused = Vec::new();
-    for (code, _, label) in HOTKEYS {
-        let shortcut = Shortcut::new(Some(HOTKEY_MODIFIERS), code);
-        let keys = app.global_shortcut();
+fn set_hotkeys(app: tauri::AppHandle, held: State<Hotkeys>, wanted: std::collections::BTreeMap<String, String>) -> Vec<String> {
+    let mut held = held.0.lock().unwrap();
+    let keys = app.global_shortcut();
+    for (shortcut, _) in held.drain(..) {
         let _ = keys.unregister(shortcut);
-        if enabled {
-            if let Err(e) = keys.register(shortcut) {
-                log::warn!("shortcut {label} is not available: {e}");
-                refused.push(label);
+    }
+    let mut refused = Vec::new();
+    for (action, text) in wanted {
+        let taken = text.parse::<Shortcut>().map_err(|e| e.to_string()).and_then(|s| keys.register(s).map(|_| s).map_err(|e| e.to_string()));
+        match taken {
+            Ok(shortcut) => held.push((shortcut, action)),
+            Err(e) => {
+                log::warn!("shortcut {text} is not available: {e}");
+                refused.push(action);
             }
         }
     }
@@ -754,8 +754,10 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
         .on_tray_icon_event(|tray, event| {
             let app = tray.app_handle();
             match event {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Down, .. } => flyout::press(app),
                 TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, .. } if !flyout::toggle(app, position) => show_main(app),
                 TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
+                    flyout::press(app); // the second press of the two: its release must not open the panel again
                     flyout::hide(app);
                     show_main(app);
                 }
@@ -803,7 +805,8 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        if let Some((_, action, _)) = HOTKEYS.iter().find(|(code, _, _)| shortcut.matches(HOTKEY_MODIFIERS, *code)) {
+                        let action = app.state::<Hotkeys>().0.lock().unwrap().iter().find(|(s, _)| s == shortcut).map(|(_, a)| a.clone());
+                        if let Some(action) = action {
                             let _ = app.emit("hotkey", action);
                         }
                     }
@@ -827,6 +830,7 @@ pub fn run() {
         .manage(headset)
         .manage(Mic::default())
         .manage(flyout::Flyout::default())
+        .manage(Hotkeys::default())
         .invoke_handler(tauri::generate_handler![
             list_outputs,
             snapshot,
@@ -927,6 +931,21 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{Failing, HICCUP};
+
+    #[test]
+    fn every_key_settings_offers_is_one_windows_takes() {
+        use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+        let ctrl_shift = Modifiers::CONTROL | Modifiers::SHIFT;
+        assert_eq!("Ctrl+Shift+F9".parse::<Shortcut>().unwrap(), Shortcut::new(Some(ctrl_shift), Code::F9));
+        assert_eq!("Ctrl+Shift+K".parse::<Shortcut>().unwrap(), Shortcut::new(Some(ctrl_shift), Code::KeyK));
+        let names = "PageUp PageDown End Home Left Up Right Down Insert Delete".split(' ').map(String::from);
+        let letters = ('A'..='Z').chain('0'..='9').map(String::from);
+        for name in names.chain(letters).chain((1..=24).map(|n| format!("F{n}"))) {
+            assert!(format!("Alt+Shift+{name}").parse::<Shortcut>().is_ok(), "{name}");
+        }
+        assert!("F13".parse::<Shortcut>().is_ok());
+    }
+
     use std::time::{Duration, Instant};
 
     #[test]

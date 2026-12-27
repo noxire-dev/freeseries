@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Physical
 pub const LABEL: &str = "flyout";
 const WIDTH: f64 = 320.0;
 const MARGIN: f64 = 12.0;
-/// A click on the tray icon takes the focus away first, which hides the panel. That click means "close", not "open again".
+/// A click on the tray icon takes the focus away first, which hides the panel. That press means "close", not "open again".
 const SAME_CLICK: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
@@ -25,6 +25,8 @@ struct Panel {
     /// The page's height once it has measured itself. Until then the window stays hidden.
     height: Option<f64>,
     hidden_at: Option<Instant>,
+    /// The panel was open when the icon was pressed, so letting go must not open it.
+    closing: bool,
 }
 
 /// Where a panel of `size` goes for an icon at `icon`: centred on it, on the side of the screen away from the
@@ -36,7 +38,14 @@ fn place(icon: (f64, f64), size: (f64, f64), area: (f64, f64, f64, f64), margin:
     (within(icon.0 - size.0 / 2.0, left, width, size.0), within(y, top, height, size.1))
 }
 
-/// Opens the panel, or closes it. False: there is nothing to show yet, so the app itself should open.
+/// The mouse button went down on the icon. By now the panel may have lost the focus to that press and be gone.
+pub fn press(app: &AppHandle) {
+    let flyout = app.state::<Flyout>();
+    let mut panel = flyout.0.lock().unwrap();
+    panel.closing = panel.wanted || panel.hidden_at.is_some_and(|at| at.elapsed() < SAME_CLICK);
+}
+
+/// The button was let go. Opens the panel, or closes it. False: there is nothing to show yet, so the app itself should open.
 pub fn toggle(app: &AppHandle, icon: PhysicalPosition<f64>) -> bool {
     let flyout = app.state::<Flyout>();
     let mut panel = flyout.0.lock().unwrap();
@@ -48,7 +57,7 @@ pub fn toggle(app: &AppHandle, icon: PhysicalPosition<f64>) -> bool {
         hide(app);
         return true;
     }
-    if panel.hidden_at.is_some_and(|at| at.elapsed() < SAME_CLICK) {
+    if std::mem::take(&mut panel.closing) {
         return true;
     }
     (panel.wanted, panel.icon) = (true, (icon.x, icon.y));

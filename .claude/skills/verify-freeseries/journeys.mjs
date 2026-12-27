@@ -146,4 +146,13 @@ export const journeys = {
     "call (() => { const s = JSON.parse(localStorage.getItem('freeseries')); if (s.channels.main.volume !== 0.5 || !s.channels.media.muted || !s.bypass || s.mic.on) throw new Error(JSON.stringify(s.channels)); })()",
     "size 1040x700", "go /?media&chat", "see button.status::Playing, EQ off"],
   "flyout-stopped": [...playing, "click button.nav::Devices", "click button::Stop", "wait 300", "size 320x420", "go /?flyout", "see .flyout-stopped::Audio is stopped", "shot flyout-stopped"],
+  // New keys for a shortcut: refused ones say why, Esc keeps the old, and the keys are let go while recording.
+  shortcuts: ["go /", "click button.nav::Settings", "shot shortcuts", "click .shortcut::Ctrl+Shift+F10", "see .shortcut.is-recording::Press keys", "wait 200",
+    "call (() => { if (Object.keys(window.shortcuts).length) throw new Error('still held while recording'); })()",
+    "key Ctrl+k", "see .row-detail::Hold Ctrl+Shift with it", "shot shortcuts-refused", "key Ctrl+Shift+F9", "see .row-detail::Already Previous Game preset", "key Escape", "see .shortcut::Ctrl+Shift+F10",
+    "click .shortcut::Ctrl+Shift+F10", "key Ctrl+Shift+k", "see .shortcut::Ctrl+Shift+K", "gone .is-recording", "wait 200",
+    "call (() => { if (window.shortcuts['next-sound'] !== 'Ctrl+Shift+K') throw new Error(JSON.stringify(window.shortcuts)); })()",
+    "click .shortcut::Ctrl+Shift+F11", "key Ctrl+Shift+t", "see .row-detail::Taken by another app", "click button[aria-label=\"No shortcut for Previous Game preset\"]", "see .shortcut::None", "shot shortcuts-changed",
+    "go /", "click button.nav::Settings", "see .shortcut::Ctrl+Shift+K", "see .shortcut::None", "click button::Reset to default", "see .shortcut::Ctrl+Shift+F9", "see button:disabled::Reset to default",
+    "size 860x600", "click .shortcut::Ctrl+Shift+F9", "key Ctrl+Shift+F10", "see .row-detail::Already Next", "shot shortcuts-small"],
 };

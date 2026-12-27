@@ -11,6 +11,8 @@ import { freeName, reservedName } from "./store";
 import type { Correction, NamedPreset, SavedChannel, SavedMic, SavedOutput } from "./store";
 import { OFF, spatialLabel, spatialMissing } from "./spatial";
 import type { Spatial } from "./spatial";
+import { ACTIONS, DEFAULT_SHORTCUTS, readPress } from "./shortcuts";
+import type { HotkeyAction, Shortcuts } from "./shortcuts";
 import type { ScreenMode, ScreenSettings } from "./screen";
 
 const KINDS: { kind: Kind; label: string }[] = [
@@ -1403,13 +1405,69 @@ export function Log(p: { entries: (LogEntry & { time: string })[]; onOpenFolder(
   );
 }
 
+/** One global shortcut. Its keys are a button: click it, press the new ones. Esc or a click elsewhere keeps the old. */
+function ShortcutRow(p: { label: string; keys: string | null; off: boolean; refused: boolean; usedBy(keys: string): string | undefined; onRecording(on: boolean): void; onKeys(keys: string | null): void }) {
+  /** Null: not recording. Else the modifiers held so far, and what was wrong with the last try. */
+  const [press, setPress] = useState<{ held: string; problem?: string } | null>(null);
+  const recording = press !== null;
+  useEffect(() => {
+    if (!recording) return;
+    p.onRecording(true);
+    return () => p.onRecording(false);
+  }, [recording]); // eslint-disable-line react-hooks/exhaustive-deps
+  const key = (e: React.KeyboardEvent) => {
+    if (!press || (e.key === "Tab" && !e.ctrlKey && !e.altKey)) return; // Tab leaves, which cancels
+    e.preventDefault();
+    if (e.repeat) return;
+    if (e.key === "Escape") return setPress(null);
+    const read = readPress(e);
+    if ("held" in read) return setPress({ held: read.held });
+    if ("problem" in read) return setPress({ held: "", problem: read.problem });
+    const other = p.usedBy(read.keys);
+    if (other) return setPress({ held: "", problem: `Already ${other}` });
+    p.onKeys(read.keys);
+    setPress(null);
+  };
+  return (
+    <li className={`row${p.off && !recording ? " is-unused" : ""}`}>
+      <span className="row-title">{p.label}</span>
+      <span className="row-detail" role="status">
+        {press ? press.problem : p.refused && "Taken by another app"}
+      </span>
+      <button
+        className={`shortcut${recording ? " is-recording" : ""}`}
+        aria-label={`Keys for ${p.label}: ${p.keys ?? "none"}. Change`}
+        onClick={() => setPress(recording ? null : { held: "" })}
+        onKeyDown={key}
+        onKeyUp={(e) => {
+          if (!press) return;
+          e.preventDefault(); // or letting go of Space presses the button
+          const read = readPress(e);
+          if ("held" in read) setPress({ ...press, held: read.held });
+        }}
+        onBlur={() => setPress(null)}
+      >
+        {press ? (press.held ? `${press.held}+…` : "Press keys") : (p.keys ?? "None")}
+      </button>
+      <button className="icon-button is-danger" disabled={!p.keys} onClick={() => p.onKeys(null)} aria-label={`No shortcut for ${p.label}`} title="No shortcut">
+        <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+      </button>
+    </li>
+  );
+}
+
 export function Settings(p: {
   startup: StartupApi;
   info: InfoApi;
   problems: number;
   hotkeys: boolean;
-  refusedHotkeys: string[];
   onHotkeys(enabled: boolean): void;
+  shortcuts: Shortcuts;
+  /** The ones whose keys another program has. */
+  refusedShortcuts: HotkeyAction[];
+  onShortcuts(shortcuts: Shortcuts): void;
+  /** New keys are being pressed, so the old ones have to be let go. */
+  onRecording(on: boolean): void;
   agent: { on: boolean; url: string | null; token: string; error: string | undefined };
   onAgent(enabled: boolean): void;
   backup: {
@@ -1476,18 +1534,25 @@ export function Settings(p: {
             <input type="checkbox" role="switch" className="switch" checked={p.hotkeys} onChange={(e) => p.onHotkeys(e.target.checked)} />
           </label>
         </li>
-        {[
-          ["Next Game preset", "Ctrl+Shift+F10"],
-          ["Previous Game preset", "Ctrl+Shift+F9"],
-          ["EQ on / off", "Ctrl+Shift+F11"],
-        ].map(([what, keys]) => (
-          <li key={keys} className={`row${p.hotkeys ? "" : " is-unused"}`}>
-            <span className="row-title">{what}</span>
-            {p.refusedHotkeys.includes(keys) && <span className="row-detail">Taken by another app</span>}
-            <kbd>{keys}</kbd>
-          </li>
+        {ACTIONS.map(({ action, label }) => (
+          <ShortcutRow
+            key={action}
+            label={label}
+            keys={p.shortcuts[action]}
+            off={!p.hotkeys}
+            refused={p.refusedShortcuts.includes(action)}
+            usedBy={(keys) => ACTIONS.find((a) => a.action !== action && p.shortcuts[a.action] === keys)?.label}
+            onRecording={p.onRecording}
+            onKeys={(keys) => p.onShortcuts({ ...p.shortcuts, [action]: keys })}
+          />
         ))}
       </ul>
+      <p className="hint hint-below">
+        Click the keys to change them.{" "}
+        <button className="link" disabled={ACTIONS.every(({ action }) => p.shortcuts[action] === DEFAULT_SHORTCUTS[action])} onClick={() => p.onShortcuts(DEFAULT_SHORTCUTS)}>
+          Reset to default
+        </button>
+      </p>
 
       <h2>AI agents</h2>
       <ul className="group">

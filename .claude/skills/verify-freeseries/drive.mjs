@@ -109,7 +109,7 @@ const press = async (p, button) => {
   await mouse("mousePressed", p, { button, buttons: button === "right" ? 2 : 1, clickCount: 1 });
   await mouse("mouseReleased", p, { button, clickCount: 1 });
 };
-const CODES = { Enter: 13, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Backspace: 8 };
+const CODES = { Enter: 13, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Backspace: 8, ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, 112 + i])) };
 
 const steps = {
   async go(path) {

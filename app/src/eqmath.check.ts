@@ -2,6 +2,7 @@
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, peakDb, totalGainDb, parseValue } from "./eqmath.ts";
 import { EMPTY, FLAT, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
 import { muteId, pickedVolume, trayMenu, trayPick, volumeId } from "./tray.ts";
+import { DEFAULT_SHORTCUTS, isShortcut, readPress } from "./shortcuts.ts";
 import { exportSettings, importSettings } from "./backup.ts";
 import { adoptRenamed, balanceChannel, lostNames, pickMic, rememberNames, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
 import { migrateMic } from "./store.ts";
@@ -406,6 +407,8 @@ refuses(broken((s) => (s.outputs = [{ id: 4 }])), /damaged \(outputs\)/);
 refuses(broken((s) => (s.outputs = 5)), /damaged/);
 refuses(broken((s) => (s.channels.main.preset.bands = [{ kind: "peak", fc: null, gainDb: 3, q: 1 }])), /damaged \(channels\)/);
 refuses(broken((s) => (s.library = [{ name: "x" }])), /damaged \(library\)/);
+refuses(broken((s) => (s.shortcuts.bypass = "Ctrl+C")), /damaged \(shortcuts\)/);
+if (importSettings(broken((s) => delete s.shortcuts), other).shortcuts !== DEFAULT_SHORTCUTS) throw new Error("a file from before shortcuts gets the default ones");
 refuses(broken((s) => (s.mic.volumeDb = 90)), /damaged \(mic\)/);
 // What evens out a channel is the channel's: neither an output's rule nor a game takes it along.
 if (followOutput({ main: tuned }, { main: "Bass" }, look, [])?.channels.main.evenOut !== 0.4) throw new Error("an output's preset keeps evenOut");
@@ -414,6 +417,16 @@ if (gameOpen.channels.main.evenOut !== 0.4 || "evenOut" in gameOpen.held.main[0]
 if (followApps({ main: { ...gameOpen.channels.main, evenOut: 0.7 } }, gameOpen.held, [], {}, () => "main", look, [])!.channels.main.evenOut !== 0.7) throw new Error("closing the game keeps what was set meanwhile");
 }
 console.log("settings ok");
+
+// Shortcuts are taken from every app, so nothing that types, copies or closes a window gets through.
+const press = (keyCode: number, held = "") => JSON.stringify(readPress({ keyCode, ctrlKey: held.includes("C"), shiftKey: held.includes("S"), altKey: held.includes("A"), metaKey: held.includes("W") }));
+const pressed: [string, RegExp][] = [
+  [press(120, "CS"), /"Ctrl\+Shift\+F9"/], [press(75, "CS"), /"Ctrl\+Shift\+K"/], [press(124), /"keys":"F13"/], [press(38, "AS"), /"Alt\+Shift\+Up"/], [press(120, "CA"), /"Ctrl\+Alt\+F9"/],
+  [press(17, "C"), /"held":"Ctrl"/], [press(120), /problem/], [press(67, "C"), /problem/], [press(65, "S"), /problem/], [press(81, "CA"), /types characters/], [press(115, "A"), /closes/], [press(75, "CSW"), /problem/], [press(13, "CS"), /problem/],
+];
+for (const [got, want] of pressed) if (!want.test(got)) throw new Error(`shortcut: ${got}, not ${want}`);
+if (!Object.values(DEFAULT_SHORTCUTS).every(isShortcut) || ["Shift+Ctrl+F9", "F9", "", "Ctrl+Shift+", null].some(isShortcut)) throw new Error("isShortcut");
+console.log("shortcuts ok");
 
 // Typed values: what a field shows can be typed back into it, and nonsense changes nothing.
 for (const [text, want] of [["1200", 1200], ["1.2k", 1200], ["1,5 kHz", 1500], ["2.5 kHz", 2500], ["110 Hz", 110], ["\u22124.0 dB", -4], ["+3dB", 3], [".5", 0.5], ["5.", 5], ["", null], ["-", null], ["abc", null], ["1.2.3", null], ["3 dogs", null]] as const)

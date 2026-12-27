@@ -2,6 +2,7 @@
 
 import { EMPTY, followApps, readSettings } from "./store.ts";
 import type { Saved } from "./store.ts";
+import { ACTIONS, isShortcut } from "./shortcuts.ts";
 
 const VERSION = 1;
 
@@ -43,6 +44,7 @@ const CHECKS: Record<keyof Kept, Check> = {
   autoSwitch: yes,
   chosen: orNull(text),
   hotkeys: yes,
+  shortcuts: (v) => isObject(v) && ACTIONS.every(({ action }) => v[action] === null || isShortcut(v[action])),
   channels: each(shape({ volume: number(0, 1), muted: yes, presetName: text, preset, evenOut: maybe(number(0, 1)), noiseRemoval: maybe(number(0, 1)) })),
   balance: number(-1, 1),
   balanceWith: (v) => v === "media" || v === "chat",

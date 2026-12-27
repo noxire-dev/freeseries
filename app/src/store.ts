@@ -5,6 +5,8 @@ import type { ExtraChannel } from "./devices.ts";
 import type { EarPoint } from "./eartest.ts";
 import { DEFAULT_SCREEN } from "./screen.ts";
 import type { ScreenSettings } from "./screen.ts";
+import { DEFAULT_SHORTCUTS } from "./shortcuts.ts";
+import type { Shortcuts } from "./shortcuts.ts";
 
 export interface NamedPreset {
   name: string;
@@ -84,6 +86,8 @@ export interface Saved {
   chosen: string | null;
   /** Global keyboard shortcuts for bypass and switching the sound preset. */
   hotkeys: boolean;
+  /** Their keys, by action. */
+  shortcuts: Shortcuts;
   /** Mixer settings by channel key ("main", "chat", ...). */
   channels: Record<string, SavedChannel>;
   /** Balance between Game and the channel in `balanceWith`: -1 all game, 0 both, +1 all of the other. */
@@ -128,7 +132,7 @@ export interface SettingsStore {
   dismissUnreadable(): void;
 }
 
-export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, appPresets: {}, held: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
+export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, hotkeys: true, shortcuts: DEFAULT_SHORTCUTS, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], assignments: {}, appPresets: {}, held: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {

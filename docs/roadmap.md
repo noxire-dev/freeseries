@@ -319,9 +319,7 @@ The Mixer fills a big window (it stopped at 250px a strip and 760px of height). 
 
 ## Evening out, Chat noise, backup, the tray panel (2026-12-27)
 
-A look at the fork [polachp/EarShotMixer](https://github.com/polachp/EarShotMixer) gave the ideas for all of this. Its code was read, not used: everything here is written from scratch.
-
-**Bugs the fork had found in our shared code, fixed**
+**Bugs fixed**
 - The limiter was skipped with the EQ off, so two loud channels clipped in the mix. It always runs now: at full scale with the EQ off, -1 dBFS with it on (`src/strip.rs`, one chain for both backends).
 - Settings that couldn't be read were overwritten by the next save. They are kept, the app says so and can write them to a file.
 - An Equalizer APO file lost its unknown filters (HP, NO...) without a word. The preset menu names them. Widths in octaves (`BW Oct`) are read.
@@ -340,3 +338,5 @@ Cost per 10 ms of one stereo channel, release build: 8 us with both off, 18 us e
 **The tray panel** (`flyout.rs`, `Flyout.tsx`). A left click opens it; the app is a double click or the button in it. It holds no state: the main window pushes what to show and gets clicks back as tray ids. Seen in the dev build with made-up state: 130 ms to the first open, about 20 ms after, closing on a click elsewhere, painted on screen. Two bugs only that run could show: a hidden webview gets no resize events, and a window being made reports that it lost the focus. Unproven: a real click on the icon, icons in the overflow menu, a second screen with another scale.
 
 Surfaces: pages, tray panel, agent (`set_channel_cleanup`, `set_mic` even_out, `get_state`, `get_mic`), settings. The tray menu and the hotkeys didn't get the two amounts.
+
+**Shortcuts you choose** (Settings, `shortcuts.ts`). Click the keys, press new ones; Esc keeps the old, the x leaves an action without any. A shortcut is taken from every app, so combinations that type, copy or close a window are refused with the reason. Ours are let go while recording, or Windows would keep them from the page. Checked: the rules, that Windows' parser takes every key offered, and the flow as journey `shortcuts`. **Not pressed in the real app.**
