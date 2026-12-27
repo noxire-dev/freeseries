@@ -13,11 +13,11 @@ use crate::wasapi::{join_pro_audio, Playback, SETTLED_AFTER_MS};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Instant;
-use windows::core::{GUID, PCWSTR};
+use windows::core::{implement, Owned, GUID, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
@@ -34,6 +34,12 @@ const LATE_WAKE_MS: f64 = 30.0;
 const ASLEEP_MS: f64 = 5000.0;
 /// Every endpoint seen so far runs 10 ms periods. A shorter one keeps this lead all the same: nobody has tried less.
 const PERIOD_MS: usize = 10;
+/// How often a volume is read although nothing said it changed, and how often if Windows won't tell us.
+const VOLUME_CHECK_MS: u64 = 1000;
+const VOLUME_POLL_MS: u64 = 50;
+/// An output that gave no sign for this many seconds has stopped, if it had been going for this many wakes.
+const STOPPED_AFTER: u32 = 3;
+const GOING_AFTER: u32 = 1000;
 /// The channel whose device is the Windows default.
 const MAIN: &str = "main";
 
@@ -176,7 +182,7 @@ struct Capture {
     awake: Option<(IAudioClient, IAudioRenderClient, u32)>,
     /// The channel device's own volume and mute in Windows. Loopback hands us the sound before
     /// Windows applies them, so muting "FreeSeries Main" or turning it down did nothing until we did.
-    windows_volume: Option<IAudioEndpointVolume>,
+    windows_volume: Option<WindowsVolume>,
     /// The gain last applied, ours and Windows' together, to ramp from on a change instead of clicking.
     heard: f32,
 }
@@ -187,6 +193,61 @@ unsafe fn windows_gain(v: &IAudioEndpointVolume) -> f32 {
         return 0.0;
     }
     v.GetMasterVolumeLevel().map_or(1.0, |db| 10f32.powf(db / 20.0))
+}
+
+/// Windows calls this, on a thread of its own, when someone moves the slider or mutes.
+#[implement(IAudioEndpointVolumeCallback)]
+struct VolumeChanged(Arc<AtomicBool>);
+
+impl IAudioEndpointVolumeCallback_Impl for VolumeChanged_Impl {
+    fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
+        self.0.store(true, Relaxed);
+        Ok(())
+    }
+}
+
+/// A channel device's volume in Windows. Reading it is three calls into the Windows audio service, each of
+/// which the audio thread waits for: at every wake that was 900 a second. So it is read when it changed.
+struct WindowsVolume {
+    endpoint: IAudioEndpointVolume,
+    /// `None`: Windows doesn't tell us, and it is polled.
+    callback: Option<IAudioEndpointVolumeCallback>,
+    changed: Arc<AtomicBool>,
+    read_ms: u64,
+    gain: f32,
+}
+
+impl WindowsVolume {
+    unsafe fn follow(endpoint: IAudioEndpointVolume) -> WindowsVolume {
+        let changed = Arc::new(AtomicBool::new(false));
+        let callback: IAudioEndpointVolumeCallback = VolumeChanged(changed.clone()).into();
+        // First the callback, then the first look: a change in between is seen.
+        let callback = match endpoint.RegisterControlChangeNotify(&callback) {
+            Ok(()) => Some(callback),
+            Err(e) => {
+                log::warn!("Windows doesn't say when a volume changes, looking every {VOLUME_POLL_MS} ms: {e}");
+                None
+            }
+        };
+        let gain = windows_gain(&endpoint);
+        WindowsVolume { endpoint, callback, changed, read_ms: 0, gain }
+    }
+
+    unsafe fn gain(&mut self, now_ms: u64) -> f32 {
+        let every = if self.callback.is_some() { VOLUME_CHECK_MS } else { VOLUME_POLL_MS };
+        if self.changed.swap(false, Relaxed) || now_ms.saturating_sub(self.read_ms) >= every {
+            (self.read_ms, self.gain) = (now_ms, windows_gain(&self.endpoint));
+        }
+        self.gain
+    }
+}
+
+impl Drop for WindowsVolume {
+    fn drop(&mut self) {
+        if let Some(callback) = &self.callback {
+            let _ = unsafe { self.endpoint.UnregisterControlChangeNotify(callback) };
+        }
+    }
 }
 
 /// Scales interleaved `samples`, moving from `from` to `to` across them so a change never clicks.
@@ -223,7 +284,7 @@ unsafe fn top_up((client, writer, size): &(IAudioClient, IAudioRenderClient, u32
 struct Running {
     render: IAudioClient,
     writer: IAudioRenderClient,
-    event: HANDLE,
+    event: Owned<HANDLE>,
     out_size: u32,
     out_ch: usize,
     captures: Vec<Capture>,
@@ -237,6 +298,14 @@ unsafe fn period_ms(client: &IAudioClient) -> usize {
     let mut hns = 0i64;
     let _ = client.GetDevicePeriod(Some(&mut hns), None);
     (hns.max(0) as usize).div_ceil(10_000).max(PERIOD_MS)
+}
+
+/// Whether to end a session whose output gave no sign for `seconds` although it reports no error: opening it
+/// again may bring it back. One that has hardly been going in this session is left alone: opening it again is
+/// what was just tried, and would go on for ever. `wakes`: how often it woke us. Sleep doesn't count, Windows
+/// stops the wait's clock for it.
+fn stopped(seconds: u32, wakes: u32) -> bool {
+    seconds >= STOPPED_AFTER && wakes >= GOING_AFTER
 }
 
 unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
@@ -289,8 +358,9 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
         period = period.max(period_ms(&client));
         let awake = keep_awake(&from).map_err(|e| log::warn!("channel {}: not kept awake, a sound starting on it may stall audio: {e}", source.channel)).ok();
         let windows_volume = from.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).map_err(|e| log::warn!("channel {}: Windows' volume for it is not followed: {e}", source.channel)).ok();
+        let windows_volume = windows_volume.map(|v| WindowsVolume::follow(v));
         captures.push(Capture {
-            heard: windows_volume.as_ref().map_or(1.0, |v| windows_gain(v)) * channel.volume(),
+            heard: windows_volume.as_ref().map_or(1.0, |v| v.gain) * channel.volume(),
             windows_volume,
             awake,
             channel: source.channel.clone(),
@@ -310,8 +380,8 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
         return Err("none of the FreeSeries audio devices can be captured".into());
     }
 
-    let event = CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?;
-    render.SetEventHandle(event).map_err(|e| e.to_string())?;
+    let event = Owned::new(CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?);
+    render.SetEventHandle(*event).map_err(|e| e.to_string())?;
     let writer: IAudioRenderClient = render.GetService().map_err(|e| e.to_string())?;
     let out_size = render.GetBufferSize().map_err(|e| e.to_string())?;
     let master = Master::new(dsp, rate, out_ch);
@@ -369,17 +439,26 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
     let started = Instant::now();
     let mut stats = (u32::MAX, 0u32, 0u64, 0u32); // padding at wake: min, max, sum, count, over the first seconds
     let (mut last_wake, mut late) = (Instant::now(), (0u32, 0f64)); // late wakes this second: how many, the worst
+    let (mut seconds_without, mut wakes) = (0u32, 0u32); // the output's event: seconds since the last one, and how many came
     let result = loop {
         if stop.load(Relaxed) {
             break Ok(());
         }
-        if WaitForSingleObject(s.event, 1000) != WAIT_OBJECT_0 {
+        if WaitForSingleObject(*s.event, 1000) != WAIT_OBJECT_0 {
             // A second without the render event: is the device gone?
             if let Err(e) = s.render.GetCurrentPadding() {
                 break Err(format!("output: {e}"));
             }
+            seconds_without += 1;
+            if stopped(seconds_without, wakes) {
+                break Err(format!("output: no sign of it for {seconds_without} s, and no error"));
+            }
+            if seconds_without == STOPPED_AFTER {
+                log::warn!("the output gives no sign and no error; waiting for it");
+            }
             continue;
         }
+        (seconds_without, wakes) = (0, wakes.saturating_add(1));
         let now_ms = started.elapsed().as_millis() as u64;
         let gap_ms = last_wake.elapsed().as_secs_f64() * 1000.0;
         last_wake = Instant::now();
@@ -392,10 +471,10 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
         // Main is the Windows default, so it is what the volume keys, the taskbar slider and mute move, and
         // they are expected to move everything you hear.
         // ponytail: Main is assumed to be the Windows default (FreeSeries makes it so); follow the actual default if users move it.
-        let master = s.captures.iter().find(|c| c.channel == MAIN).and_then(|c| c.windows_volume.as_ref()).map_or(1.0, |v| windows_gain(v));
+        let master = s.captures.iter_mut().find(|c| c.channel == MAIN).and_then(|c| c.windows_volume.as_mut()).map_or(1.0, |v| v.gain(now_ms));
         let playback = &mut s.playback;
         if let Some(e) = s.captures.iter_mut().enumerate().find_map(|(lane, c)| {
-            let own = if c.channel == MAIN { 1.0 } else { c.windows_volume.as_ref().map_or(1.0, |v| windows_gain(v)) };
+            let own = if c.channel == MAIN { 1.0 } else { c.windows_volume.as_mut().map_or(1.0, |v| v.gain(now_ms)) };
             drain(c, playback, lane, dsp, s.out_ch, now_ms, gap_ms, own * master).err().map(|e| format!("{} capture: {e}", c.channel))
         }) {
             break Err(e);
@@ -438,13 +517,28 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
     for c in &s.captures {
         let _ = c.client.Stop();
     }
-    let _ = CloseHandle(s.event);
     result
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ramp;
+    use super::*;
+
+    /// Asked for by hand: no device is opened.
+    #[test]
+    fn a_volume_change_sets_the_flag() {
+        let changed = Arc::new(AtomicBool::new(false));
+        let callback: IAudioEndpointVolumeCallback = VolumeChanged(changed.clone()).into();
+        unsafe { callback.OnNotify(std::ptr::null_mut()).unwrap() };
+        assert!(changed.load(Relaxed));
+    }
+
+    #[test]
+    fn an_output_that_stops_is_opened_again_but_not_for_ever() {
+        assert!(!stopped(2, 100_000), "a pause");
+        assert!(stopped(3, 100_000), "it was going, and stopped");
+        assert!(!stopped(60, 0), "opened again and still nothing: wait, don't loop");
+    }
 
     #[test]
     fn a_volume_change_ramps_across_the_packet_and_ends_on_the_new_level() {
