@@ -225,6 +225,8 @@ A hue appears on: the 10px swatch beside the channel's name (rail, toolbar title
 
 **Character:** One Windows-native face, so the app sits in the OS like a tool rather than a web page. Hierarchy comes from size and weight, never from case or tracking. `font-variant-numeric: tabular-nums` is set on the body, so every dB, Hz and Q value aligns in columns.
 
+**The landing page is the exception.** `site/` keeps the colours and the channel hues but sets its text in Archivo at poster sizes, because visitors have no Segoe UI on a phone or a Mac and a page read once needs bigger type than a tool.
+
 ### Hierarchy
 - **Display** (400, 22px): large live figures only: a mixer strip's fader level, the mic's outgoing dBFS. Never prose, never a heading.
 - **Title** (600, 15px): the toolbar page title, mixer strip plates, setup step titles.
