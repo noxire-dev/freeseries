@@ -323,15 +323,15 @@ fn set_hotkeys(app: tauri::AppHandle, held: State<Hotkeys>, wanted: std::collect
 
 #[derive(serde::Serialize)]
 struct About {
-    version: &'static str,
+    version: String,
     commit: &'static str,
     /// A development build: runs next to the installed app and never starts audio by itself.
     dev: bool,
 }
 
 #[tauri::command]
-fn about() -> About {
-    About { version: env!("CARGO_PKG_VERSION"), commit: env!("FREESERIES_COMMIT"), dev: cfg!(debug_assertions) }
+fn about(app: tauri::AppHandle) -> About {
+    About { version: app.package_info().version.to_string(), commit: env!("FREESERIES_COMMIT"), dev: cfg!(debug_assertions) }
 }
 
 /// Where the log files live, for attaching to bug reports.

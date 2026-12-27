@@ -355,4 +355,6 @@ Surfaces: pages, tray panel, agent (`set_channel_cleanup`, `set_mic` even_out, `
 - Ear test: its noise bands were up to 2.3 dB too quiet in the treble. **Results saved before 0.4.0 carry that error; the test has to be done again.**
 - Setup no longer switches System Restore on where it was off.
 
+**Proven on a clean Windows Server 2025 in CI,** with a virtual cable for speakers: install, setup, the driver, an update that keeps the output and plays again, a crash and an uninstall that hand the default back. It found that setup failed when the app was started from a PowerShell 7 window.
+
 **Not proven on hardware:** handing back at sign-out and shutdown, FxSound beside us, mixed sample rates, 5.1 and mono outputs, a second-input mic, the crossfades by ear, the mic falling over to the next one with a real stuck headset. Known and left: the audio thread still writes to the log when something glitches.

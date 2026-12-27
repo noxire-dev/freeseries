@@ -76,7 +76,7 @@ try {
     await shot("3-mixer");
   } else {
     await click("Settings");
-    await see("Updates");
+    await see("FreeSeries 0.0.1"); // or finding the new version below would prove nothing
     await click("Check now");
     await see(`${version} is out`);
     await shot("4-update");
