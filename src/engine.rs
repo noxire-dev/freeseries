@@ -130,6 +130,10 @@ pub struct Timing {
 /// and a channel's device doing so is no reason to leave the headset.
 const TRIES: u32 = 10;
 
+/// With nothing playing every look tries every output, this many looks long (10 s). An output that still refuses then
+/// is tried every `Timing::watch`, while the looks for a new one go on.
+const EAGER_LOOKS: u32 = 20;
+
 impl Default for Timing {
     fn default() -> Self {
         Timing { retry: Duration::from_millis(500), watch: Duration::from_secs(2), again: Duration::from_millis(100) }
@@ -390,16 +394,17 @@ impl Engine {
             let (mut generation, mut live) = (0u64, 0u64);
             // The output whose session just died, and how many more times it is tried before the others.
             let mut again: Option<(String, u32)> = None;
-            // When an output that didn't open is tried again while another one plays, and the wait after that.
+            // When the live session opened, and how many more like it may die young before the next output's turn.
+            let (mut born, mut lives) = (Instant::now(), TRIES);
+            // Outputs that didn't work while another one plays: since when, and how long they are left alone.
             let mut later: HashMap<String, (Instant, Duration)> = HashMap::new();
+            // Nothing has played since then.
+            let mut down: Option<Instant> = None;
+            // When the outputs are looked at next. A deadline: commands in between don't put it off.
+            let mut look = Instant::now();
             loop {
-                let wait = match (&plan, &session) {
-                    (None, _) => None,
-                    (Some(_), None) => Some(if again.is_some() { timing.again } else { timing.retry }),
-                    (Some(_), Some(_)) => Some(timing.watch),
-                };
-                let cmd = match wait {
-                    Some(wait) => match rx.recv_timeout(wait) {
+                let cmd = match &plan {
+                    Some(_) => match rx.recv_timeout(look.saturating_duration_since(Instant::now())) {
                         Ok(cmd) => Some(cmd),
                         Err(RecvTimeoutError::Timeout) => None,
                         Err(RecvTimeoutError::Disconnected) => return,
@@ -412,11 +417,13 @@ impl Engine {
                 match cmd {
                     Some(Cmd::Quit) => return,
                     Some(Cmd::Plan(new)) => {
-                        if new.as_ref().map(sources) != plan.as_ref().map(sources) {
+                        let same_sources = new.as_ref().map(sources) == plan.as_ref().map(sources);
+                        if !same_sources {
                             session = None; // other virtual devices: nothing of the old session survives
                         }
                         let order = |p: &Option<Plan>| p.as_ref().map(|p| p.outputs.iter().map(|o| o.id.clone()).collect::<Vec<_>>());
-                        if order(&new) != order(&plan) {
+                        let same_outputs = order(&new) == order(&plan);
+                        if !same_outputs {
                             later.clear(); // the user picked an output: that is worth a try now
                         }
                         plan = new;
@@ -438,6 +445,10 @@ impl Engine {
                                 }
                             }
                         }
+                        if plan.is_some() && same_sources && same_outputs {
+                            continue; // a step of a dragged slider: nothing to open
+                        }
+                        down = None;
                     }
                     // A live edit belongs to the output that is playing, so it is still there when
                     // audio moves away and comes back.
@@ -450,7 +461,21 @@ impl Engine {
                         dsp.eq.set(preset);
                         continue;
                     }
-                    Some(Cmd::Lost(g)) if g == live => again = session.take().map(|(_, on)| (on, TRIES)),
+                    Some(Cmd::Lost(g)) if g == live => {
+                        let Some((_, on)) = session.take() else { continue };
+                        if born.elapsed() >= timing.watch {
+                            later.remove(&on);
+                            again = Some((on, TRIES));
+                        } else if lives > 1 {
+                            // It opened and died. Straight back in would be a loop as fast as the driver allows.
+                            again = Some((on, lives - 1));
+                            look = Instant::now() + timing.again;
+                            continue;
+                        } else {
+                            let wait = later.get(&on).map_or(timing.watch, |(_, wait)| (*wait * 2).min(timing.watch * 15));
+                            later.insert(on, (Instant::now(), wait));
+                        }
+                    }
                     Some(Cmd::Lost(_)) => continue,
                     None => {}
                 }
@@ -461,7 +486,19 @@ impl Engine {
                     continue;
                 };
 
-                let present = backend.outputs().unwrap_or_default();
+                let mut error = "none of your outputs is available".to_string();
+                let present = match backend.outputs() {
+                    Ok(present) => present,
+                    // A device that leaves while they are listed fails the list. What plays goes on: if it died, `Lost` says so.
+                    Err(_) if session.is_some() => {
+                        look = Instant::now() + timing.retry;
+                        continue;
+                    }
+                    Err(e) => {
+                        error = e;
+                        Vec::new()
+                    }
+                };
                 let usable: Vec<&Output> =
                     p.outputs.iter().filter(|o| present.iter().any(|d| d.id == o.id && presence.is_on(d))).collect();
                 if session.as_ref().is_some_and(|(_, active)| !usable.iter().any(|o| &o.id == active)) {
@@ -469,12 +506,15 @@ impl Engine {
                 }
                 later.retain(|id, _| usable.iter().any(|o| &o.id == id)); // unplugged and back is a new start
                 again = again.filter(|(on, _)| session.is_none() && usable.iter().any(|o| &o.id == on));
-                let mut error = "none of your outputs is available".to_string();
+                let eager = down.is_none_or(|since| since.elapsed() < timing.retry * EAGER_LOOKS);
                 for output in &usable {
                     if session.as_ref().is_some_and(|(_, active)| active == &output.id) {
                         break; // already on the best output that opens
                     }
-                    if session.is_some() && later.get(&output.id).is_some_and(|(at, _)| Instant::now() < *at) {
+                    // With nothing else playing there is no point in waiting long.
+                    let longest = if session.is_some() { timing.watch * 15 } else { timing.watch };
+                    if later.get(&output.id).is_some_and(|(since, wait)| since.elapsed() < longest.min(*wait)) {
+                        error = refused.lock().unwrap().get(&output.id).map_or("it stops right after it starts".into(), |r| r.error.clone());
                         continue;
                     }
                     // Open the better output before letting go of the current one, so a failed
@@ -489,7 +529,9 @@ impl Engine {
                             // must not be there any more to take the change for itself.
                             dsp.eq.set(output.preset.clone());
                             live = g;
-                            again = None;
+                            born = Instant::now();
+                            // One that has already used up its tries gets a single one from then on.
+                            lives = again.take().map_or(if later.contains_key(&output.id) { 1 } else { TRIES }, |(_, left)| left);
                             break;
                         }
                         Err(e) => {
@@ -500,8 +542,13 @@ impl Engine {
                                 refused.insert(output.id.clone(), Refused { name, error: e.clone() });
                             }
                             // Every attempt opens a device that is in trouble, so they thin out while something else plays.
-                            let wait = later.get(&output.id).map_or(timing.watch, |(_, wait)| (*wait * 2).min(timing.watch * 15));
-                            later.insert(output.id.clone(), (Instant::now() + wait, wait));
+                            // The quick ones while nothing does say little about it: it may only be restarting.
+                            if session.is_some() {
+                                let wait = later.get(&output.id).map_or(timing.watch, |(_, wait)| (*wait * 2).min(timing.watch * 15));
+                                later.insert(output.id.clone(), (Instant::now(), wait));
+                            } else if !eager {
+                                later.insert(output.id.clone(), (Instant::now(), timing.watch));
+                            }
                             error = e;
                             if again.as_ref().is_some_and(|(on, _)| on == &output.id) {
                                 again = again.filter(|(_, left)| *left > 1).map(|(on, left)| (on, left - 1));
@@ -516,7 +563,9 @@ impl Engine {
                 let better = usable.iter().take_while(|o| session.as_ref().is_none_or(|(_, active)| active != &o.id));
                 let better: Vec<&String> = better.map(|o| &o.id).collect();
                 refused.lock().unwrap().retain(|id, _| better.contains(&id));
-                later.retain(|id, _| better.contains(&id));
+                later.retain(|id, _| better.contains(&id) || session.as_ref().is_some_and(|(_, active)| active == id));
+                down = if session.is_some() { None } else { down.or(Some(Instant::now())) };
+                look = Instant::now() + if session.is_some() { timing.watch } else if again.is_some() { timing.again } else { timing.retry };
                 if again.is_some() && session.is_none() {
                     continue; // over in a moment: not worth a "Reconnecting" that comes and goes
                 }
@@ -860,5 +909,132 @@ mod tests {
             wait_for("headset", || engine.status() == running("headset"));
             wait_for("the headset's own EQ", || live.1.lock().unwrap()["headset"] == preset(1.0));
         }
+    }
+
+    /// Devices that misbehave on demand, on top of `Fake`.
+    #[derive(Clone, Default)]
+    struct Moody {
+        fake: Fake,
+        looks: Arc<AtomicU32>,
+        tries: Arc<Mutex<Vec<String>>>,
+        listing_fails: Arc<AtomicBool>,
+        refuses: Arc<Mutex<HashSet<String>>>,
+        /// Opens, and is dead a moment later.
+        dies: Arc<Mutex<HashSet<String>>>,
+    }
+
+    impl Moody {
+        fn tried(&self, id: &str) -> usize {
+            self.tries.lock().unwrap().iter().filter(|to| *to == id).count()
+        }
+        fn lose(&self) {
+            (self.fake.opened.lock().unwrap().last().unwrap().1)();
+        }
+    }
+
+    impl AudioBackend for Moody {
+        type Session = ();
+        fn outputs(&self) -> Result<Vec<DeviceInfo>, String> {
+            self.looks.fetch_add(1, Relaxed);
+            if self.listing_fails.load(Relaxed) { Err("a device left while we looked".into()) } else { self.fake.outputs() }
+        }
+        fn open(&self, mix: &Mix, dsp: Arc<Dsp>, on_lost: Lost) -> Result<(), String> {
+            self.tries.lock().unwrap().push(mix.to.clone());
+            if self.refuses.lock().unwrap().contains(&mix.to) {
+                return Err("broken".into());
+            }
+            if self.dies.lock().unwrap().contains(&mix.to) {
+                on_lost();
+            }
+            self.fake.open(mix, dsp, on_lost)
+        }
+    }
+
+    /// The quick tries after a loss counted towards the long wait too: a headset that took 1.5 s to restart got the audio
+    /// back 30 s later (2026-12-27).
+    #[test]
+    fn an_output_that_took_long_to_restart_gets_the_audio_back_at_the_next_look() {
+        let moody = Moody::default();
+        let timing = Timing { retry: Duration::from_millis(20), watch: Duration::from_millis(60), again: Duration::from_millis(2) };
+        let engine = Engine::start_with(moody.clone(), AlwaysOn, timing);
+        engine.set_plan(Some(plan()));
+        wait_for("headset", || engine.status() == running("headset"));
+        moody.refuses.lock().unwrap().insert("headset".into());
+        moody.lose();
+        wait_for("monitor", || engine.status() == running("monitor"));
+        moody.refuses.lock().unwrap().clear();
+        let fine = Instant::now();
+        wait_for("the headset again", || engine.status() == running("headset"));
+        assert!(fine.elapsed() < Duration::from_millis(300), "{:?}, the longest wait is 900 ms", fine.elapsed());
+    }
+
+    #[test]
+    fn an_output_that_opens_and_dies_at_once_is_not_hammered_and_the_next_one_gets_the_audio() {
+        let moody = Moody::default();
+        moody.dies.lock().unwrap().insert("headset".into());
+        let timing = Timing { watch: Duration::from_millis(50), ..FAST };
+        let engine = Engine::start_with(moody.clone(), AlwaysOn, timing);
+        engine.set_plan(Some(plan()));
+        wait_for("monitor", || engine.status() == running("monitor"));
+        assert!(moody.tried("headset") <= TRIES as usize + 1, "{} tries", moody.tried("headset"));
+        // Every further try takes the audio from the monitor for a moment, so they thin out: after 50, 100, 200, 400 ms.
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(moody.tried("headset") <= TRIES as usize + 5, "{} tries", moody.tried("headset"));
+        moody.dies.lock().unwrap().clear();
+        wait_for("the headset once it lives", || engine.status() == running("headset"));
+    }
+
+    #[test]
+    fn a_failed_listing_does_not_interrupt_what_plays() {
+        let moody = Moody::default();
+        let engine = Engine::start_with(moody.clone(), AlwaysOn, FAST);
+        engine.set_plan(Some(plan()));
+        wait_for("headset", || engine.status() == running("headset"));
+        moody.listing_fails.store(true, Relaxed);
+        let before = moody.looks.load(Relaxed);
+        wait_for("a few looks", || moody.looks.load(Relaxed) > before + 3);
+        moody.listing_fails.store(false, Relaxed);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!((engine.status(), moody.tried("headset")), (running("headset"), 1));
+    }
+
+    /// Listing the devices takes 5 ms, and a dragged slider sends a plan per step.
+    #[test]
+    fn a_volume_drag_neither_lists_the_devices_nor_puts_the_next_look_off() {
+        let moody = Moody::default();
+        let timing = Timing { watch: Duration::from_millis(100), ..FAST };
+        let engine = Engine::start_with(moody.clone(), AlwaysOn, timing);
+        engine.set_plan(Some(plan()));
+        wait_for("headset", || engine.status() == running("headset"));
+        let (before, start) = (moody.looks.load(Relaxed), Instant::now());
+        for i in 0..100 {
+            let mut p = plan();
+            p.channels[0].volume = i as f32 / 100.0;
+            engine.set_plan(Some(p));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        wait_for("the last step", || engine.dsp.channel("main").volume() == 0.99);
+        let (looks, due) = (moody.looks.load(Relaxed) - before, start.elapsed().as_millis() as u32 / 100);
+        assert!(looks >= 2 && looks <= due + 1, "{looks} looks, {due} were due");
+    }
+
+    #[test]
+    fn with_nothing_that_opens_the_tries_thin_out_and_an_output_plugged_in_is_tried_at_once() {
+        let moody = Moody::default();
+        moody.refuses.lock().unwrap().extend(["headset".into(), "monitor".into()]);
+        moody.fake.off.lock().unwrap().insert("headset".into());
+        let timing = Timing { retry: Duration::from_millis(5), watch: Duration::from_millis(400), again: Duration::from_millis(2) };
+        let engine = Engine::start_with(moody.clone(), moody.fake.clone(), timing);
+        engine.set_plan(Some(plan()));
+        std::thread::sleep(Duration::from_millis(500)); // well past the first `TRIES_DOWN`
+        let before = moody.tried("monitor");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(moody.tried("monitor") - before <= 2, "{} tries in 500 ms", moody.tried("monitor") - before);
+        assert_eq!(engine.status(), Status::Reconnecting { error: "broken".into() }, "and it still says why");
+        moody.refuses.lock().unwrap().remove("headset");
+        moody.fake.off.lock().unwrap().clear();
+        let plugged = Instant::now();
+        wait_for("the headset", || engine.status() == running("headset"));
+        assert!(plugged.elapsed() < Duration::from_millis(200), "{:?}", plugged.elapsed());
     }
 }
