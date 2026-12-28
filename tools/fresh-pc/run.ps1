@@ -98,8 +98,16 @@ try {
     Stop-Process -InputObject $server
     Check "Windows plays into FreeSeries again" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
 
+    # A silent install over an app that plays closes it and starts nothing: the sound must not stay with a device nobody
+    # listens to. A second one, over an app that isn't running, changes nothing.
+    foreach ($over in 'the app that plays', 'one that is closed') {
+        $installer = Start-Process $Old -ArgumentList '/S' -PassThru
+        if (-not $installer.WaitForExit(120000)) { $installer.Kill(); throw "FAILED: a silent install over $over never ended" }
+        Check "a silent install over $over leaves the sound on the speakers" { [Sound]::DefaultOutput() -match 'Test Speakers' }
+        Check "and starts nothing" { -not (Get-Process freeseries-app -ErrorAction SilentlyContinue) }
+    }
+
     # Someone downloads the new installer and clicks through it, over an old version that is playing.
-    Start-Process $Old -ArgumentList '/S' -Wait
     Start-Process $exe
     Check "the old version plays" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
     $installer = Start-Process $New -PassThru

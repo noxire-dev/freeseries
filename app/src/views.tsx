@@ -3,8 +3,8 @@ import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi
 import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, parseValue, peakDb, totalGainDb } from "./eqmath";
-import { EXTRA_CHANNELS, isBroadcast, isCable, isCableInput, isVirtualDevice, micProblem, shortName, straysInto } from "./devices";
-import type { ExtraChannel } from "./devices";
+import { EXTRA_CHANNELS, channelOfApp, isBroadcast, isCable, isCableInput, isVirtualDevice, micProblem, shortName, straysInto } from "./devices";
+import type { ExtraChannel, ListState } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
 import type { EarAnswer, EarPoint } from "./eartest";
 import { watch } from "./pace";
@@ -208,6 +208,12 @@ export function EarTest(p: {
   useEffect(() => () => onTone.current(null), []);
   // The output stopped halfway: the rest would be answered in silence.
   useEffect(() => void (!p.playing && setTest((t) => (t && t.band < EAR_BANDS.length ? null : t))), [p.playing]);
+  // In the tray nobody answers, and the PC would stay silent but for the test.
+  useEffect(() => {
+    const end = () => document.hidden && setTest((t) => (t && t.band < EAR_BANDS.length ? null : t));
+    document.addEventListener("visibilitychange", end);
+    return () => document.removeEventListener("visibilitychange", end);
+  }, []);
   const reply = useRef((_: EarAnswer) => {});
   reply.current = (heard) => {
     if (!test || !running) return;
@@ -560,7 +566,7 @@ export function Equalizer(p: {
             </button>
             .
           </p>
-        ) : peak > 0.05 && (
+        ) : peak > 0.05 && !(p.loud && preset.preampDb <= 0) && ( // Loud skips a negative preamp, so there a lower one changes nothing
           <p className="notice">
             Loudest point is {formatDb(peak)} above full scale. The limiter catches it, but loud passages will sound squashed.
             <button className="link" onClick={() => onPreset({ ...preset, preampDb: Math.round((preset.preampDb - peak) * 10) / 10 })}>
@@ -1180,10 +1186,14 @@ function DeviceOrder<T extends { id: string; name: string }>(p: {
   );
 }
 
+/** Said in place of anything that a list would have to be there for. */
+const NO_LIST = "Windows doesn't list its devices yet. FreeSeries keeps asking.";
+
 const WontOpen = () => <small className="is-problem">Windows won't open it. Replug it, or switch it off and on.</small>;
 
 export function Devices(p: {
   devices: Device[];
+  list: ListState;
   detected: Device | undefined;
   source: string | null;
   outputs: SavedOutput[];
@@ -1235,7 +1245,7 @@ export function Devices(p: {
   const extras = p.devices.filter((d) => isVirtualDevice(d) && d.id !== virtual && /^freeseries /i.test(d.name)).map((d) => d.name.replace(/ \(.*\)$/, ""));
   const chosen = new Set(p.outputs.map((o) => o.id));
   const nameOf = (o: SavedOutput) => p.devices.find((d) => d.id === o.id)?.name ?? o.name;
-  const online = (o: SavedOutput) => p.devices.some((d) => d.id === o.id) && !(p.headsetAway && nameOf(o).includes(p.headsetAway));
+  const online = (o: SavedOutput) => (!p.list.known || p.devices.some((d) => d.id === o.id)) && !(p.headsetAway && nameOf(o).includes(p.headsetAway));
   const doubled = p.spatialTwice.map((id) => (p.devices.find((d) => d.id === id)?.name ?? "").replace(/ \(.*\)$/, ""));
   const available = p.devices.filter((d) => d.id !== virtual && !chosen.has(d.id) && !isVirtualDevice(d) && !isCableInput(d));
   // With switching off only the first output (or the one picked by hand) ever plays.
@@ -1247,12 +1257,12 @@ export function Devices(p: {
   return (
     <div className="page">
       <h2>Your Windows output</h2>
-      {p.detected ? (
+      {p.detected || !p.list.known ? (
         <>
           <ul className="group">
             <li className="row">
-              <span className="row-title">{p.detected.name.replace(/ \(.*\)$/, "")}</span>
-              {defaultId === undefined ? null : defaultId === p.detected.id ? (
+              <span className="row-title">{p.detected?.name.replace(/ \(.*\)$/, "") ?? "FreeSeries"}</span>
+              {!p.detected ? p.list.late && <span className="row-detail">{NO_LIST}</span> : defaultId === undefined ? null : defaultId === p.detected.id ? (
                 <span className="badge">Default</span>
               ) : p.status.state === "stopped" ? (
                 // Stopped, Windows plays straight to the user's own output. Start takes the default back only if
@@ -1260,7 +1270,7 @@ export function Devices(p: {
                 <span className="row-detail">Not in use while audio is stopped</span>
               ) : (
                 <>
-                  <span className="row-detail">Not your default yet</span>
+                  <span className="row-detail">Not your default</span>
                   <button className="link" onClick={p.setup.openSoundSettings}>
                     Open Sound settings
                   </button>
@@ -1333,7 +1343,9 @@ export function Devices(p: {
         {p.outputs.length === 0
           ? "Add the headphones and speakers you use."
           : p.autoSwitch
-            ? "In your order of preference: audio plays on the highest one that is online and moves when that changes."
+            ? pinned
+              ? `You picked ${nameOf(p.outputs.find((o) => o.id === pinned)!)}, so it plays whenever it is online, whatever the order.`
+              : "In your order of preference: audio plays on the highest one that is online and moves when that changes."
             : `Only ${nameOf(p.outputs.find((o) => o.id === first)!)} plays. It never switches by itself.`}
       </p>
       <div className="actions actions-tight">
@@ -1349,7 +1361,7 @@ export function Devices(p: {
         <button className="button button-quiet" onClick={p.onRefresh}>
           Refresh devices
         </button>
-        {p.problem && <span className="hint">{p.problem}</span>}
+        {(p.problem || (p.list.known && p.list.late)) && <span className="hint">{p.problem ?? NO_LIST}</span>}
       </div>
       {doubled.length > 0 && (
         <p className="notice">
@@ -1434,8 +1446,8 @@ export function Devices(p: {
   );
 }
 
-export function Log(p: { entries: (LogEntry & { time: string })[]; onOpenFolder(): void; onBack(): void }) {
-  const problems = p.entries.filter((e) => e.level !== "info").length;
+export function Log(p: { entries: (LogEntry & { time: string })[]; /** Since the start, the ones no longer listed too. */ problems: number; onOpenFolder(): void; onBack(): void }) {
+  const { problems } = p;
   return (
     <div className="page page-wide">
       <div className="actions actions-top">
@@ -1752,7 +1764,7 @@ export function Settings(p: {
       <h2>Audio device</h2>
       <ul className="group">
         <li className="row">
-          <span className="row-title">Install or repair the FreeSeries audio device</span>
+          <span className="row-title">The FreeSeries audio device</span>
           <button className="button" onClick={p.onSetup}>
             Open setup
           </button>
@@ -1808,8 +1820,13 @@ export function Settings(p: {
 export function Setup(p: {
   setup: SetupApi;
   startup: StartupApi;
+  /** It has been through here before, so "Start with Windows" shows what it is set to. */
+  again: boolean;
   detected: Device | undefined;
   devices: Device[];
+  list: ListState;
+  /** Why nothing plays although Start was pressed, and what to do. Null: nothing is wrong. */
+  problem: string | null;
   /** FxSound itself is on this PC. */
   fxSound: boolean;
   /** What the engine plays on, or is about to. Null: not started. */
@@ -1833,12 +1850,14 @@ export function Setup(p: {
   const { starting, windowsDefault: defaultId } = p;
   const [picked, setPicked] = useState<string>();
   const [withWindows, setWithWindows] = useState(true);
+  useEffect(() => void (p.again && p.startup.startsWithWindows().then(setWithWindows, () => {})), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Headphones get plugged in, and the default can change, while this page is open.
   useEffect(() => watch(1500, () => (p.onRefresh(), p.setup.defaultOutput()), p.onWindowsDefault), [p.setup]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const installed = p.detected !== undefined;
   const isDefault = installed && defaultId === p.detected!.id;
+  const past = p.playing && p.list.known && !isDefault && !starting;
   const outputs = p.devices.filter((d) => !isVirtualDevice(d) && !isCable(d));
   // What Windows plays on now is what they are listening to. Kept from before we became the default.
   const wasDefault = useRef<string>(undefined);
@@ -1849,7 +1868,7 @@ export function Setup(p: {
     if (!choice) return;
     p.onError(null);
     p.onStart(choice);
-    if (withWindows) p.startup.setStartsWithWindows(true).catch((e) => p.onError(`Couldn't switch on “Start with Windows”: ${e}`));
+    if (withWindows || p.again) p.startup.setStartsWithWindows(withWindows).catch((e) => p.onError(`Couldn't change “Start with Windows”: ${e}`));
   };
 
   const step = (done: boolean, title: string, body: React.ReactNode) => (
@@ -1879,6 +1898,8 @@ export function Setup(p: {
             <p className="hint">Your apps play into it, and FreeSeries passes the sound on with your EQ. The driver is signed by Microsoft. Windows asks for permission once.</p>
             {installed ? (
               <p className="step-state">Installed as {p.detected!.name}</p>
+            ) : !p.list.known ? (
+              <p className="step-state">{p.list.late && NO_LIST}</p>
             ) : (
               <button className="button button-primary" onClick={p.onInstall} disabled={p.installing}>
                 {p.installing ? "Waiting for Windows…" : "Install"}
@@ -1889,10 +1910,10 @@ export function Setup(p: {
         {step(
           p.playing && isDefault,
           "Choose what you listen on",
-          !p.listening ? (
+          !p.listening || p.problem ? (
             <>
               {outputs.length === 0 ? (
-                <p className="hint">Windows doesn't see any headphones or speakers. Plug some in and they show up here.</p>
+                p.list.known && <p className="hint">Windows doesn't see any headphones or speakers. Plug some in and they show up here.</p>
               ) : (
                 <fieldset className="choices" disabled={!installed}>
                   <legend className="visually-hidden">Output</legend>
@@ -1916,9 +1937,9 @@ export function Setup(p: {
           ) : (
             <>
               <p className="step-state">
-                {!p.playing ? `Starting on ${p.listening}…` : isDefault || starting ? `Playing on ${p.listening}` : `Playing on ${p.listening}, but Windows plays past FreeSeries`}
+                {!p.playing ? `Starting on ${p.listening}…` : past ? `Playing on ${p.listening}, but Windows plays past FreeSeries` : `Playing on ${p.listening}`}
               </p>
-              {p.playing && !isDefault && !starting ? (
+              {past ? (
                 <button className="button button-primary" onClick={p.onMakeDefault}>
                   Send Windows' sound through FreeSeries
                 </button>
@@ -1931,7 +1952,7 @@ export function Setup(p: {
           ),
         )}
       </ol>
-      {p.error && <p className="notice">{p.error}</p>}
+      {(p.error || p.problem) && <p className="notice" role="status">{p.error ?? p.problem}</p>}
     </div>
   );
 }
@@ -2053,6 +2074,8 @@ function BalanceWith(p: { channels: { key: string; label: string }[]; value: str
 /** The mixing console: a strip per channel with its EQ, its apps, a fader and a live meter. */
 export function Mixer(p: {
   apps: AppsApi;
+  /** The list of outputs, with the channels in it. */
+  list: ListState;
   levels(): Promise<Record<string, number>>;
   channels: Strip[];
   output: { id: string; name: string; correction: NamedPreset | null; playing: boolean } | undefined;
@@ -2086,6 +2109,12 @@ export function Mixer(p: {
   spatialTwice: boolean | undefined;
   /** Open the output's headphone correction in Devices. */
   onOutput(): void;
+  /** The channel each app is remembered on, by name. */
+  assignments: Record<string, string>;
+  /** Start was pressed. Stopped, nobody passes a channel's device on, so no app may be sent there. */
+  running: boolean;
+  /** Windows plays past FreeSeries. Null: it doesn't, or that has been read and closed. */
+  past: { fix(): void; close(): void } | null;
   /** The user moved an app: remembered, so it can be put back after FreeSeries was closed. */
   onAssign(app: string, key: string): void;
   /** What is being installed, for the Mixer or in setup. One at a time. */
@@ -2106,7 +2135,7 @@ export function Mixer(p: {
   useEffect(() => {
     if (follow.current) document.querySelector<HTMLElement>(`.app[data-app="${CSS.escape(follow.current)}"]`)?.focus();
     follow.current = null;
-  }, [apps]);
+  }, [apps, p.assignments]);
 
   // A move shows at once. Until Windows has done the last one, a list still has the app where it was.
   const moves = useRef({ asked: 0, done: 0, queue: Promise.resolve() });
@@ -2136,6 +2165,16 @@ export function Mixer(p: {
       }
     });
   }, [p.levels, playing]);
+  // Until audio plays, and the apps have been put back where they belong just after, a strip has the apps remembered on it.
+  const live = p.running && playing;
+  const [placed, setPlaced] = useState(live);
+  useEffect(() => {
+    if (!live) return setPlaced(false);
+    let on = true;
+    const look = setTimeout(() => refresh().then(() => on && setPlaced(true)), 1500);
+    return () => ((on = false), clearTimeout(look));
+  }, [live]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pinsCount = live && placed;
   const meter = (key: string) => (
     <>
       <span className="meter-scale" aria-hidden="true">
@@ -2156,7 +2195,7 @@ export function Mixer(p: {
   if (p.channels.length === 0) {
     return (
       <div className="page">
-        <p className="hint">The mixer shows up once the FreeSeries audio device is installed.</p>
+        <p className="hint">{p.list.known ? "The mixer shows up once the FreeSeries audio device is installed." : p.list.late && NO_LIST}</p>
       </div>
     );
   }
@@ -2164,13 +2203,11 @@ export function Mixer(p: {
   // Discord, browsers and games are several processes each: the user thinks in apps, so they move together.
   const names = [...new Set(apps.map((a) => a.name))];
   const main = p.channels[0];
-  const stripOf = (name: string) => {
-    const pinned = apps.find((a) => a.name === name && a.device)?.device;
-    return p.channels.find((c) => c.deviceId === pinned) ?? main; // unpinned, or pinned elsewhere: it plays with everything else
-  };
+  const stripOf = (name: string) => channelOfApp(name, apps, p.channels, p.assignments[name], pinsCount);
   const move = (name: string, to: Strip) => {
     setError(undefined);
     p.onAssign(name, to.key);
+    if (!p.running) return; // Start puts it there
     // The main channel is the Windows default device: moving an app there means un-pinning it.
     const device = to === main ? null : to.deviceId;
     const mine = apps.filter((a) => a.name === name);
@@ -2188,6 +2225,8 @@ export function Mixer(p: {
     ? { text: error, close: () => setError(undefined) }
     : p.setupError
       ? { text: p.setupError, close: p.onSetupSeen }
+      : p.past
+        ? { text: "Windows plays past FreeSeries, so your EQ and volumes aren't heard.", close: p.past.close, fix: p.past.fix }
       : listError === "shown"
         ? { text: "Windows doesn't say which apps are playing, so this list may be old. FreeSeries keeps asking.", close: () => setListError("closed") }
         : p.spatialProblem
@@ -2246,7 +2285,7 @@ export function Mixer(p: {
 
               <ul className="strip-apps">
                 {mine.map((name) => {
-                  const stray = straysInto(name, apps, p.channels, strip);
+                  const stray = pinsCount ? straysInto(name, apps, p.channels, strip) : undefined;
                   const loads = [p.appPresets[name], p.appSpatial[name] && spatialLabel(p.appSpatial[name])].filter(Boolean).join(", ");
                   return (
                   <li
@@ -2393,6 +2432,12 @@ export function Mixer(p: {
         <p className="notice notice-float" role="alert">
           <span>
             {problem.text}
+            {"\u2002 " /* room before the button, and none in front of it on a line of its own */}
+            {problem.fix && (
+              <button className="link" onClick={problem.fix}>
+                Send Windows' sound through FreeSeries
+              </button>
+            )}
             {problem.spatial && (
               <button className="link" onClick={p.setup.openSoundSettings}>
                 Open Sound settings
@@ -2610,8 +2655,11 @@ function MicMeter(p: { level(): Promise<number>; running: boolean; /** What it s
 /** Where the voice goes: a real microphone, background noise removed, into VB-CABLE, which apps see as a microphone. */
 export function Mic(p: {
   mics: Device[];
-  /** VB-CABLE's input, when the cable is installed. */
-  cable: Device | undefined;
+  /** VB-CABLE is there, or was when the mic was switched on. */
+  cable: boolean;
+  /** The list the cable is in, and the one of the microphones. */
+  cableList: ListState;
+  list: ListState;
   mic: SavedMic;
   /** The one the mic path uses, or would: first in the list that is there. */
   inUse: string | null;
@@ -2634,10 +2682,18 @@ export function Mic(p: {
   const [checked, setChecked] = useState(false);
   const mics = p.mics.filter((d) => !isCable(d)); // the cable's own output is what apps listen to, not a mic to clean
   const nameOf = (m: { id: string; name: string }) => mics.find((d) => d.id === m.id)?.name ?? m.name;
-  const online = (m: { id: string; name: string }) => mics.some((d) => d.id === m.id) && !(p.headsetAway && nameOf(m).includes(p.headsetAway));
+  const online = (m: { id: string; name: string }) => (!p.list.known || mics.some((d) => d.id === m.id)) && !(p.headsetAway && nameOf(m).includes(p.headsetAway));
   const available = mics.filter((d) => !p.mic.list.some((m) => m.id === d.id));
   const running = p.mic.on && p.status.running && !p.status.error;
 
+  if (!p.cable && !p.cableList.known) {
+    return (
+      <div className="page">
+        <h2>Virtual microphone</h2>
+        <p className="hint">{p.cableList.late && NO_LIST}</p>
+      </div>
+    );
+  }
   if (!p.cable) {
     return (
       <div className="page">
@@ -2654,7 +2710,7 @@ export function Mic(p: {
             Check again
           </button>
         </div>
-        <p className="hint hint-below" role="status">{checked ? "Not there yet. After installing it, Windows has to restart before it shows up." : "Install it, restart Windows, then come back here."}</p>
+        <p className="hint hint-below" role="status">{p.cableList.late ? NO_LIST : checked ? "Not there yet. After installing it, Windows has to restart before it shows up." : "Install it, restart Windows, then come back here."}</p>
       </div>
     );
   }

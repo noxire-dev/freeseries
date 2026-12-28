@@ -24,6 +24,8 @@ Preconditions: fresh profile.
 - `journeys start-plays-on`: reloading while audio runs never tells the engine to stop, and Stop still does.
 - `journeys stuck-only none-on`: the only output won't open, and none is on: the rail, Devices, no error codes, nothing moves.
 - `journeys hidden-polls`: Setup and Devices don't ask Windows anything while hidden.
+- `journeys setup-again`: setup a second time shows, and keeps, what "Start with Windows" is set to.
+- `journeys picker-once picked-says`: the headphone search opens only when asked for, and an output picked by hand is said to overrule the order.
 
 ## Gotchas
 

@@ -27,8 +27,11 @@ fn schtasks(args: &[&str]) -> Result<std::process::Output, String> {
 }
 
 impl Autostart for TaskScheduler {
+    /// A task that is switched off, or that starts some other copy, starts nothing: that is not "on".
     fn is_enabled(&self) -> Result<bool, String> {
-        Ok(schtasks(&["/Query", "/TN", self.task])?.status.success())
+        let out = schtasks(&["/Query", "/TN", self.task, "/XML"])?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        Ok(out.status.success() && starts(&String::from_utf8_lossy(&out.stdout), &exe.to_string_lossy()))
     }
 
     fn set_enabled(&self, enabled: bool) -> Result<(), String> {
@@ -44,7 +47,8 @@ impl Autostart for TaskScheduler {
             let _ = std::fs::remove_file(&file);
             out?
         } else {
-            if !self.is_enabled()? {
+            // Any task of that name goes, also one that `is_enabled` calls off.
+            if !schtasks(&["/Query", "/TN", self.task])?.status.success() {
                 return Ok(());
             }
             schtasks(&["/Delete", "/TN", self.task, "/F"])?
@@ -59,6 +63,20 @@ impl Autostart for TaskScheduler {
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Whether the task in `xml`, as schtasks prints it, starts `exe`. Task Scheduler leaves `Enabled` out while it is true;
+/// false on the task or on its trigger means that nothing happens at logon.
+/// schtasks prints in the console's code page and loses letters that aren't in it, so of a path with such letters only
+/// the part before the first one and the part after the last one are compared.
+fn starts(xml: &str, exe: &str) -> bool {
+    let Some(command) = xml.split_once("<Command>").and_then(|(_, rest)| rest.split_once("</Command>")).map(|(command, _)| command) else { return false };
+    let (command, exe) = (command.trim().to_ascii_lowercase(), escape(exe).to_ascii_lowercase());
+    let same = match (exe.find(|c: char| !c.is_ascii()), exe.rfind(|c: char| !c.is_ascii())) {
+        (Some(first), Some(last)) => command.starts_with(&exe[..first]) && command.ends_with(exe[last..].trim_start_matches(|c: char| !c.is_ascii())),
+        _ => command == exe,
+    };
+    same && !xml.contains("<Enabled>false</Enabled>")
 }
 
 /// Task Scheduler's defaults are wrong for an audio engine, so each one is set on purpose:
@@ -102,6 +120,26 @@ mod tests {
         assert!(xml.contains(r"<Command>C:\Users\R&amp;D &lt;me&gt;\freeseries-app.exe</Command>"));
         assert!(xml.contains("<Arguments>--minimized</Arguments>"));
         assert!(xml.contains(r"<UserId>PC\R&amp;D</UserId>"));
+    }
+
+    #[test]
+    fn only_a_task_that_starts_this_app_counts_as_on() {
+        let exe = r"C:\Users\R&D\AppData\Local\FreeSeries\freeseries-app.exe";
+        let on = task_xml(exe, "--minimized", r"PC\me");
+        assert!(starts(&on, exe));
+        assert!(starts(&on, &exe.replace("FreeSeries", "freeseries")), "Windows paths ignore case");
+        assert!(!starts(&on, r"D:\FreeSeries\freeseries-app.exe"), "the app was moved");
+        assert!(!starts(&on.replace("<Settings>", "<Settings><Enabled>false</Enabled>"), exe), "the task is disabled");
+        assert!(!starts(&on.replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>"), exe), "its trigger is disabled");
+        assert!(!starts("", exe));
+
+        // What schtasks makes of letters its code page doesn't have.
+        let exe = "C:\\Users\\\u{11f}\u{4e2d}x\u{15f}\\FreeSeries\\freeseries-app.exe";
+        for printed in ["??x?", "\u{fffd}\u{fffd}\\x\u{fffd}"] {
+            let xml = task_xml(&format!("C:\\Users\\{printed}\\FreeSeries\\freeseries-app.exe"), "", "me");
+            assert!(starts(&xml, exe), "{xml}");
+            assert!(!starts(&xml, &exe.replace("FreeSeries", "Elsewhere")));
+        }
     }
 
     /// Touches the real Task Scheduler: `cargo test -- --ignored`. Needs no admin rights.

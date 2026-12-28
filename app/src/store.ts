@@ -49,6 +49,8 @@ export interface SavedMic {
   eq: Preset;
   /** Play the voice back on the output in use. */
   monitor: boolean;
+  /** The id of VB-CABLE's input when it was last listed: the voice goes on into it when a list leaves it out. */
+  cable?: string;
 }
 
 /** A channel: its mixer settings and its sound, the curve the editor edits. Volume is the slider position, 0 to 1. */
@@ -245,6 +247,20 @@ export function keepUnsaved(library: NamedPreset[], channel: SavedChannel, why: 
   let name = `${base} (${why})`;
   for (let i = 2; library.some((n) => n.name === name); i++) name = `${base} (${why} ${i})`;
   return [...library, { name, preset: channel.preset }];
+}
+
+/**
+ * Everything that plays a preset, after a new curve was saved under its name: the channels that have it unedited, and
+ * the sounds that come back when an app closes or the output changes. An agent's curve is its own, whatever its name.
+ */
+export function renewPreset<S extends Pick<Saved, "channels" | "held" | "outputHeld">>({ channels, held, outputHeld }: S, name: string, preset: Preset): Pick<Saved, "channels" | "held" | "outputHeld"> {
+  const renew = <T extends UndoStep["sound"]>(sound: T): T => (sound.presetName === name && !sound.agent ? { ...sound, preset } : sound);
+  const each = <A,>(all: Record<string, A>, change: (one: A) => A) => Object.fromEntries(Object.entries(all).map(([key, one]) => [key, change(one)]));
+  return {
+    channels: each(channels, renew),
+    held: each(held, (stack) => stack.map((hold) => ({ ...hold, before: renew(hold.before) }))),
+    outputHeld: each(outputHeld, (hold) => ({ ...hold, before: renew(hold.before) })),
+  };
 }
 
 const baseName = (presetName: string) => presetName.replace(/ \(edited\)$/, "");

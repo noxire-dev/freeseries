@@ -62,7 +62,7 @@ const CHECKS: Record<keyof Kept, Check> = {
   display: yes,
   screen: (v) => isObject(v) && Object.entries(EMPTY.screen).every(([key, now]) => typeof v[key] === typeof now),
   headsetSettings: each(number(-1000, 1000)),
-  mic: shape({ list: list(shape({ id: text, name: text })), chosen: orNull(text), autoSwitch: yes, on: yes, strength: number(0, 1), volumeDb: number(-12, 12), evenOut: number(0, 1), eq: preset, monitor: yes }),
+  mic: shape({ list: list(shape({ id: text, name: text })), chosen: orNull(text), autoSwitch: yes, on: yes, strength: number(0, 1), volumeDb: number(-12, 12), evenOut: number(0, 1), eq: preset, monitor: yes, cable: maybe(text) }),
 };
 
 /**
@@ -83,7 +83,7 @@ export function importSettings(file: string, now: Saved): Saved {
   if (!read || bad) throw Object.assign(new Error("That file is damaged. Nothing was changed. Try another copy of it."), { part: bad?.[0] });
   const kept = Object.fromEntries(Object.keys(CHECKS).map((key) => [key, read[key as keyof Kept]])) as unknown as Kept;
   const { source, agent, agentToken, channelDevices } = now;
-  return { ...kept, source, agent, agentToken, channelDevices, held: {}, outputHeld: {}, heldSpatial: {}, running: now.running && kept.outputs.length > 0, mic: { ...kept.mic, on: now.mic.on && kept.mic.list.length > 0 } };
+  return { ...kept, source, agent, agentToken, channelDevices, held: {}, outputHeld: {}, heldSpatial: {}, running: now.running && kept.outputs.length > 0, mic: { ...kept.mic, cable: now.mic.cable, on: now.mic.on && kept.mic.list.length > 0 } };
 }
 
 /** A file from an older version is brought up to date like stored settings are. Null: it isn't even that. */

@@ -78,7 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some(n) => Some(device_id(&devices, n)?),
             None => None,
         };
-        let session = freeseries::mic::start(&from, &into, monitor.as_deref(), settings.clone(), Box::new(|| log::error!("the mic path stopped")))?;
+        let session = freeseries::mic::start(&from, &into, monitor.as_deref(), settings.clone(), Box::new(|e| log::error!("the mic path stopped: {e}")))?;
         let seconds: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(30);
         for _ in 0..seconds {
             std::thread::sleep(Duration::from_secs(1));

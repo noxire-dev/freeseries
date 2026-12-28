@@ -1787,7 +1787,8 @@ select.cell {
   margin-bottom: 12px;
 }
 
-.step .notice {
+.step .notice,
+.steps + .notice {
   margin-top: 12px;
 }
 
@@ -2002,10 +2003,6 @@ select.cell {
   align-items: start;
   background: #241d10;
   box-shadow: 0 12px 32px rgb(0 0 0 / 0.55);
-}
-
-.notice-float .link {
-  margin-left: 10px;
 }
 
 .strip-twice {

@@ -4,12 +4,20 @@
 //! listening on; when the engine comes back, so does the default. "Goes away" has three shapes:
 //! the user stops or quits (we do it on the way out), and the process dying without a say (a
 //! crash, End task). For that one a second copy of our exe sits and waits for the first to exit:
-//! `--watchdog <pid> <state file>`. It shares nothing with the app but the state file.
+//! `--watchdog <pid> <state file>`. It shares nothing with the app but the state file, and a lock beside it that says
+//! whether a FreeSeries is running.
 
 use freeseries::default_output::{hand_back, refuge, take_all_back, take_back, DefaultOutput, Role, ROLES};
-use std::path::PathBuf;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const WATCHDOG: &str = "--watchdog";
+
+/// How often moving the Windows default is tried again while it isn't finished, and how often anyone looks whether it is
+/// still where it belongs: each try lists every device three times, and one that Windows refuses is a line in the log.
+pub const RETRY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Saved {
@@ -18,6 +26,9 @@ pub struct Saved {
     /// The roles we moved away from our device, and where to, so they can be taken back.
     pub moved: Vec<Role>,
     pub moved_to: Option<String>,
+    /// The roles Windows refused to give back to us, and what they pointed at then.
+    #[serde(default)]
+    pub refused: Vec<(Role, String)>,
 }
 
 pub trait Store {
@@ -29,10 +40,23 @@ pub struct FileStore(pub PathBuf);
 
 impl Store for FileStore {
     fn load(&self) -> Saved {
-        std::fs::read_to_string(&self.0).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        let text = match std::fs::read_to_string(&self.0) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Saved::default(),
+            text => text.map_err(|e| e.to_string()),
+        };
+        text.and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string())).unwrap_or_else(|e| {
+            // Something played once, or there would be no file. No device has this name, so `refuge` takes the first there is.
+            log::warn!("the note about the Windows default can't be read: {e}");
+            Saved { fallback: Some(String::new()), ..Saved::default() }
+        })
     }
+    /// Beside it first, and down to the disk, so that a PC that dies in the middle leaves the old one whole.
     fn save(&self, saved: &Saved) {
-        if let Err(e) = std::fs::write(&self.0, serde_json::to_string(saved).unwrap_or_default()) {
+        use std::io::Write;
+        let new = self.0.with_extension("new");
+        let text = serde_json::to_string(saved).unwrap_or_default();
+        let written = File::create(&new).and_then(|mut file| file.write_all(text.as_bytes()).and_then(|_| file.sync_all()));
+        if let Err(e) = written.and_then(|_| std::fs::rename(&new, &self.0)) {
             log::warn!("couldn't remember where the Windows default belongs: {e}");
         }
     }
@@ -51,6 +75,10 @@ impl<D: DefaultOutput, S: Store> Handback<D, S> {
         // It plays somewhere, so a list with nothing on it failed, and doesn't say that `moved_to` is gone.
         if let (Some(main), Some(moved_to), false) = (main, saved.moved_to.clone(), others.is_empty()) {
             let still_there = others.contains(&moved_to);
+            // Moved since Windows refused it, off a device that is still there: somebody chose that.
+            let refused = std::mem::take(&mut saved.refused);
+            let theirs = |role: Role| refused.iter().any(|(r, was)| *r == role && others.contains(was) && self.defaults.get(role).as_ref() != Some(was));
+            saved.moved.retain(|&role| !theirs(role));
             let back = if still_there { take_back(&self.defaults, &saved.moved, &moved_to, main) } else { take_all_back(&self.defaults, &saved.moved, main) };
             if !back.is_empty() {
                 log::info!("Windows plays into FreeSeries again ({back:?})");
@@ -60,6 +88,7 @@ impl<D: DefaultOutput, S: Store> Handback<D, S> {
                 let now = self.defaults.get(role);
                 !back.contains(&role) && if still_there { now.as_ref() == Some(&moved_to) } else { now.as_deref() != Some(main) }
             });
+            saved.refused = saved.moved.iter().filter_map(|&role| Some((role, self.defaults.get(role)?))).collect();
             if saved.moved.is_empty() {
                 saved.moved_to = None;
             }
@@ -78,6 +107,7 @@ impl<D: DefaultOutput, S: Store> Handback<D, S> {
         let moved = hand_back(&self.defaults, ours, &fallback);
         if !moved.is_empty() {
             log::info!("the engine is away: Windows plays straight to the output again ({moved:?})");
+            saved.refused.retain(|(role, _)| !moved.contains(role));
             saved.moved.extend(moved.into_iter().filter(|r| !saved.moved.contains(r)).collect::<Vec<_>>());
             saved.moved_to = Some(fallback);
             self.store.save(&saved);
@@ -86,41 +116,126 @@ impl<D: DefaultOutput, S: Store> Handback<D, S> {
     }
 }
 
+/// Only one hand-back or take-back at a time, and none by `follow_engine` once the app is leaving: each reads the file,
+/// moves the default and writes the file, and one in between would be forgotten.
+#[derive(Default)]
+pub struct Turn(Mutex<bool>);
+
+impl Turn {
+    /// `None`: the app is leaving, and it wasn't done.
+    pub fn unless_leaving<T>(&self, act: impl FnOnce() -> T) -> Option<T> {
+        let leaving = self.0.lock().unwrap();
+        (!*leaving).then(act)
+    }
+
+    /// Waits for the one that is at it.
+    pub fn leave(&self) {
+        *self.0.lock().unwrap() = true;
+    }
+}
+
+/// When `follow_engine` has something to do about the default.
+pub struct Upkeep {
+    done: bool,
+    looked: Instant,
+    /// The defaults as the last hand-back left them.
+    left: [Option<String>; 3],
+}
+
+impl Upkeep {
+    /// Not done: nobody handed back if the PC went down while we played.
+    pub fn start(now: Instant) -> Upkeep {
+        Upkeep { done: false, looked: now, left: Default::default() }
+    }
+
+    /// `moved`: the engine went away or came back, or plays elsewhere. While it is `away`, Windows may still pick one of
+    /// our devices by itself, when the one we handed it to is unplugged. While it plays, a default that moves stays moved.
+    pub fn due(&mut self, moved: bool, away: bool, defaults: &impl DefaultOutput, now: Instant) -> bool {
+        if moved {
+            return true;
+        }
+        if now.duration_since(self.looked) < RETRY {
+            return false;
+        }
+        self.looked = now;
+        !self.done || (away && ROLES.map(|role| defaults.get(role)) != self.left)
+    }
+
+    pub fn did(&mut self, done: bool, defaults: &impl DefaultOutput, now: Instant) {
+        *self = Upkeep { done, looked: now, left: ROLES.map(|role| defaults.get(role)) };
+    }
+
+    pub fn done(&self) -> bool {
+        self.done
+    }
+}
+
+/// The lock that says a FreeSeries is running, beside the state file. Windows lets go of it when its process ends.
+pub fn lock_file(state_file: &Path) -> PathBuf {
+    state_file.with_extension("lock")
+}
+
+/// Takes that lock for the app; it is held until the result is dropped. A watchdog in the middle of a try has it for a
+/// moment, so it is waited for, but not for ever.
+pub fn claim(lock: &Path, patience: Duration) -> Result<File, String> {
+    let file = OpenOptions::new().write(true).create(true).truncate(false).open(lock).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if start.elapsed() < patience => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+/// For the watchdog of an app that is gone and left Windows playing into nothing, with nothing else to play on: goes on
+/// until `hand_back` is done, a FreeSeries runs again, or our files are gone (uninstalled). It has the lock during a try,
+/// so it never takes the default from an app that is just starting.
+pub fn keep_trying(lock: &Path, pause: Duration, mut hand_back: impl FnMut() -> bool) {
+    loop {
+        std::thread::sleep(pause);
+        let Ok(file) = OpenOptions::new().write(true).open(lock) else { return };
+        if file.try_lock().is_err() || hand_back() {
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
     use std::collections::HashMap;
 
     /// Role to device. A role listed under "refuses" can't be set.
-    struct Windows(RefCell<HashMap<String, String>>);
+    struct Windows(Mutex<HashMap<String, String>>);
     impl DefaultOutput for &Windows {
         fn get(&self, role: Role) -> Option<String> {
-            self.0.borrow().get(&format!("{role:?}")).cloned()
+            self.0.lock().unwrap().get(&format!("{role:?}")).cloned()
         }
         fn set(&self, role: Role, device: &str) -> Result<(), String> {
             let role = format!("{role:?}");
-            if self.0.borrow().get("refuses") == Some(&role) {
+            if self.0.lock().unwrap().get("refuses") == Some(&role) {
                 return Err("refused".into());
             }
-            self.0.borrow_mut().insert(role, device.into());
+            self.0.lock().unwrap().insert(role, device.into());
             Ok(())
         }
     }
     #[derive(Default)]
-    struct Memory(RefCell<Saved>);
+    struct Memory(Mutex<Saved>);
     impl Store for &Memory {
         fn load(&self) -> Saved {
-            self.0.borrow().clone()
+            self.0.lock().unwrap().clone()
         }
         fn save(&self, saved: &Saved) {
-            *self.0.borrow_mut() = saved.clone();
+            *self.0.lock().unwrap() = saved.clone();
         }
     }
 
     #[test]
     fn the_default_follows_the_engine_even_across_a_crash() {
-        let windows = Windows(RefCell::new(HashMap::from([("Console".into(), "virtual".into()), ("Multimedia".into(), "virtual".into()), ("Communications".into(), "virtual".into())])));
+        let windows = Windows(Mutex::new(HashMap::from([("Console".into(), "virtual".into()), ("Multimedia".into(), "virtual".into()), ("Communications".into(), "virtual".into())])));
         let memory = Memory::default();
         let ours = ["virtual".to_string()];
         let others = ["headset".to_string(), "monitor".to_string()];
@@ -140,12 +255,12 @@ mod tests {
         let again = Handback { defaults: &windows, store: &memory };
         again.running("monitor", Some("virtual"), &others);
         assert_eq!((&windows).get(Role::Console).as_deref(), Some("virtual"));
-        assert_eq!(memory.0.borrow().clone(), Saved { fallback: Some("monitor".into()), moved: vec![], moved_to: None });
+        assert_eq!(memory.0.lock().unwrap().clone(), Saved { fallback: Some("monitor".into()), ..Saved::default() });
     }
 
     #[test]
     fn a_headset_that_went_away_leaves_neither_silence_nor_a_forgotten_default() {
-        let windows = Windows(RefCell::new(HashMap::from([("Console".into(), "virtual".into()), ("Multimedia".into(), "virtual".into()), ("Communications".into(), "virtual".into())])));
+        let windows = Windows(Mutex::new(HashMap::from([("Console".into(), "virtual".into()), ("Multimedia".into(), "virtual".into()), ("Communications".into(), "virtual".into())])));
         let memory = Memory::default();
         let app = Handback { defaults: &windows, store: &memory };
         let (ours, speakers) = (["virtual".to_string()], ["speakers".to_string()]);
@@ -167,7 +282,7 @@ mod tests {
     }
 
     fn all_on(device: &str) -> Windows {
-        Windows(RefCell::new(freeseries::default_output::ROLES.map(|r| (format!("{r:?}"), device.to_string())).into()))
+        Windows(Mutex::new(freeseries::default_output::ROLES.map(|r| (format!("{r:?}"), device.to_string())).into()))
     }
 
     #[test]
@@ -216,7 +331,7 @@ mod tests {
         let (windows, memory) = (all_on("virtual"), Memory::default());
         let app = Handback { defaults: &windows, store: &memory };
         let (ours, others) = (["virtual".to_string()], ["headset".to_string()]);
-        let refuse = |on: bool| drop(if on { windows.0.borrow_mut().insert("refuses".into(), "Communications".into()) } else { windows.0.borrow_mut().remove("refuses") });
+        let refuse = |on: bool| drop(if on { windows.0.lock().unwrap().insert("refuses".into(), "Communications".into()) } else { windows.0.lock().unwrap().remove("refuses") });
         let calls = || (&windows).get(Role::Communications);
 
         app.running("headset", Some("virtual"), &others);
@@ -228,11 +343,11 @@ mod tests {
 
         refuse(true);
         assert!(!app.running("headset", Some("virtual"), &others));
-        assert_eq!(memory.0.borrow().moved, [Role::Communications]);
+        assert_eq!(memory.0.lock().unwrap().moved, [Role::Communications]);
         refuse(false);
         assert!(app.running("headset", Some("virtual"), &others));
         assert_eq!(calls().as_deref(), Some("virtual"));
-        assert_eq!(memory.0.borrow().moved_to, None);
+        assert_eq!(memory.0.lock().unwrap().moved_to, None);
 
         // The same, and the user picks another device for calls before we get there: that stays.
         app.away(&ours, &others);
@@ -242,5 +357,170 @@ mod tests {
         (&windows).set(Role::Communications, "monitor").unwrap();
         assert!(app.running("headset", Some("virtual"), &others));
         assert_eq!(calls().as_deref(), Some("monitor"));
+    }
+
+    fn ours() -> [String; 1] { ["virtual".to_string()] } // used by all four
+
+    #[test]
+    fn after_a_power_cut_with_no_output_on_windows_gets_its_default_back() {
+        let (windows, memory) = (all_on("virtual"), Memory::default());
+        memory.0.lock().unwrap().fallback = Some("headset".into()); // it played; then the power went, so nobody handed back
+        let app = Handback { defaults: &windows, store: &memory };
+        let start = Instant::now();
+        let mut upkeep = Upkeep::start(start);
+        // Stopped, or Reconnecting and never Running since the start.
+        let mut tries = 0;
+        for second in 0..3600 {
+            let now = start + Duration::from_secs(second);
+            if upkeep.due(false, true, &&windows, now) {
+                tries += 1;
+                let done = app.away(&ours(), &["speakers".into()]);
+                upkeep.did(done, &&windows, now);
+            }
+        }
+        assert_eq!(tries, 1, "listing the devices every few seconds for nothing");
+        assert_eq!((&windows).get(Role::Console).as_deref(), Some("speakers"), "an hour later");
+    }
+
+    #[test]
+    fn quit_while_the_default_is_being_seen_to_keeps_what_is_owed() {
+        /// `let_go` on the main thread, right after `follow_engine`'s thread has read the file.
+        struct Quit<'a>(&'a Memory, std::sync::mpsc::Sender<()>);
+        impl Store for Quit<'_> {
+            fn load(&self) -> Saved {
+                let read = self.0.load();
+                self.1.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(50)); // all the time it needs, if it doesn't wait for us
+                read
+            }
+            fn save(&self, saved: &Saved) {
+                self.0.save(saved)
+            }
+        }
+        let (windows, memory, turn) = (all_on("virtual"), Memory::default(), Turn::default());
+        let others = ["headset".to_string(), "monitor".to_string()];
+        Handback { defaults: &windows, store: &memory }.running("headset", Some("virtual"), &others);
+        let (read, quit) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let (turn, windows, memory, others) = (&turn, &windows, &memory, &others);
+            s.spawn(move || {
+                quit.recv().unwrap();
+                turn.leave();
+                Handback { defaults: windows, store: memory }.away(&ours(), others);
+            });
+            // The audio has just moved.
+            turn.unless_leaving(|| Handback { defaults: windows, store: Quit(memory, read) }.running("monitor", Some("virtual"), others));
+        });
+        assert_eq!((&windows).get(Role::Console).as_deref(), Some("monitor"));
+        assert_eq!(turn.unless_leaving(|| ()), None, "nobody takes it back while the app is leaving");
+        Handback { defaults: &windows, store: &memory }.running("headset", Some("virtual"), &others); // the next start
+        assert_eq!((&windows).get(Role::Console).as_deref(), Some("virtual"));
+    }
+
+    #[test]
+    fn a_half_written_file_does_not_leave_windows_playing_into_nothing() {
+        let file = std::env::temp_dir().join(format!("freeseries-handback-{}.json", std::process::id()));
+        std::fs::write(&file, "{\"fallback\":\"head").unwrap();
+        let windows = all_on("virtual");
+        let done = Handback { defaults: &windows, store: FileStore(file.clone()) }.away(&ours(), &["speakers".into()]);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!((done, (&windows).get(Role::Console).as_deref()), (true, Some("speakers")));
+    }
+
+    #[test]
+    fn a_calls_device_picked_after_a_refusal_stays() {
+        let (windows, memory) = (all_on("virtual"), Memory::default());
+        let app = Handback { defaults: &windows, store: &memory };
+        app.running("headset", Some("virtual"), &["headset".into(), "monitor".into()]);
+        app.away(&ours(), &["headset".into(), "monitor".into()]);
+        let left = ["monitor".to_string(), "speakers".to_string()]; // the headset is unplugged, Windows picks the speakers
+        for role in ROLES { (&windows).set(role, "speakers").unwrap(); }
+        windows.0.lock().unwrap().insert("refuses".into(), "Communications".into());
+        assert!(!app.running("monitor", Some("virtual"), &left));
+        windows.0.lock().unwrap().remove("refuses");
+        (&windows).set(Role::Communications, "monitor").unwrap(); // the user, in Windows
+        app.running("monitor", Some("virtual"), &left); // 5 s later
+        assert_eq!((&windows).get(Role::Communications).as_deref(), Some("monitor"));
+    }
+
+    #[test]
+    fn a_default_that_falls_back_to_us_after_stop_is_handed_back_and_one_the_user_picks_stays() {
+        let (windows, memory) = (all_on("virtual"), Memory::default());
+        let app = Handback { defaults: &windows, store: &memory };
+        let mut now = Instant::now();
+        let mut upkeep = Upkeep::start(now);
+        let mut five_seconds_later = |away: bool, others: &[String]| {
+            now += RETRY;
+            let due = upkeep.due(false, away, &&windows, now);
+            if due {
+                let done = app.away(&ours(), others);
+                upkeep.did(done, &&windows, now);
+            }
+            due
+        };
+        app.running("headset", Some("virtual"), &["headset".into()]);
+        assert!(five_seconds_later(true, &["headset".into(), "speakers".into()])); // Stop
+        assert!(!five_seconds_later(true, &["headset".into(), "speakers".into()]));
+
+        ROLES.into_iter().for_each(|role| (&windows).set(role, "virtual").unwrap()); // the headset is unplugged, and this is what Windows picks
+        assert!(five_seconds_later(true, &["speakers".into()]));
+        assert_eq!((&windows).get(Role::Console).as_deref(), Some("speakers"));
+
+        ROLES.into_iter().for_each(|role| (&windows).set(role, "monitor").unwrap()); // the user, in Windows
+        five_seconds_later(true, &["speakers".into(), "monitor".into()]);
+        assert_eq!((&windows).get(Role::Console).as_deref(), Some("monitor"));
+
+        ROLES.into_iter().for_each(|role| (&windows).set(role, "speakers").unwrap());
+        assert!(!five_seconds_later(false, &["speakers".into()]), "it plays: whatever the default is, somebody may want it");
+    }
+
+    /// A folder of its own, gone afterwards.
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("freeseries-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_watchdog_goes_on_until_there_is_somewhere_to_play() {
+        let folder = Folder::new("somewhere");
+        let lock = lock_file(&folder.0.join("handback.json"));
+        drop(claim(&lock, Duration::ZERO).unwrap()); // the app ran, and is gone
+        let mut tries = 0;
+        keep_trying(&lock, Duration::from_millis(1), || {
+            tries += 1;
+            assert!(claim(&lock, Duration::ZERO).is_err(), "an app that starts now waits for this try to end");
+            tries == 4
+        });
+        assert_eq!(tries, 4);
+        assert!(claim(&lock, Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn a_watchdog_ends_when_freeseries_runs_again_or_is_uninstalled() {
+        let folder = Folder::new("again");
+        let lock = lock_file(&folder.0.join("handback.json"));
+        let mut app = None;
+        drop(claim(&lock, Duration::ZERO).unwrap());
+        std::thread::scope(|s| {
+            let watchdog = s.spawn(|| keep_trying(&lock, Duration::from_millis(5), || false));
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(!watchdog.is_finished());
+            app = Some(claim(&lock, Duration::from_millis(300)).unwrap());
+            watchdog.join().unwrap();
+        });
+        keep_trying(&lock, Duration::ZERO, || panic!("the default belongs to the app that runs"));
+        drop(app);
+        std::fs::remove_file(&lock).unwrap();
+        keep_trying(&lock, Duration::ZERO, || panic!("uninstalled"));
+        assert!(!lock.exists());
     }
 }

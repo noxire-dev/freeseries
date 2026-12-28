@@ -39,7 +39,7 @@ export function trayMenu(s: TrayState): TrayItem[] {
   items.push({ id: "bypass", label: "EQ on", checked: !s.bypass });
   if (s.micOn !== null && s.mics.length > 1) items.push({ id: "mics", label: "Talk into", items: s.mics.map((m) => ({ id: `usemic:${m.id}`, label: m.name, checked: m.id === s.micInUse })) });
   if (s.micOn !== null) items.push({ id: "mic", label: "Mic on", checked: s.micOn });
-  items.push({ id: "running", label: "Audio processing", checked: s.running });
+  if (s.outputs.length || s.running) items.push({ id: "running", label: "Audio processing", checked: s.running }); // nothing to play on, nothing to start
   if (s.update) items.push({ id: "update", label: `Update to ${s.update}…` });
   return items;
 }

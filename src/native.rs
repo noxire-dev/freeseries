@@ -7,7 +7,7 @@
 
 #![allow(unsafe_op_in_unsafe_fn)] // whole functions are unsafe here, block by block would say nothing more
 
-use crate::engine::{AudioBackend, ChannelDsp, DeviceInfo, Dsp, Mix};
+use crate::engine::{AudioBackend, ChannelDsp, DeviceInfo, Dsp, Mix, Source};
 use crate::strip::{fit, Master, Strip};
 use crate::wasapi::{join_pro_audio, Playback, SETTLED_AFTER_MS};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -37,9 +37,8 @@ const PERIOD_MS: usize = 10;
 /// How often a volume is read although nothing said it changed, and how often if Windows won't tell us.
 const VOLUME_CHECK_MS: u64 = 1000;
 const VOLUME_POLL_MS: u64 = 50;
-/// An output that gave no sign for this many seconds has stopped, if it had been going for this many wakes.
+/// An output that gave no sign for this many seconds has stopped.
 const STOPPED_AFTER: u32 = 3;
-const GOING_AFTER: u32 = 1000;
 /// The channel whose device is the Windows default.
 const MAIN: &str = "main";
 
@@ -49,6 +48,8 @@ pub struct Native;
 pub struct Session {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The channels' devices that didn't open.
+    left_out: Vec<String>,
 }
 
 impl Drop for Session {
@@ -149,8 +150,8 @@ impl AudioBackend for Native {
             .spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 match unsafe { start(&mix, &dsp) } {
-                    Ok(session) => {
-                        let _ = ready_tx.send(Ok(()));
+                    Ok((session, left_out)) => {
+                        let _ = ready_tx.send(Ok(left_out));
                         if let Err(e) = unsafe { run(session, &dsp, &stopping) } {
                             log::error!("audio session died: {e}");
                             on_lost();
@@ -162,8 +163,12 @@ impl AudioBackend for Native {
                 }
             })
             .map_err(|e| e.to_string())?;
-        ready_rx.recv().map_err(|_| "the audio thread ended before it started".to_string())??;
-        Ok(Session { stop, thread: Some(thread) })
+        let left_out = ready_rx.recv().map_err(|_| "the audio thread ended before it started".to_string())??;
+        Ok(Session { stop, thread: Some(thread), left_out })
+    }
+
+    fn left_out(&self, session: &Session) -> Vec<String> {
+        session.left_out.clone()
     }
 }
 
@@ -301,14 +306,57 @@ unsafe fn period_hns(client: &IAudioClient) -> usize {
 }
 
 /// Whether to end a session whose output gave no sign for `seconds` although it reports no error: opening it
-/// again may bring it back. One that has hardly been going in this session is left alone: opening it again is
-/// what was just tried, and would go on for ever. `wakes`: how often it woke us. Sleep doesn't count, Windows
-/// stops the wait's clock for it.
-fn stopped(seconds: u32, wakes: u32) -> bool {
-    seconds >= STOPPED_AFTER && wakes >= GOING_AFTER
+/// again may bring it back. One that stays silent every time is the engine's to give up (`engine::TRIES`): the next
+/// output gets the audio, or the user is told. Sleep doesn't count, Windows stops the wait's clock for it.
+fn stopped(seconds: u32) -> bool {
+    seconds >= STOPPED_AFTER
 }
 
-unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
+/// Opens one channel for capture, not started yet. Also: how often its device runs, in whole ms.
+unsafe fn capture(source: &Source, dsp: &Dsp, rate: u32, out_ch: usize) -> Result<(Capture, usize), String> {
+    let from = device(&source.from)?;
+    let client: IAudioClient = from.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+    let (input, in_format) = format_of(&client)?;
+    // One device set to another rate than the rest in Windows: Windows converts it, or it is left out.
+    let convert = at_rate(&in_format, rate);
+    if convert != 0 {
+        log::info!("channel {}: runs at {} Hz, converted to {rate} Hz", source.channel, input.rate);
+    }
+    // The default buffer holds two packets. Three are waiting whenever our wake comes a little late at the
+    // wrong moment, and the third is lost. Room costs no delay: it is only used when we are late.
+    client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | convert, CAPTURE_BUFFER_HNS, 0, in_format.0, None).map_err(|e| e.to_string())?;
+    let reader: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
+    let channel = dsp.channel(&source.channel);
+    let awake = keep_awake(&from).map_err(|e| log::warn!("channel {}: not kept awake, a sound starting on it may stall audio: {e}", source.channel)).ok();
+    let windows_volume = from.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).map_err(|e| log::warn!("channel {}: Windows' volume for it is not followed: {e}", source.channel)).ok();
+    let windows_volume = windows_volume.map(|v| WindowsVolume::follow(v));
+    let room = client.GetBufferSize().unwrap_or(0) as usize * 1000 / rate as usize;
+    log::info!("channel {}: {} ch -> {out_ch} ch at {rate} Hz (native, room for {room} ms of capture)", source.channel, input.channels);
+    let period = period_hns(&client).div_ceil(10_000);
+    let capture = Capture {
+        heard: windows_volume.as_ref().map_or(1.0, |v| v.gain) * channel.volume(),
+        windows_volume,
+        awake,
+        channel: source.channel.clone(),
+        strip: Strip::new(channel.clone(), rate, out_ch),
+        woke_ms: 0,
+        next_position: 0,
+        client,
+        reader,
+        in_ch: input.channels,
+        dsp: channel,
+        scratch: Vec::new(),
+    };
+    Ok((capture, period))
+}
+
+/// Whether Windows has this device switched on and there.
+unsafe fn is_active(id: &str) -> bool {
+    device(id).is_ok_and(|d| d.GetState().is_ok_and(|state| state == DEVICE_STATE_ACTIVE))
+}
+
+/// The session, and the channels' devices it does without.
+unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<(Running, Vec<String>), String> {
     let to = device(&mix.to)?;
     let mut render: IAudioClient = to.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
     let (out, out_format) = format_of(&render)?;
@@ -332,53 +380,26 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
         render.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, out_format.0, None).map_err(|e| format!("output: {e}"))?;
     }
 
-    let mut captures = Vec::new();
+    let (mut captures, mut left_out) = (Vec::new(), Vec::new());
+    // Main is what most sound goes to, and its volume in Windows holds for everything: without it the rest would play at
+    // full volume. If it is there it is restarting, and the engine tries the whole session again in a moment.
+    let mut leave_out = |source: &Source, e: String| {
+        if source.channel == MAIN && is_active(&source.from) {
+            return Err(format!("channel {MAIN}: {e}"));
+        }
+        log::warn!("channel {}: it doesn't open, leaving it out: {e}", source.channel);
+        left_out.push(source.from.clone());
+        Ok(())
+    };
+    let mut opened = Vec::new();
     for source in &mix.sources {
-        let Ok(from) = device(&source.from) else {
-            log::warn!("channel {}: its device is gone, leaving it out", source.channel);
-            continue;
-        };
-        let client: IAudioClient = from.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
-        let (input, in_format) = format_of(&client)?;
-        // One device set to another rate than the rest in Windows: Windows converts it, or it is left out.
-        let convert = at_rate(&in_format, rate);
-        if convert != 0 {
-            log::info!("channel {}: runs at {} Hz, converted to {rate} Hz", source.channel, input.rate);
-        }
-        // The default buffer holds two packets. Three are waiting whenever our wake comes a little late at the
-        // wrong moment, and the third is lost. Room costs no delay: it is only used when we are late.
-        if let Err(e) = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | convert, CAPTURE_BUFFER_HNS, 0, in_format.0, None) {
-            if convert == 0 {
-                return Err(format!("channel {}: {e}", source.channel));
+        match capture(source, dsp, rate, out_ch) {
+            Ok((capture, runs_every)) => {
+                period = period.max(runs_every);
+                opened.push((capture, source));
             }
-            log::warn!("channel {}: Windows doesn't convert it ({e}); leaving it out", source.channel);
-            continue;
+            Err(e) => leave_out(source, e)?,
         }
-        let reader: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
-        let channel = dsp.channel(&source.channel);
-        period = period.max(period_hns(&client).div_ceil(10_000));
-        let awake = keep_awake(&from).map_err(|e| log::warn!("channel {}: not kept awake, a sound starting on it may stall audio: {e}", source.channel)).ok();
-        let windows_volume = from.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).map_err(|e| log::warn!("channel {}: Windows' volume for it is not followed: {e}", source.channel)).ok();
-        let windows_volume = windows_volume.map(|v| WindowsVolume::follow(v));
-        captures.push(Capture {
-            heard: windows_volume.as_ref().map_or(1.0, |v| v.gain) * channel.volume(),
-            windows_volume,
-            awake,
-            channel: source.channel.clone(),
-            strip: Strip::new(channel.clone(), rate, out_ch),
-            woke_ms: 0,
-            next_position: 0,
-            client,
-            reader,
-            in_ch: input.channels,
-            dsp: channel,
-            scratch: Vec::new(),
-        });
-        let room = captures.last().and_then(|c: &Capture| c.client.GetBufferSize().ok()).unwrap_or(0) as usize * 1000 / rate as usize;
-        log::info!("channel {}: {} ch -> {out_ch} ch at {rate} Hz (native, room for {room} ms of capture)", source.channel, input.channels);
-    }
-    if captures.is_empty() {
-        return Err("none of the FreeSeries audio devices can be captured".into());
     }
 
     let event = Owned::new(CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?);
@@ -386,12 +407,19 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<Running, String> {
     let writer: IAudioRenderClient = render.GetService().map_err(|e| e.to_string())?;
     let out_size = render.GetBufferSize().map_err(|e| e.to_string())?;
     let master = Master::new(dsp, rate, out_ch);
-    let playback = Playback::new(captures.len(), rate as usize, out_ch, (rate as usize * out_period).div_ceil(10_000_000), period, out_size as usize);
-    for c in &captures {
-        c.client.Start().map_err(|e| e.to_string())?;
+    // All at once, and last: what they hold when the output starts is delay.
+    for (capture, source) in opened {
+        match capture.client.Start() {
+            Ok(()) => captures.push(capture),
+            Err(e) => leave_out(source, e.to_string())?,
+        }
     }
+    if captures.is_empty() {
+        return Err("none of the FreeSeries audio devices can be captured".into());
+    }
+    let playback = Playback::new(captures.len(), rate as usize, out_ch, (rate as usize * out_period).div_ceil(10_000_000), period, out_size as usize);
     render.Start().map_err(|e| e.to_string())?;
-    Ok(Running { render, writer, event, out_size, out_ch, captures, master, playback })
+    Ok((Running { render, writer, event, out_size, out_ch, captures, master, playback }, left_out))
 }
 
 /// Drains everything the device has for channel `lane` into its queue. `windows` is the gain Windows' own
@@ -440,7 +468,7 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
     let started = Instant::now();
     let mut stats = (u32::MAX, 0u32, 0u64, 0u32); // padding at wake: min, max, sum, count, over the first seconds
     let (mut last_wake, mut late) = (Instant::now(), (0u32, 0f64)); // late wakes this second: how many, the worst
-    let (mut seconds_without, mut wakes) = (0u32, 0u32); // the output's event: seconds since the last one, and how many came
+    let mut seconds_without = 0u32; // since the output's last event
     let result = loop {
         if stop.load(Relaxed) {
             break Ok(());
@@ -451,15 +479,12 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
                 break Err(format!("output: {e}"));
             }
             seconds_without += 1;
-            if stopped(seconds_without, wakes) {
+            if stopped(seconds_without) {
                 break Err(format!("output: no sign of it for {seconds_without} s, and no error"));
-            }
-            if seconds_without == STOPPED_AFTER {
-                log::warn!("the output gives no sign and no error; waiting for it");
             }
             continue;
         }
-        (seconds_without, wakes) = (0, wakes.saturating_add(1));
+        seconds_without = 0;
         let now_ms = started.elapsed().as_millis() as u64;
         let gap_ms = last_wake.elapsed().as_secs_f64() * 1000.0;
         last_wake = Instant::now();
@@ -535,10 +560,9 @@ mod tests {
     }
 
     #[test]
-    fn an_output_that_stops_is_opened_again_but_not_for_ever() {
-        assert!(!stopped(2, 100_000), "a pause");
-        assert!(stopped(3, 100_000), "it was going, and stopped");
-        assert!(!stopped(60, 0), "opened again and still nothing: wait, don't loop");
+    fn an_output_that_stops_is_opened_again() {
+        assert!(!stopped(2), "a pause");
+        assert!(stopped(3), "also one that never made a sound: the engine counts the tries");
     }
 
     #[test]

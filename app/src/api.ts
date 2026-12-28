@@ -39,6 +39,8 @@ export const unchanged =
 
 export interface EngineApi {
   listOutputs(): Promise<Device[]>;
+  /** Calls `onChange` when Windows says that an output or a microphone came or went, once it has stopped saying so. Resolves to the unsubscribe function. */
+  onDevices(onChange: () => void): Promise<() => void>;
   snapshot(): Promise<Snapshot>;
   /** `null` stops audio. The engine plays on the first output that is switched on and moves by itself. */
   setPlan(plan: Plan | null): Promise<void>;
@@ -103,6 +105,8 @@ export interface HeadsetState {
   dial: [number, number] | null;
   /** Counts what the device said by itself that we can't read: someone is doing something at it that we don't follow. */
   activity: number;
+  /** The headset that is switched off, also while its base station says nothing: that is no news about the headset. */
+  away: string | null;
 }
 
 /** What a headset model can do. The Settings page builds that headset's section from this. */
@@ -224,7 +228,7 @@ export interface AutoEqApi {
 }
 
 /** `error` is as Windows says it, for the log and the agent: the pages say `why` in words (`micProblem`). Null: it isn't failing. */
-export interface MicSnapshot { running: boolean; error: string | null; why: "refused" | "missing" | "cable" | null }
+export interface MicSnapshot { running: boolean; error: string | null; why: "refused" | "blocked" | "missing" | "cable" | null }
 
 /** The microphone path: a real mic, background noise removed, played into VB-CABLE, which apps see as a microphone. */
 export interface MicApi {
@@ -283,8 +287,10 @@ export function parseAutoEqIndex(markdown: string): AutoEqEntry[] {
 
 export async function tauriEngine(): Promise<EngineApi> {
   const { invoke } = await import("@tauri-apps/api/core");
+  const { listen } = await import("@tauri-apps/api/event");
   return {
     listOutputs: () => invoke("list_outputs"),
+    onDevices: (onChange) => listen("devices", () => onChange()),
     snapshot: () => invoke("snapshot"),
     setPlan: (plan) => invoke("set_plan", { plan }),
     setPreset: (preset) => invoke("set_preset", { preset }),
@@ -425,9 +431,29 @@ export async function tauriWindow(): Promise<WindowApi> {
   return { minimize: () => void w.minimize(), toggleMaximize: () => void w.toggleMaximize(), close: () => void w.close(), show: () => void invoke("open_app") };
 }
 
+// `window.windowsPlays(false)`: Windows moves its default to other speakers, `true`: back to FreeSeries.
+(window as any).windowsPlays = (ours: boolean) => (preview.isDefault = ours);
 // Browser preview state. `?fresh` previews a PC where nothing is set up yet, `?lostname` one where Media lost its name.
 const preview = { installed: !location.search.includes("fresh"), isDefault: !location.search.includes("fresh"), media: location.search.includes("media"), chat: location.search.includes("chat"), lost: location.search.includes("lostname") };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// What is plugged in. `window.unplug("arctis", "cable")`: those are out, anything else is back, and the page hears of it as it
+// does from Windows. `?latecable`, `?latertk`: that one turns up after 3 s, without a word. `?listfail`: Windows doesn't list
+// anything for the first 1.5 s, `?listfail=6000` for 6 s, `window.failLists(true)` until `false`.
+let unplugged: string[] = [];
+let listsFail = false;
+const deviceNews = new Set<{ onChange(): void }>();
+(window as any).unplug = (...names: string[]) => ((unplugged = names), deviceNews.forEach((l) => l.onChange()));
+(window as any).failLists = (on: boolean) => (listsFail = on);
+const pluggedIn = ({ id }: { id: string }) => {
+  const name = id.replace(/^\w+:/, "");
+  return !unplugged.includes(name) && !(location.search.includes(`late${name}`) && performance.now() < 3000);
+};
+const listed = <T extends { id: string }>(devices: T[]): T[] => {
+  const fails = new URLSearchParams(location.search).get("listfail");
+  if (listsFail || (fails !== null && performance.now() < Number(fails || 1500))) throw "The audio service is not running.";
+  return devices.filter(pluggedIn);
+};
 
 /** `window.failSetup("why")`: the next install fails with that. */
 let setupFails: string | null = null;
@@ -456,15 +482,20 @@ export const mockSetup = (): SetupApi => ({
   defaultOutput: async () => ((window as any).defaultAsked = ((window as any).defaultAsked ?? 0) + 1, preview.installed && preview.isDefault ? "wasapi:fx" : "wasapi:rtk"),
 });
 
-/** Browser preview: a fake engine with the devices of a typical setup. */
+/** Browser preview: a fake engine with the devices of a typical setup. `?resumed`: the shell is already playing what played last. */
 export function mockEngine(): EngineApi {
-  let state: Snapshot = { status: { state: "stopped" }, bypass: false, refused: {} };
+  let state: Snapshot = { status: location.search.includes("resumed") ? { state: "running", output: "wasapi:hdmi" } : { state: "stopped" }, bypass: false, refused: {} };
   const stuck = location.search.includes("stuck"); // the headset is listed and won't open
   const none = location.search.includes("none"); // everything picked is switched off
   const kinds: Record<string, Kind> = { PK: "peak", LSC: "lowShelf", LS: "lowShelf", HSC: "highShelf", HS: "highShelf" };
   let picked: string[] = [];
   return {
-    listOutputs: async () => [
+    onDevices: async (onChange) => {
+      const listener = { onChange };
+      deviceNews.add(listener);
+      return () => void deviceNews.delete(listener);
+    },
+    listOutputs: async () => listed([
       ...(preview.installed ? [{ id: "wasapi:fx", name: "FreeSeries (FxSound Audio Enhancer)", channels: 2, sampleRate: 48000, spatial: true }] : []),
       ...(preview.installed && preview.media ? [{ id: "wasapi:fx2", name: preview.lost ? "Speakers (2- FxSound Audio Enhancer)" : "FreeSeries Media (2- FxSound Audio Enhancer)", channels: 2, sampleRate: 48000 }] : []),
       ...(preview.installed && preview.chat ? [{ id: "wasapi:fx3", name: "FreeSeries Chat (3- FxSound Audio Enhancer)", channels: 2, sampleRate: location.search.includes("chat44") ? 44100 : 48000 }] : []),
@@ -472,7 +503,7 @@ export function mockEngine(): EngineApi {
       { id: "wasapi:rtk", name: "Speakers (Realtek(R) Audio)", channels: 2, sampleRate: 48000 },
       { id: "wasapi:arctis", name: "Headphones (Arctis Nova Pro Wireless)", channels: 2, sampleRate: 48000 },
       ...(location.search.includes("nocable") ? [] : [{ id: "wasapi:cable", name: "FreeSeries Mic Feed - do not pick (VB-Audio Virtual Cable)", channels: 2, sampleRate: 48000 }]),
-    ].filter((d) => !none || !picked.includes(d.id)),
+    ]).filter((d) => !none || !picked.includes(d.id)),
     snapshot: async () => state,
     setPlan: async (plan) => {
       picked = plan?.outputs.map((o) => o.id) ?? [];
@@ -510,7 +541,7 @@ export function mockEngine(): EngineApi {
         return -34 - octave * 3.2 + bass + presence + 4 * Math.sin(i * 1.7 + t * 9);
       });
     },
-    setProbe: async () => {},
+    setProbe: async (tone) => void ((window as any).probe = tone),
     channelSpectrum: async (channel, afterEq, bands) => {
       if (state.status.state !== "running" || !["main", "media", "chat"].includes(channel)) return null;
       const t = performance.now() / 1000;
@@ -540,10 +571,17 @@ export const mockInfo = (): InfoApi => ({ about: async () => ({ version: session
 
 /** A Nova Pro at 75 %. `window.dial(game, chat)` turns its dial in the preview. */
 export const mockHeadset = (): HeadsetApi => {
-  let state: HeadsetState = { model: "Arctis Nova Pro Wireless", online: true, battery: 0.75, micMuted: false, volume: null, dial: null, activity: 0 };
+  let state: HeadsetState = { model: "Arctis Nova Pro Wireless", online: true, battery: 0.75, micMuted: false, volume: null, dial: null, activity: 0, away: null };
   const listeners = new Set<{ onChange(state: HeadsetState): void }>(); // wrapped: React subscribes the same function twice in dev
   (window as any).volume = (volume: number) => listeners.forEach((l) => l.onChange((state = { ...state, volume })));
+  (window as any).muteMic = (micMuted: boolean) => listeners.forEach((l) => l.onChange((state = { ...state, micMuted }))); // the button on the headset
   (window as any).touch = () => listeners.forEach((l) => l.onChange((state = { ...state, activity: state.activity + 1 }))); // a button on the device
+  // `headsetSays({ online: false })`: switched off. `headsetSays({ model: null, online: null, battery: null })`: its base station is gone.
+  (window as any).headsetSays = (next: Partial<HeadsetState>) => {
+    state = { ...state, ...next };
+    if (state.online !== null) state.away = state.online ? null : state.model;
+    listeners.forEach((l) => l.onChange(state));
+  };
   (window as any).dial = (game: number, chat: number) => {
     state = { ...state, dial: [game, chat] };
     listeners.forEach((l) => l.onChange(state));
@@ -683,7 +721,7 @@ export function mockApps(): AppsApi {
   const closed = new Set<string>();
   let failing = false;
   let slow = 0;
-  (window as any).apps = { open: (name: string) => closed.delete(name), close: (name: string) => closed.add(name), fail: (on: boolean) => (failing = on), slow: (ms: number) => (slow = ms) };
+  (window as any).apps = { all: () => apps, open: (name: string) => closed.delete(name), close: (name: string) => closed.add(name), fail: (on: boolean) => (failing = on), slow: (ms: number) => (slow = ms) };
   return {
     list: async () => {
       if (failing) throw "The audio service is not running.";
@@ -744,13 +782,15 @@ export function mockMic(): MicApi {
   // `?stuck`: the headset's mic is listed and won't open, until window.unstick().
   let stuck = location.search.includes("stuck");
   (window as any).unstick = () => (stuck = false);
+  let from: string | undefined;
   return {
-    listMics: async () => [
+    listMics: async () => listed([
       { id: "mic:cable", name: "FreeSeries Mic (VB-Audio Virtual Cable)", channels: 2, sampleRate: 48000 },
       { id: "mic:arctis", name: "Microphone (7- Arctis Nova Pro Wireless)", channels: 1, sampleRate: 48000 },
       { id: "mic:rtk", name: "Microphone Array (Realtek(R) Audio)", channels: 2, sampleRate: 48000 },
-    ],
+    ]),
     setMic: async (route) => {
+      from = route?.from;
       error = stuck && route?.from === "mic:arctis" ? "mic: The device did not answer. (0x887C003A)" : null;
       why = error === null ? null : "refused";
       running = route !== null && !error;
@@ -763,7 +803,10 @@ export function mockMic(): MicApi {
     setAnalysing: async () => {},
     // A voice: energy from 100 Hz to 4 kHz, a room below and hiss above.
     spectrum: async (bands) => (running ? Array.from({ length: bands }, (_, i) => -70 + 30 * Math.exp(-(((i / bands) * 10 - 4) ** 2) / 4) + 6 * Math.sin(i * 1.3 + performance.now() / 150)) : null),
-    snapshot: async () => ({ running, error, why }),
+    snapshot: async () => {
+      const gone = !from ? null : !pluggedIn({ id: "mic:cable" }) ? "cable" : !pluggedIn({ id: from }) ? "missing" : null;
+      return gone ? { running: false, error: `${gone === "cable" ? "virtual mic" : "mic"}: Element not found. (0x80070490)`, why: gone } : { running, error, why };
+    },
     level: async () => (running ? 0.03 + 0.6 * Math.abs(Math.sin(performance.now() / 300)) * Math.abs(Math.sin(performance.now() / 1700)) : 0),
     openCableSite: async () => void window.open("https://vb-audio.com/Cable/", "_blank"),
   };

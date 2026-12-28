@@ -31,9 +31,9 @@ node .claude/skills/verify-freeseries/drive.mjs run <step>...       # your own; 
 
 The viewport is 1040x700, the app's window. For the smallest window the app allows: `WIDTH=860 HEIGHT=600`.
 
-Mock switches, on the URL: `/?fresh` (nothing set up), `/?nocable` (no VB-CABLE), `/?media`, `/?chat` (that channel's device exists), `/?update`, `/?offline` (a newer version; no answer from GitHub), `/?update&blocked` (its installer doesn't start), `/?stuck` (the headset is listed and won't open), `/?none` (every output that was picked is off).
+Mock switches, on the URL: `/?fresh` (nothing set up), `/?nocable` (no VB-CABLE), `/?media`, `/?chat` (that channel's device exists), `/?update`, `/?offline` (a newer version; no answer from GitHub), `/?update&blocked` (its installer doesn't start), `/?stuck` (the headset is listed and won't open), `/?none` (every output that was picked is off), `/?resumed` (the shell already plays, as at a start with Windows), `/?listfail` (no device lists for 1.5 s, `=6000` for 6 s), `/?latecable`, `/?latertk` (listed after 3 s).
 
-Hooks on `window`: `failSetup("why")` (the next install fails), `failMic("refused" | "missing" | "cable" | null)`, `unstick()`, `apps.open/close/fail/slow`, `agent(message)`; `defaultAsked` counts, `heard` is the last `setPreset`.
+Hooks on `window`: `failSetup("why")` (the next install fails), `failMic("refused" | "missing" | "cable" | null)`, `unstick()`, `unplug("arctis", "cable")` (those are out, the rest is in), `failLists(true)`, `headsetSays({ online: false })`, `apps.open/close/fail/slow`, `agent(message)`; `defaultAsked` counts, `heard` is the last `setPreset`.
 
 Add a journey to `journeys.mjs` for each UI bug reported: watch it fail, fix, watch it pass. The features are in [features/](features/README.md).
 

@@ -1,11 +1,11 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, peakDb, totalGainDb, parseValue } from "./eqmath.ts";
-import { EMPTY, FLAT, offered, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, reservedName } from "./store.ts";
+import { EMPTY, FLAT, offered, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, renewPreset, reservedName } from "./store.ts";
 import { spaced, watch } from "./pace.ts";
 import { muteId, pickedVolume, trayMenu, trayPick, volumeId } from "./tray.ts";
 import { DEFAULT_SHORTCUTS, isShortcut, readPress } from "./shortcuts.ts";
 import { exportSettings, importSettings } from "./backup.ts";
-import { adoptRenamed, balanceChannel, lostNames, micProblem, pickMic, rememberNames, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
+import { adoptRenamed, balanceChannel, balancePull, channelOfApp, deviceReader, isThere, lostNames, micProblem, pickMic, playsPast, rememberNames, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
 import { migrateMic } from "./store.ts";
 import { OFF, spatialByName, spatialError, spatialMissing } from "./spatial.ts";
 
@@ -316,11 +316,12 @@ const spatialTray = trayMenu({ channels: true, outputs: [], sounds: [], sound: "
 if (spatialTray?.items![0].checked || !spatialTray?.items![1].checked || trayPick(spatialTray.items![1].id).join("|") !== `spatial|${ATMOS}`) throw new Error(`spatial sound in the tray: ${JSON.stringify(spatialTray)}`);
 // The panel's own ids: a channel made from a device id has colons in it.
 if (JSON.stringify(pickedVolume(trayPick(volumeId("wasapi:{x}", 0.42))[1])) !== '{"channel":"wasapi:{x}","volume":0.42}' || pickedVolume("2:main") || pickedVolume("loud:main") || trayPick(muteId("a:b"))[1] !== "a:b") throw new Error("volume ids");
+if (micTray && trayMenu({ channels: false, outputs: [], sounds: [], sound: "Flat", bypass: false, running: false, mics: [], micOn: null }).some((i) => i.id === "running")) throw new Error("nothing to play on, nothing to start");
 const alone = trayMenu({ channels: false, outputs: [], sounds: ["Flat"], sound: "Flat", spatial: { format: OFF, choices: [] }, bypass: false, running: true, mics: [], micOn: null }).map((i) => i.label);
 if (alone[0] !== "Preset" || alone[1] !== "Spatial sound" || tray[1].label !== "Game preset") throw new Error(`one channel isn't called Game: ${alone}`);
-for (const why of ["refused", "missing", "cable"] as const) {
+for (const why of ["refused", "blocked", "missing", "cable"] as const) {
   const { short, long } = micProblem(why, "Arctis");
-  if (short.length > 24 || long.includes("Arctis") !== (why !== "cable")) throw new Error(`mic problem: ${short} / ${long}`);
+  if (short.length > 24 || long.includes("Arctis") !== (why === "refused" || why === "missing")) throw new Error(`mic problem: ${short} / ${long}`);
 }
 console.log("tray ok");
 
@@ -366,6 +367,43 @@ for (const [what, got, want] of [
   ["a pin on a removed mic is ignored", pickMic({ ...set2, chosen: "x" }, there(arctisMic), null), "a"],
   ["no mics", pickMic({ ...set2, list: [] }, there(arctisMic), null), null],
 ] as const) if (got !== want) throw new Error(`pickMic, ${what}: ${got}`);
+if (isThere("a", there(arctisMic), "Arctis Nova Pro") || !isThere("a", there(arctisMic), null) || isThere("a", there(laptopMic), null)) throw new Error("a mic is there when it is listed and its headset isn't off");
+// A device list that fails, hangs or leaves one of ours out for a moment is no news.
+{
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  let answer: () => Promise<ReturnType<typeof there>> = async () => { throw "not running"; };
+  let asked = 0;
+  const shown: string[] = [];
+  const read = deviceReader(() => (asked++, answer()), (found) => shown.push(found?.map((d) => d.id).join("") ?? "none"), () => ["a"], { doubt: 40, patience: 60 });
+  const expect = (want: string, what: string) => { if (shown.splice(0).join() !== want) throw new Error(`device lists, ${what}`); };
+  if (await read()) throw new Error("a list that failed is no list");
+  expect("none", "a failure is told");
+  answer = async () => there(arctisMic, laptopMic);
+  if (!(await read())) throw new Error("a list is a list");
+  expect("ar", "one that comes is shown");
+  answer = async () => there(laptopMic);
+  if (await read()) throw new Error("ours was there a moment ago");
+  answer = async () => there(arctisMic, laptopMic);
+  await pause(90);
+  expect("ar", "it looked again by itself, and only that list counts");
+  answer = async () => there(laptopMic);
+  await read();
+  await pause(90);
+  expect("r", "missing twice is gone");
+  await read();
+  expect("r", "and stays gone without being doubted again");
+  let arrive = (_: ReturnType<typeof there>) => {};
+  answer = () => new Promise((done) => (arrive = done));
+  asked = 0;
+  const slow = read();
+  const after = [read(), read(), read()];
+  await pause(100);
+  expect("none", "one that takes long is late");
+  answer = async () => there(arctisMic);
+  arrive(there(arctisMic, laptopMic));
+  if (!(await slow) || !(await Promise.all(after)).every(Boolean) || asked !== 2) throw new Error(`one question at a time, and one more for all that came meanwhile: ${asked}`);
+  expect("ar,a", "in the order they were asked for");
+}
 // Settings from before the list had one mic. Strength 0 was forced by NVIDIA Broadcast, it wasn't a choice.
 const oneMic = migrateMic({ device: "a", deviceName: arctisMic.name, on: true, strength: 0.4 });
 if (JSON.stringify(oneMic.list) !== JSON.stringify([arctisMic]) || oneMic.strength !== 0.4 || !oneMic.on || "device" in oneMic) throw new Error(`migrateMic: ${JSON.stringify(oneMic)}`);
@@ -559,6 +597,25 @@ for (const [text, want] of [["1200", 1200], ["1.2k", 1200], ["1,5 kHz", 1500], [
   if (dropRules([headset, other], "Mine")[0].presets?.main !== undefined || dropRules([headset], "Yours")[0].presets?.main !== "Mine") throw new Error("a deleted preset takes its rules along");
 }
 console.log("edits ok");
+
+// QA 2026-12-28. A balance without another side turned everything down; past us is only what isn't one of ours.
+if ([balancePull("main", undefined, 1), balancePull("main", "media", 1), balancePull("main", "media", -1), balancePull("media", "media", -0.5), balancePull("chat", "media", 1)].map((n) => n + 0).join() !== "0,-1,0,-0.5,0") throw new Error("balancePull");
+if (!playsPast("tv", ["fx", "fx2"]) || playsPast("fx2", ["fx", "fx2"]) || playsPast(null, ["fx"]) || playsPast(undefined, ["fx"]) || playsPast("tv", [])) throw new Error("playsPast");
+{
+  const strips = [{ key: "main", deviceId: "fx" }, { key: "media", deviceId: "fx2" }];
+  const apps = [{ name: "Spotify", device: null }, { name: "Spotify", device: "fx2" }, { name: "Game", device: null }, { name: "Odd", device: "tv" }];
+  const at = (name: string, remembered: string | undefined, playing: boolean) => channelOfApp(name, apps, strips, remembered, playing).key;
+  if ([at("Spotify", undefined, true), at("Game", "media", true), at("Odd", undefined, true), at("Game", "media", false), at("Spotify", undefined, false), at("Game", "chat", false)].join() !== "media,main,main,media,main,main") throw new Error("channelOfApp");
+}
+// A preset saved again: whoever plays it, or goes back to it, gets the new curve. An edit of it and an agent's stay.
+{
+  const [was, next] = [{ preampDb: -1, bands: [] }, { preampDb: -2, bands: [] }];
+  const on = (presetName: string, more = {}) => ({ volume: 1, muted: false, presetName, preset: was, ...more });
+  const before = { presetName: "Mine", preset: was };
+  const all = renewPreset({ channels: { main: on("Mine"), media: on("Mine (edited)"), chat: on("Mine", { agent: true }), x: on("Yours") }, held: { main: [{ app: "Game", preset: "Footsteps", before }] }, outputHeld: { main: { preset: "Footsteps", before } } }, "Mine", next);
+  if (Object.values(all.channels).map((c) => c.preset.preampDb).join() !== "-2,-1,-1,-1" || all.held.main[0].before.preset !== next || all.outputHeld.main.before.preset !== next) throw new Error(`renewPreset: ${JSON.stringify(all)}`);
+}
+console.log("sound state ok");
 
 // Ear test: ISO 226 says a typical ear needs more level in the bass at 60 phon; the staircase closes in
 // on the level that sounds the same, a "same" ends a band at once, and a flat result makes a flat preset.

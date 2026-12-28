@@ -40,13 +40,13 @@ $log = New-Object System.Collections.Generic.List[string]
 function Say([string]$line) { $log.Add($line); Write-Output $line }
 function Finish([string]$status) {
     # First line is what the app reads; the rest is detail for the log.
-    Set-Content -Path $Result -Value (@($status) + $log) -Encoding UTF8
+    Set-Content -LiteralPath $Result -Value (@($status) + $log) -Encoding UTF8
     if ($status -eq 'OK') { exit 0 } else { exit 1 }
 }
 
 try {
     foreach ($f in 'fxvad.sys', 'fxvadntamd64.cat') {
-        $sig = Get-AuthenticodeSignature (Join-Path $Pkg $f)
+        $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $Pkg $f)
         if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft Windows Hardware Compatibility Publisher') {
             Finish "FAILED: $f is not signed by Microsoft ($($sig.Status)). The download may be damaged."
         }
@@ -244,18 +244,33 @@ public static class Endpoint {
 
     # Someone who uses FxSound itself has the same driver. Its endpoint stays FxSound's: we add one of our own beside it.
     $foreign = @()
-    if (Test-Path (Join-Path $env:ProgramFiles 'FxSound LLC')) {
+    $fxsound = Test-Path (Join-Path $env:ProgramFiles 'FxSound LLC')
+    if ($fxsound) {
         $mine = @($Known -split ';')
         $foreign = @([Endpoint]::List('FxSound') | Where-Object { $_ -notlike 'FreeSeries*' } | ForEach-Object { $_.Substring($_.LastIndexOf('=') + 1) } | Where-Object { $id = $_; -not ($mine | Where-Object { $_ -like "*=$id" }) })
         Say "FxSound is installed; its own device is left alone: $($foreign.Count)"
         if ($foreign.Count -gt 0 -and -not ([Endpoint]::List('FxSound') | Where-Object { $_ -like 'FreeSeries=*' })) { $AddInstance = $true }
     }
 
-    $present = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\FXVAD' -and $_.Status -eq 'OK' })
+    # Endpoints of ours that still have the driver's own name.
+    function Nameless { [Endpoint]::List('FxSound') | Where-Object { $e = $_; $_ -notlike 'FreeSeries*' -and -not ($foreign | Where-Object { $e -like "*=$_" }) } }
+    # One that Windows showed too late, after "Restart the PC", is the channel asked for now: it only needs its name. The
+    # main device is named before any channel, so while that one has no name, the first of these is not a channel's.
+    $waiting = @(Nameless).Count
+    if (-not ([Endpoint]::List('FxSound') | Where-Object { $_ -like 'FreeSeries=*' })) { $waiting-- }
+
+    $all = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\FXVAD' })
+    $present = @($all | Where-Object { $_.Status -eq 'OK' })
+    $switchedOff = $false
     if ($RenameOnly) {
         Say "install skipped (rename only)"
     } elseif ($present.Count -gt 0 -and -not $AddInstance) {
         Say "driver already installed: $($present[0].InstanceId)"
+    } elseif ($AddInstance -and $waiting -gt 0) {
+        Say "the device is already installed and waits for its name"
+    } elseif (-not $AddInstance -and -not $fxsound -and ($all | Where-Object { $_.Problem -eq 'CM_PROB_DISABLED' })) {
+        # With FxSound on the PC it may well be FxSound's own that is switched off.
+        Finish 'FAILED: The FreeSeries device is there but switched off. Enable it in Device Manager, where it is called FxSound Audio Enhancer.'
     } elseif ($DryRun) {
         Say "would install $(Join-Path $Pkg 'fxvad.inf') as Root\FXVAD"
     } else {
@@ -268,7 +283,7 @@ public static class Endpoint {
         # The audio service publishes the new endpoint when it gets to it: 2 seconds here, longer on a slow PC.
         for ($i = 0; $i -lt 20; $i++) {
             Start-Sleep -Seconds 1
-            $free = @([Endpoint]::List('FxSound') | Where-Object { $e = $_; $_ -notlike 'FreeSeries*' -and -not ($foreign | Where-Object { $e -like "*=$_" }) })
+            $free = @(Nameless)
             if ($free.Count -gt 0) { break }
         }
         if ($free.Count -eq 0) { Finish 'FAILED: The driver is installed, but Windows does not show the device yet. Restart the PC, then try again.' }
@@ -277,7 +292,7 @@ public static class Endpoint {
     # The rename is a nicety: never let it turn a successful install into a failure.
     try {
         $renamed = [Endpoint]::Rename('FxSound', $Names, @($Known -split ';' | Where-Object { $_ }), [string[]]$foreign, (-not $DryRun))
-        if ($renamed.Count -eq 0) { Say "no endpoint to name yet" } else { $renamed | ForEach-Object { Say "endpoint: $_" } }
+        if ($renamed.Count -eq 0) { Say "no endpoint to name yet"; $switchedOff = -not $RenameOnly -and -not $DryRun } else { $renamed | ForEach-Object { Say "endpoint: $_" } }
     } catch { Say "endpoint not renamed: $($_.Exception.Message)" }
 
     # VB-CABLE's ends are named from the cable's point of view ("CABLE Input" is where sound goes in),
@@ -289,6 +304,8 @@ public static class Endpoint {
         Say "cable: $([Endpoint]::Hide(0, $cable, 'CABLE In 16ch', (-not $DryRun)))"
     } catch { Say "cable not renamed: $($_.Exception.Message)" }
 
+    # The driver is there and Windows lists no device of it that is on.
+    if ($switchedOff) { Finish "FAILED: The FreeSeries device is there but switched off. Enable it in Windows' Sound settings." }
     Finish 'OK'
 } catch {
     Finish "FAILED: $($_.Exception.Message)"

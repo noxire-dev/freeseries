@@ -31,6 +31,15 @@ const CABLE_BUFFER_HNS: i64 = 400_000;
 const MONITOR_AHEAD: u32 = 3 * 480;
 const MONITOR_DROP: usize = 5 * 480;
 
+/// A mic or a cable that was going and gave no sign for this many seconds, without an error, has stopped.
+const STOPPED_AFTER: u32 = 3;
+/// One that never got going has longer: a Bluetooth headset takes a while to open its microphone.
+const NEVER_STARTED_AFTER: u32 = 10;
+/// A session whose mic delivered this many seconds of sound, silence included, holds.
+const HOLDS_AFTER: u32 = 5;
+/// What the loops call a second. The tests have shorter ones.
+const SECOND_MS: u32 = 1000;
+
 /// What the UI changes while the mic runs.
 pub struct Settings {
     /// How much of RNNoise's cleaned-up voice is used, 0 (the raw mic) to 1 (all of it), as f32 bits.
@@ -102,8 +111,11 @@ impl Settings {
     }
 }
 
-/// The mic stream ends when this is dropped.
+/// The mic stream ends when this is dropped. The default one has no stream: it is for tests.
+#[derive(Default)]
 pub struct Session {
+    /// Set by the stream once its mic has delivered for `HOLDS_AFTER`: opening alone proves little.
+    pub held: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -136,12 +148,14 @@ pub fn mics() -> Result<Vec<DeviceInfo>, String> {
 
 /// Starts the mic: `from` is a microphone (or an output, whose loopback then stands in for one:
 /// that is how the delay is measured), `into` the cable's input, `monitor` an output to also play
-/// the voice on, so the user hears what the settings do. `on_lost` is called if the stream dies,
+/// the voice on, so the user hears what the settings do. `on_lost` is called with the reason if the stream dies,
 /// the way the output engine does it.
-pub fn start(from: &str, into: &str, monitor: Option<&str>, settings: Arc<Settings>, on_lost: Box<dyn Fn() + Send + Sync>) -> Result<Session, String> {
+pub fn start(from: &str, into: &str, monitor: Option<&str>, settings: Arc<Settings>, on_lost: Box<dyn Fn(String) + Send + Sync>) -> Result<Session, String> {
     let (from, into, monitor) = (from.to_string(), into.to_string(), monitor.map(str::to_string));
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = stop.clone();
+    let held = Arc::new(AtomicBool::new(false));
+    let holds = held.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("mic".into())
@@ -150,9 +164,9 @@ pub fn start(from: &str, into: &str, monitor: Option<&str>, settings: Arc<Settin
             match unsafe { open(&from, &into, monitor.as_deref()) } {
                 Ok(running) => {
                     let _ = ready_tx.send(Ok(()));
-                    if let Err(e) = unsafe { run(running, &settings, &stopping) } {
+                    if let Err(e) = unsafe { run(running, &settings, &stopping, &holds, SECOND_MS) } {
                         log::error!("mic session died: {e}");
-                        on_lost();
+                        on_lost(e);
                     }
                 }
                 Err(e) => {
@@ -162,13 +176,15 @@ pub fn start(from: &str, into: &str, monitor: Option<&str>, settings: Arc<Settin
         })
         .map_err(|e| e.to_string())?;
     ready_rx.recv().map_err(|_| "the mic thread ended before it started".to_string())??;
-    Ok(Session { stop, thread: Some(thread) })
+    Ok(Session { held, stop, thread: Some(thread) })
 }
 
 struct Running {
     capture: IAudioClient,
     reader: IAudioCaptureClient,
     in_ch: usize,
+    /// The source is an output's loopback, which delivers nothing while nothing plays.
+    loopback: bool,
     render: IAudioClient,
     writer: IAudioRenderClient,
     event: HANDLE,
@@ -211,27 +227,63 @@ struct Monitor {
     size: u32,
 }
 
-/// Whether Windows would open this microphone now. Nothing is recorded.
+/// Whether this microphone would work now: it opens, and delivers for as long as a session needs to hold. One that opens
+/// and dies would otherwise get the voice back every few seconds. Takes those seconds; what it hears is thrown away.
 pub fn opens(id: &str) -> bool {
-    unsafe { open_source(id).is_ok() }
+    unsafe {
+        let Ok((capture, _, _)) = open_source(id) else { return false };
+        let Ok(reader) = capture.GetService::<IAudioCaptureClient>() else { return false };
+        let good = capture.Start().is_ok() && delivers(&reader, SECOND_MS);
+        let _ = capture.Stop();
+        good
+    }
 }
 
-/// The microphone, set up and not started. What goes wrong here starts with "mic: ": another microphone may work.
-unsafe fn open_source(from: &str) -> Result<(IAudioClient, crate::native::Format), String> {
+/// Whether packets come, without an error, up to the end of `HOLDS_AFTER`. Silent ones count: a muted mic works.
+unsafe fn delivers(reader: &IAudioCaptureClient, second_ms: u32) -> bool {
+    let mut looks_without = u32::MAX; // none yet
+    for _ in 0..HOLDS_AFTER * 20 {
+        std::thread::sleep(std::time::Duration::from_millis(second_ms as u64 / 20));
+        looks_without = looks_without.saturating_add(1);
+        loop {
+            match reader.GetNextPacketSize() {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+            let (mut data, mut got, mut flags) = (std::ptr::null_mut::<u8>(), 0u32, 0u32);
+            if reader.GetBuffer(&mut data, &mut got, &mut flags, None, None).is_err() || reader.ReleaseBuffer(got).is_err() {
+                return false;
+            }
+            looks_without = 0;
+        }
+    }
+    looks_without < 20
+}
+
+/// Whether to end a session because a part of it gave no sign for `seconds`, although it reports no error.
+/// `went`: it did before. Opening it again goes on for as long as it fails, and the app says so.
+fn stopped(seconds: u32, went: bool) -> bool {
+    seconds >= if went { STOPPED_AFTER } else { NEVER_STARTED_AFTER }
+}
+
+/// The microphone, set up and not started, and whether it is an output's loopback. What goes wrong here starts with "mic: ": another microphone may work.
+unsafe fn open_source(from: &str) -> Result<(IAudioClient, crate::native::Format, bool), String> {
     let wrong = |e: String| format!("mic: {e}");
     let source = device(from).map_err(wrong)?;
     let capture: IAudioClient = source.Activate(CLSCTX_ALL, None).map_err(|e| wrong(e.to_string()))?;
     let (input, in_format) = format_of(&capture).map_err(wrong)?;
     // An output as the source: capture its loopback (the delay measurement plays a click into one).
     let flow = source.cast::<IMMEndpoint>().and_then(|e| e.GetDataFlow()).map_err(|e| wrong(e.to_string()))?;
+    let loopback = flow == eRender;
     // RNNoise wants 48 kHz: Windows converts a mic that runs at another rate.
-    let flags = if flow == eRender { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 } | at_rate(&in_format, RNNOISE_RATE);
+    let flags = if loopback { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 } | at_rate(&in_format, RNNOISE_RATE);
     capture.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, CAPTURE_BUFFER_HNS, 0, in_format.0, None).map_err(|e| wrong(e.to_string()))?;
-    Ok((capture, input))
+    Ok((capture, input, loopback))
 }
 
 unsafe fn open(from: &str, into: &str, monitor: Option<&str>) -> Result<Running, String> {
-    let (capture, input) = open_source(from)?;
+    let (capture, input, loopback) = open_source(from)?;
     let cable = device(into)?;
     let render: IAudioClient = cable.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
     let virtual_mic = virtual_mic(&cable);
@@ -256,7 +308,7 @@ unsafe fn open(from: &str, into: &str, monitor: Option<&str>) -> Result<Running,
     capture.Start().map_err(|e| e.to_string())?;
     render.Start().map_err(|e| e.to_string())?;
     log::info!("mic: {} ch at {} Hz -> cable {} ch, {} ms of mic room, {} ms of cable room{}", input.channels, input.rate, output.channels, capture.GetBufferSize().map_or(0, |f| f * 1000 / RNNOISE_RATE), out_size * 1000 / RNNOISE_RATE, if monitor.is_some() { ", played back" } else { "" });
-    Ok(Running { capture, reader, in_ch: input.channels, render, writer, event, out_size, out_ch: output.channels, rate: RNNOISE_RATE, monitor, monitor_id, virtual_mic })
+    Ok(Running { capture, reader, in_ch: input.channels, loopback, render, writer, event, out_size, out_ch: output.channels, rate: RNNOISE_RATE, monitor, monitor_id, virtual_mic })
 }
 
 unsafe fn open_monitor(id: &str) -> Result<Monitor, String> {
@@ -270,7 +322,7 @@ unsafe fn open_monitor(id: &str) -> Result<Monitor, String> {
     Ok(Monitor { client, writer, ch: info.channels, size })
 }
 
-unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<(), String> {
+unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool, held: &AtomicBool, second_ms: u32) -> Result<(), String> {
     join_pro_audio();
     let started = Instant::now();
     let ms = |n: usize| s.rate as usize * s.out_ch * n / 1000;
@@ -310,6 +362,12 @@ unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<
     // wakes that found the cable's buffer empty (it played silence to Discord until this write).
     let (mut skipped, mut ran_dry) = (0u32, 0u32);
     let mut said_level = false;
+    // For a mic or a cable that stops without an error. The cable's event: seconds since the last one, and whether one
+    // ever came. The mic: frames delivered, and the cable's wakes (one each 10 ms) since its last packet. Wakes, not
+    // time: a PC that slept is not a mic that stopped. A muted mic delivers silence, and that is a packet too.
+    let (mut seconds_without, mut woke) = (0u32, false);
+    let (mut delivered, mut wakes_without) = (0u64, 0u32);
+    let holds_at = HOLDS_AFTER as u64 * s.rate as u64 * second_ms as u64 / 1000;
     // A capture error is the microphone gone: the headset's base station dropping off USB for a
     // moment does it (2026-11-01). The session ends and the app starts it again every two seconds
     // until the mic is back; swallowed, Discord would hear silence until the user toggled the mic.
@@ -317,12 +375,18 @@ unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<
         if stop.load(Relaxed) {
             break Ok(());
         }
-        if WaitForSingleObject(s.event, 1000) != WAIT_OBJECT_0 {
+        if WaitForSingleObject(s.event, second_ms) != WAIT_OBJECT_0 {
             if let Err(e) = s.render.GetCurrentPadding() {
                 break Err(format!("cable: {e}"));
             }
+            seconds_without += 1;
+            if stopped(seconds_without, woke) {
+                break Err(format!("cable: no sign of it for {seconds_without} s, and no error"));
+            }
             continue;
         }
+        (seconds_without, woke) = (0, true);
+        wakes_without += 1;
         let now_ms = started.elapsed().as_millis() as u64;
         // Everything the mic has, as mono.
         loop {
@@ -337,6 +401,8 @@ unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<
             if let Err(e) = s.reader.GetBuffer(&mut data, &mut got, &mut flags, None, None) {
                 break 'session Err(format!("mic: {e}"));
             }
+            wakes_without = 0;
+            delivered += got as u64;
             let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
             if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 {
                 skipped += 1;
@@ -347,6 +413,13 @@ unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<
             if let Err(e) = s.reader.ReleaseBuffer(got) {
                 break 'session Err(format!("mic: {e}"));
             }
+        }
+        let quiet_s = wakes_without / (second_ms / 10);
+        if !s.loopback && stopped(quiet_s, delivered > 0) {
+            break Err(format!("mic: not one packet for {quiet_s} s, and no error"));
+        }
+        if delivered >= holds_at {
+            held.store(true, Relaxed);
         }
         // Whole frames: the noise off, evened out, the mic's volume and EQ, then out to every cable channel.
         let (strength, even_out, gain) = (settings.strength(), settings.even_out(), settings.gain());
@@ -603,5 +676,130 @@ mod tests {
         assert_eq!(steer(960, 960, ahead, slack, period), Steer::Stretch(480), "a period short all second");
         assert_eq!(steer(1920, 1920, ahead, slack, period), Steer::Ease(480), "a period extra all second");
         assert_eq!(steer(1440 + 10_000, 1440 + 10_000, ahead, slack, period), Steer::Cut(10_000), "a backlog is cut, not played 2 % fast for seconds");
+    }
+}
+
+#[cfg(test)]
+/// Sessions on fake WASAPI objects: no device is opened.
+mod stall {
+    use super::*;
+    use windows::core::{implement, GUID, Result as R};
+    use windows::Win32::System::Threading::SetEvent;
+    #[implement(IAudioClient)]
+    struct Client;
+    impl IAudioClient_Impl for Client_Impl {
+        fn Initialize(&self, _: AUDCLNT_SHAREMODE, _: u32, _: i64, _: i64, _: *const WAVEFORMATEX, _: *const GUID) -> R<()> { Ok(()) }
+        fn GetBufferSize(&self) -> R<u32> { Ok(1920) }
+        fn GetStreamLatency(&self) -> R<i64> { Ok(0) }
+        fn GetCurrentPadding(&self) -> R<u32> { Ok(0) }
+        fn IsFormatSupported(&self, _: AUDCLNT_SHAREMODE, _: *const WAVEFORMATEX, _: *mut *mut WAVEFORMATEX) -> windows::core::HRESULT { windows::core::HRESULT(0) }
+        fn GetMixFormat(&self) -> R<*mut WAVEFORMATEX> { Err(windows::core::Error::empty()) }
+        fn GetDevicePeriod(&self, _: *mut i64, _: *mut i64) -> R<()> { Ok(()) }
+        fn Start(&self) -> R<()> { Ok(()) }
+        fn Stop(&self) -> R<()> { Ok(()) }
+        fn Reset(&self) -> R<()> { Ok(()) }
+        fn SetEventHandle(&self, _: HANDLE) -> R<()> { Ok(()) }
+        fn GetService(&self, _: *const GUID, _: *mut *mut std::ffi::c_void) -> R<()> { Ok(()) }
+    }
+    /// 10 ms of sound at every other look, `left` times, then nothing and no error. `flags`: what the packets say.
+    #[implement(IAudioCaptureClient)]
+    struct Mic { left: AtomicU32, voice: Vec<f32>, due: AtomicBool, flags: u32 }
+    impl IAudioCaptureClient_Impl for Mic_Impl {
+        fn GetBuffer(&self, data: *mut *mut u8, got: *mut u32, flags: *mut u32, _: *mut u64, _: *mut u64) -> R<()> {
+            unsafe { *data = self.voice.as_ptr() as *mut u8; *got = 480; *flags = self.flags; }
+            Ok(())
+        }
+        fn ReleaseBuffer(&self, _: u32) -> R<()> { self.left.fetch_sub(1, Relaxed); Ok(()) }
+        fn GetNextPacketSize(&self) -> R<u32> {
+            Ok(if self.left.load(Relaxed) > 0 && !self.due.fetch_xor(true, Relaxed) { 480 } else { 0 })
+        }
+    }
+    #[implement(IAudioRenderClient)]
+    struct Cable(std::cell::UnsafeCell<Vec<f32>>, Arc<AtomicU32>);
+    impl IAudioRenderClient_Impl for Cable_Impl {
+        fn GetBuffer(&self, _: u32) -> R<*mut u8> { Ok(unsafe { (*self.0.get()).as_mut_ptr() as *mut u8 }) }
+        fn ReleaseBuffer(&self, _: u32, _: u32) -> R<()> { self.1.fetch_add(1, Relaxed); Ok(()) }
+    }
+    fn mic(packets: u32, flags: u32) -> IAudioCaptureClient {
+        Mic { left: AtomicU32::new(packets), voice: vec![0.1; 480], due: AtomicBool::new(false), flags }.into()
+    }
+
+    /// A second here: the mic may be quiet for 12 wakes after its first packet, 40 before it.
+    const SECOND: u32 = 40;
+
+    /// The cable's event comes `wakes` times, 1 ms apart, then the session gets a moment more. How it ended (`None`: it
+    /// hadn't), whether it held, and the writes to the cable.
+    fn session(reader: IAudioCaptureClient, loopback: bool, wakes: u32) -> (Option<Result<(), String>>, bool, u32) {
+        let (writes, stop, held) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let event = unsafe { CreateEventW(None, false, false, PCWSTR::null()).unwrap() };
+        let (raw, reader) = (event.0 as usize, windows::core::AgileReference::new(&reader).unwrap());
+        let (w, st, h) = (writes.clone(), stop.clone(), held.clone());
+        let t = std::thread::spawn(move || unsafe {
+            let writer = Cable(std::cell::UnsafeCell::new(vec![0.0; 1920 * 2]), w).into();
+            let s = Running { capture: Client.into(), reader: reader.resolve().unwrap(), in_ch: 1, loopback, render: Client.into(), writer, event: HANDLE(raw as *mut _), out_size: 1920, out_ch: 2, rate: 48000, monitor: None, monitor_id: None, virtual_mic: None };
+            run(s, &Settings::default(), &st, &h, SECOND)
+        });
+        let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        for _ in 0..wakes {
+            if t.is_finished() {
+                break;
+            }
+            let _ = unsafe { SetEvent(HANDLE(raw as *mut _)) };
+            wait(1);
+        }
+        for _ in 0..30 {
+            if t.is_finished() {
+                break;
+            }
+            wait(10);
+        }
+        let ended = t.is_finished();
+        stop.store(true, Relaxed);
+        let r = t.join().unwrap();
+        (ended.then_some(r), held.load(Relaxed), writes.load(Relaxed))
+    }
+
+    fn why(ended: Option<Result<(), String>>) -> String {
+        ended.expect("the session goes on").expect_err("an error")
+    }
+
+    #[test]
+    fn a_mic_that_stops_delivering_ends_its_session() {
+        let (ended, held, writes) = session(mic(20, 0), false, 1000);
+        assert!(why(ended).starts_with("mic: not one packet for 3 s"));
+        assert!(held && writes > 0, "it was going before");
+        let (ended, held, _) = session(mic(0, 0), false, 1000);
+        assert!(why(ended).starts_with("mic: not one packet for 10 s"), "one that never starts gets longer");
+        assert!(!held);
+    }
+
+    #[test]
+    fn a_cable_that_stops_asking_ends_the_session() {
+        let (ended, _, writes) = session(mic(u32::MAX, 0), false, 50);
+        assert!(why(ended).starts_with("cable: no sign of it for 3 s"));
+        assert!(writes > 0);
+    }
+
+    /// Its packets say "silent", and they come.
+    #[test]
+    fn a_muted_mic_and_a_quiet_loopback_are_left_alone() {
+        // More than enough wakes for either limit, with the last one just gone.
+        let going = |reader, loopback| {
+            let (ended, held, _) = session(reader, loopback, 100);
+            // The event stops at the end, so the cable is what ends it, and only the cable.
+            assert!(why(ended).starts_with("cable: "));
+            held
+        };
+        assert!(going(mic(u32::MAX, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32), false), "a muted mic holds");
+        going(mic(0, 0), true);
+    }
+
+    #[test]
+    fn a_mic_is_back_once_it_delivers_and_not_when_it_only_opens() {
+        unsafe {
+            assert!(delivers(&mic(u32::MAX, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32), SECOND));
+            assert!(!delivers(&mic(0, 0), SECOND));
+            assert!(!delivers(&mic(10, 0), SECOND), "it stopped again");
+        }
     }
 }

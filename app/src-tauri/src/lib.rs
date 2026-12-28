@@ -29,8 +29,8 @@ struct App {
     autostart: Box<dyn Autostart>,
     /// The MCP endpoint, while the user has agent access switched on.
     agent: std::sync::Mutex<Option<agent::Server>>,
-    /// Set on the way out: `follow_engine` must not take back what `let_go` hands back.
-    leaving: std::sync::atomic::AtomicBool,
+    /// Says on the way out that `follow_engine` must not take back what `let_go` hands back.
+    default_turn: handback::Turn,
 }
 
 /// A development build runs next to the installed app, so it listens next door.
@@ -368,9 +368,22 @@ struct MicState {
     /// (microphone, cable input, output to hear yourself on), while the user has the mic switched on.
     route: Option<(String, String, Option<String>)>,
     session: Option<freeseries::mic::Session>,
+    /// Read it with `problem`: a session that holds has none.
     error: Option<String>,
+    /// Why the sessions keep dying before they hold. Opening one more doesn't clear it, one that holds does.
+    dying: Option<String>,
+    /// When a session last held, or else when this route was first tried.
+    well: Option<std::time::Instant>,
     /// Bumped by every set_mic, so that a retry from before it gives up.
     generation: u64,
+}
+
+impl MicState {
+    /// What is wrong, while the mic is on.
+    fn problem(&self) -> Option<&String> {
+        let holds = self.session.as_ref().is_some_and(|s| s.held.load(std::sync::atomic::Ordering::Relaxed));
+        self.error.as_ref().filter(|_| !holds)
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -378,7 +391,7 @@ struct MicSnapshot {
     running: bool,
     /// For the log and the agent.
     error: Option<String>,
-    /// The same for people: "missing", "refused" (Windows won't open it) or "cable". The page has the words.
+    /// The same for people: "missing", "blocked" (by Windows' privacy settings), "refused" (it won't open, or doesn't go on) or "cable". The page has the words.
     why: Option<&'static str>,
 }
 
@@ -387,6 +400,9 @@ fn mic_why(error: &str) -> &'static str {
     match error.strip_prefix("mic: ") {
         // AUDCLNT_E_DEVICE_INVALIDATED, "element not found": the device under its saved id is gone.
         Some(e) if e.contains("0x88890004") || e.contains("0x80070490") => "missing",
+        // E_ACCESSDENIED: what IAudioClient::Initialize was seen to answer with microphones switched off in Windows'
+        // privacy settings (Mozilla bug 1752163, comment 11). Microsoft documents the code, not this use of it.
+        Some(e) if e.contains("0x80070005") => "blocked",
         Some(_) => "refused",
         None => "cable",
     }
@@ -396,15 +412,34 @@ fn mic_why(error: &str) -> &'static str {
 fn mic_problem(error: &str) -> &'static str {
     match mic_why(error) {
         "missing" => "Mic failed: your microphone isn't plugged in. It goes live again when it is back.",
+        "blocked" => "Mic failed: Windows blocks it. In Windows Settings, Privacy, Microphone, let desktop apps use the microphone.",
         "refused" => "Mic failed: Windows won't open your microphone. Replug it, or switch it off and on.",
         _ => "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again.",
     }
 }
 
-const MIC_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+const MIC_RETRY: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 10 } else { 2000 });
+
+/// `freeseries::mic::start`, or a fake.
+type OpenMic = fn(&str, &str, Option<&str>, std::sync::Arc<freeseries::mic::Settings>, Box<dyn Fn(String) + Send + Sync>) -> Result<freeseries::mic::Session, String>;
+
+/// A mic path that was open has died. One that dies before it holds, again and again, is failing just like one that
+/// doesn't open: the page moves on to the next mic, and the user is told. Dying once is a hiccup, mended in two seconds.
+fn mic_lost(mic: &MicShared, generation: u64, error: String) {
+    let mut s = mic.state.lock().unwrap();
+    if s.generation != generation {
+        return;
+    }
+    let now = std::time::Instant::now();
+    if s.session.as_ref().is_some_and(|s| s.held.load(std::sync::atomic::Ordering::Relaxed)) {
+        (s.well, s.error, s.dying) = (Some(now), None, None);
+    } else if s.well.is_none_or(|well| now.duration_since(well) >= MIC_RETRY * 2) {
+        (s.error, s.dying) = (Some(error.clone()), Some(error));
+    }
+}
 
 /// Opens the mic path for the stored route, or closes it when there is none.
-fn mic_apply(mic: &std::sync::Arc<MicShared>, generation: u64) {
+fn mic_apply(mic: &std::sync::Arc<MicShared>, generation: u64, open: OpenMic) {
     use std::sync::atomic::Ordering::Relaxed;
     let mut s = mic.state.lock().unwrap();
     if s.generation != generation {
@@ -415,34 +450,44 @@ fn mic_apply(mic: &std::sync::Arc<MicShared>, generation: u64) {
         s.error = None;
         return;
     };
+    s.well.get_or_insert_with(std::time::Instant::now);
     let retry = {
         let mic = mic.clone();
-        move || {
+        move |died: Option<String>| {
             mic.alive.store(false, Relaxed);
             let mic = mic.clone();
             std::thread::spawn(move || {
+                if let Some(e) = died {
+                    mic_lost(&mic, generation, e);
+                }
                 std::thread::sleep(MIC_RETRY);
-                mic_apply(&mic, generation);
+                mic_apply(&mic, generation, open);
             });
         }
     };
     mic.alive.store(true, Relaxed); // before the start: a session that dies right away clears it, and that has to stand
-    match freeseries::mic::start(&from, &into, monitor.as_deref(), mic.settings.clone(), Box::new(retry.clone())) {
+    match open(&from, &into, monitor.as_deref(), mic.settings.clone(), Box::new({ let retry = retry.clone(); move |e| retry(Some(e)) })) {
         Ok(session) => {
             s.session = Some(session);
-            s.error = None;
+            s.error = s.dying.clone();
         }
         Err(e) => {
             if s.error.as_ref() != Some(&e) {
                 log::warn!("mic: {e} (tried again every {} s, said once)", MIC_RETRY.as_secs());
             }
             s.error = Some(e);
-            retry();
+            retry(None);
         }
     }
 }
 
-/// Whether a microphone that didn't open would now.
+/// What is wrong with the mic, or `last` while it is being opened: that keeps the lock, for as long as a driver takes,
+/// and `follow_engine` has the Windows default to look after.
+fn mic_error(mic: &MicShared, last: Option<String>) -> Option<String> {
+    mic.state.try_lock().map_or(last, |s| s.problem().cloned())
+}
+
+/// Whether a microphone that didn't work would now. Takes a few seconds when it opens.
 #[tauri::command(async)]
 fn mic_opens(id: String) -> bool {
     freeseries::mic::opens(&id)
@@ -460,10 +505,11 @@ fn set_mic(mic: State<Mic>, from: Option<String>, into: Option<String>, monitor:
     let generation = {
         let mut s = mic.0.state.lock().unwrap();
         s.route = from.zip(into).map(|(from, into)| (from, into, monitor));
+        (s.dying, s.well) = (None, None); // another route, another chance
         s.generation += 1;
         s.generation
     };
-    mic_apply(&mic.0, generation);
+    mic_apply(&mic.0, generation, freeseries::mic::start);
 }
 
 /// How much background noise is removed: 0 none, 1 all RNNoise can.
@@ -512,7 +558,9 @@ fn mic_spectrum(mic: State<Mic>, bands: usize) -> Option<Vec<f32>> {
 #[tauri::command(async)]
 fn mic_snapshot(mic: State<Mic>) -> MicSnapshot {
     let s = mic.0.state.lock().unwrap();
-    MicSnapshot { running: s.session.is_some() && mic.0.alive.load(std::sync::atomic::Ordering::Relaxed), error: s.error.clone(), why: s.error.as_deref().map(mic_why) }
+    let error = s.problem().cloned();
+    let running = error.is_none() && s.session.is_some() && mic.0.alive.load(std::sync::atomic::Ordering::Relaxed);
+    MicSnapshot { running, why: error.as_deref().map(mic_why), error }
 }
 
 /// Peak of the cleaned-up voice since the last call, linear, 1.0 = full scale.
@@ -638,15 +686,18 @@ fn main_virtual_device(ours: &[DeviceInfo]) -> Option<String> {
     ours.iter().find(|d| d.name.to_lowercase().starts_with("freeseries (")).or(ours.first()).map(|d| d.id.clone())
 }
 
+/// What the tooltip says when Windows plays to a device that isn't ours, so past the EQ and the mixer: Windows likes to
+/// take a new device for its default. It may be the user's choice, so it is only said.
+fn plays_past_us(default: &str, all: &[DeviceInfo]) -> Option<String> {
+    let device = all.iter().find(|d| d.id == default)?;
+    (!ours_of(all).contains(device)).then(|| format!("Windows plays to {}, not through FreeSeries.", device.name))
+}
+
 type WindowsHandback = handback::Handback<freeseries::default_output::WindowsDefaults, handback::FileStore>;
 
 /// How long a failure may last before it is more than a hiccup: the default is handed back, the
 /// tray says so, and Windows shows one notification.
 const HICCUP: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// How often moving the Windows default is tried again while it isn't finished: each try lists every
-/// device three times, and one that Windows refuses is a line in the log.
-const HANDBACK_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One thing that can fail (the output, the mic), followed over time. Failures were found by friends
 /// in Discord calls or in the log (2026-11-20: the mic retried a missing headset 1411 times in 47
@@ -691,11 +742,21 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
         }
     }
     std::thread::spawn(move || {
+        use freeseries::default_output::{DefaultOutput, Role};
         use tauri_plugin_notification::NotificationExt;
+        // Held for as long as we run: the watchdog of an earlier FreeSeries ends when it sees it.
+        let lock = handback::lock_file(&state_file);
+        let mut running = None;
+        if installed {
+            running = handback::claim(&lock, std::time::Duration::from_secs(2)).map_err(|e| log::warn!("an earlier FreeSeries may still move the Windows default: {e}")).ok();
+        }
         let handback = WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file) };
         let mut playing_on: Option<String> = None;
-        let mut unfinished: Option<std::time::Instant> = None; // the default isn't where it belongs yet, last tried then
+        let mut upkeep = handback::Upkeep::start(std::time::Instant::now());
+        // The Windows default as last looked at, when, and what there is to say about it.
+        let (mut default, mut default_seen, mut past_us) = (None, std::time::Instant::now(), None);
         let (mut output, mut better, mut mic) = (Failing::default(), Failing::default(), Failing::default());
+        let mut mic_wrong: Option<String> = None;
         let mut tooltip = String::new();
         loop {
             let now = std::time::Instant::now();
@@ -716,8 +777,8 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
             // Playing, but not where it should: the headset is there and Windows won't open it.
             let refused = refused.filter(|_| matches!(status, Status::Running { .. }));
             let (better_problem, tell_better) = better.update(refused.map(|r| format!("{} won't open, so the sound is on another output. Replug it, or switch it off and on.", r.name)), now);
-            let mic_error = app.state::<Mic>().0.state.lock().unwrap().error.clone(); // set only while the mic is on
-            let (mic_problem, tell_mic) = mic.update(mic_error.map(|e| mic_problem(&e).into()), now);
+            mic_wrong = mic_error(&app.state::<Mic>().0, mic_wrong); // set only while the mic is on
+            let (mic_problem, tell_mic) = mic.update(mic_wrong.as_deref().map(|e| mic_problem(e).into()), now);
 
             let target = match &status {
                 Status::Running { output } => Some(output.clone()),
@@ -725,10 +786,13 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
                 Status::Reconnecting { .. } if output_problem.is_some() => None,
                 Status::Reconnecting { .. } => playing_on.clone(), // a hiccup, not an absence
             };
-            let leaving = app.state::<App>().leaving.load(std::sync::atomic::Ordering::Relaxed);
-            if installed && !leaving && (target != playing_on || unfinished.is_some_and(|tried| now.duration_since(tried) >= HANDBACK_RETRY)) {
+            if installed && running.is_none() {
+                running = handback::claim(&lock, std::time::Duration::ZERO).ok();
+            }
+            let due = installed && upkeep.due(target != playing_on, target.is_none(), &handback.defaults, now);
+            let done = if !due { None } else { app.state::<App>().default_turn.unless_leaving(|| {
                 let listed = listed();
-                let done = match &target {
+                match &target {
                     Some(output) => {
                         let done = listed.is_some_and(|(ours, others)| handback.running(output, main_virtual_device(&ours).as_deref(), &others));
                         if freeseries::default_output::calls_off_cable(&handback.defaults, &cables()) {
@@ -740,9 +804,21 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
                         release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
                         listed.is_some_and(|(ours, others)| handback.away(&ids(ours), &others))
                     }
-                };
-                unfinished = (!done).then_some(now);
+                }
+            }) };
+            if let Some(done) = done {
+                upkeep.did(done, &handback.defaults, now);
             }
+            if installed && (due || now.duration_since(default_seen) >= handback::RETRY) {
+                default_seen = now;
+                let is = handback.defaults.get(Role::Console);
+                if is != default {
+                    if let Ok(all) = Wasapi.outputs() {
+                        (past_us, default) = (is.as_deref().and_then(|is| plays_past_us(is, &all)), is);
+                    }
+                }
+            }
+            let past_us = past_us.clone().filter(|_| upkeep.done() && matches!(status, Status::Running { .. }));
             playing_on = target;
 
             for (problem, tell) in [(&output_problem, tell_output), (&better_problem, tell_better), (&mic_problem, tell_mic)] {
@@ -751,7 +827,7 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
                     let _ = app.notification().builder().title("FreeSeries").body(problem.as_str()).show();
                 }
             }
-            let problems: Vec<String> = [output_problem, better_problem, mic_problem].into_iter().flatten().collect();
+            let problems: Vec<String> = [output_problem, better_problem, mic_problem, past_us].into_iter().flatten().collect();
             let text = std::iter::once(app.package_info().name.clone()).chain(problems.iter().cloned()).collect::<Vec<_>>().join("
 ");
             if text != tooltip {
@@ -766,23 +842,33 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
 }
 
 /// On the way out nobody is there to try again later, so it is tried a few times now. Not for long: Windows gives a
-/// shutdown 5 s, and the watchdog must not take the default from an app that was started again.
-fn hand_back_now(state_file: std::path::PathBuf) {
-    let handback = WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file) };
+/// shutdown 5 s, and the installer waits for this. Says whether it is done.
+fn hand_back_now(state_file: &std::path::Path) -> bool {
     for pause_ms in [0, 400, 800] {
         std::thread::sleep(std::time::Duration::from_millis(pause_ms));
-        if listed().is_some_and(|(ours, others)| handback.away(&ids(ours), &others)) {
-            return;
+        if hand_back_once(state_file) {
+            return true;
         }
     }
     log::warn!("Windows may still play into FreeSeries: its default output couldn't be handed back");
+    false
+}
+
+fn hand_back_once(state_file: &std::path::Path) -> bool {
+    let handback = WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file.into()) };
+    listed().is_some_and(|(ours, others)| handback.away(&ids(ours), &others))
 }
 
 /// `--watchdog <pid> <state file>`: waits for the app to be gone, then makes sure Windows isn't left playing into our device.
+/// With nothing else plugged in it stays until there is. Not for process 0: that is the installer, which waits for us.
 fn watchdog(pid: &str, state_file: &str) {
-    freeseries::default_output::wait_for_exit(pid.parse().unwrap_or(0));
-    hand_back_now(state_file.into());
+    let (pid, state_file) = (pid.parse().unwrap_or(0), std::path::Path::new(state_file));
+    freeseries::default_output::wait_for_exit(pid);
+    let done = hand_back_now(state_file);
     release_apps(&WindowsRouting);
+    if pid != 0 && !done {
+        handback::keep_trying(&handback::lock_file(state_file), handback::RETRY, || hand_back_once(state_file));
+    }
 }
 
 /// Quitting takes the engine away, and with it everything that listens to the virtual devices. Apps
@@ -803,10 +889,10 @@ fn release_apps(routing: &dyn AppRouting) {
 /// go back to where they were. The default first: at a shutdown there may be no time for the rest, and a PC that comes up
 /// with our device as its default is silent until somebody starts us.
 fn let_go(app: &tauri::AppHandle) {
-    app.state::<App>().leaving.store(true, std::sync::atomic::Ordering::Relaxed);
+    app.state::<App>().default_turn.leave();
     if !cfg!(debug_assertions) {
         if let Ok(dir) = app.path().app_data_dir() {
-            hand_back_now(dir.join(HANDBACK_FILE));
+            hand_back_now(&dir.join(HANDBACK_FILE));
         }
         release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
     }
@@ -965,7 +1051,7 @@ pub fn run() {
                 .rotation_strategy(RotationStrategy::KeepSome(3))
                 .build(),
         )
-        .manage(App { engine: Engine::start(Native, headset.clone()), autostart: Box::new(TaskScheduler { task: "freeseries", args: MINIMIZED }), agent: Default::default(), leaving: Default::default() })
+        .manage(App { engine: Engine::start(Native, headset.clone()), autostart: Box::new(TaskScheduler { task: "freeseries", args: MINIMIZED }), agent: Default::default(), default_turn: Default::default() })
         .manage(headset)
         .manage(Mic::default())
         .manage(flyout::Flyout::default())
@@ -1051,9 +1137,12 @@ pub fn run() {
                 }
             }
             app.manage(resume::Keeper::start(store, resume::PAUSE));
-            match freeseries::watch::devices(app.state::<App>().engine.looker()) {
+            // The page's lists, of outputs and microphones, are read again as well.
+            let (look, page) = (app.state::<App>().engine.looker(), app.handle().clone());
+            let tell = freeseries::watch::settled(std::time::Duration::from_millis(500), move || drop(page.emit("devices", ())));
+            match freeseries::watch::devices(move || { look(); tell(); }) {
                 Ok(watch) => drop(app.manage(watch)),
-                Err(e) => log::warn!("Windows doesn't say when outputs change ({e}): noticed within two seconds instead"),
+                Err(e) => log::warn!("Windows doesn't say when outputs change ({e}): the engine notices within two seconds instead, the page when it looks"),
             }
             let resources = app.path().resource_dir()?.join("resources");
             let bridge = std::sync::Arc::new(UiBridge::default());
@@ -1099,13 +1188,92 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{mic_why, Failing, HICCUP};
+    use super::{mic_apply, mic_error, mic_problem, mic_why, Failing, MicShared, OpenMic, HICCUP, MIC_RETRY};
 
     #[test]
     fn a_missing_cable_is_not_called_a_missing_microphone() {
         assert_eq!(mic_why("mic: device {0.0.1}: Element not found. (0x80070490)"), "missing");
         assert_eq!(mic_why("mic: The device did not answer. (0x887C003A)"), "refused");
         assert_eq!(mic_why("device {0.0.0}: Element not found. (0x80070490)"), "cable");
+    }
+
+    #[test]
+    fn windows_microphone_switch_is_not_called_a_broken_mic() {
+        assert_eq!(mic_why("mic: Access is denied. (0x80070005)"), "blocked");
+        assert!(!mic_problem("mic: Access is denied. (0x80070005)").contains("Replug"));
+        assert_eq!(mic_why("cable: Access is denied. (0x80070005)"), "cable");
+    }
+
+    /// A mic path whose sessions come from `open`, switched on.
+    fn switched_on(open: OpenMic) -> std::sync::Arc<MicShared> {
+        let mic = std::sync::Arc::new(MicShared::default());
+        mic.state.lock().unwrap().route = Some(("mic".into(), "cable".into(), None));
+        mic_apply(&mic, 0, open);
+        mic
+    }
+
+    /// The first answer other than nothing within `tries` attempts to open it.
+    fn wrong_within(mic: &MicShared, tries: u32) -> Option<String> {
+        (0..tries).find_map(|_| {
+            std::thread::sleep(MIC_RETRY);
+            mic.state.lock().unwrap().problem().cloned()
+        })
+    }
+
+    #[test]
+    fn a_mic_that_opens_and_dies_every_time_is_failing_and_stays_so() {
+        let mic = switched_on(|_, _, _, _, on_lost| {
+            std::thread::spawn(move || on_lost("mic: gone quiet".into()));
+            Ok(Default::default())
+        });
+        assert_eq!(wrong_within(&mic, 50).as_deref(), Some("mic: gone quiet"));
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(1));
+            assert!(mic.state.lock().unwrap().problem().is_some(), "opening it again is not a cure");
+        }
+        // The next one holds.
+        let mut s = mic.state.lock().unwrap();
+        s.generation += 1;
+        s.session = Some(Default::default());
+        s.session.as_ref().unwrap().held.store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(s);
+        assert_eq!(mic_error(&mic, None), None);
+    }
+
+    #[test]
+    fn a_mic_that_worked_and_died_once_is_a_hiccup() {
+        static OPENS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let mic = switched_on(|_, _, _, _, on_lost| {
+            let session = freeseries::mic::Session::default();
+            session.held.store(true, std::sync::atomic::Ordering::Relaxed);
+            if OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                std::thread::spawn(move || on_lost("mic: gone".into()));
+            }
+            Ok(session)
+        });
+        assert_eq!(wrong_within(&mic, 10), None);
+        assert_eq!(OPENS.load(std::sync::atomic::Ordering::Relaxed), 2, "opened again, once");
+    }
+
+    #[test]
+    fn a_mic_that_takes_long_to_open_holds_nothing_else_up() {
+        static OPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let mic = std::sync::Arc::new(MicShared::default());
+        mic.state.lock().unwrap().route = Some(("mic".into(), "cable".into(), None));
+        let opens = mic.clone();
+        let t = std::thread::spawn(move || {
+            mic_apply(&opens, 0, |_, _, _, _, _| {
+                OPENING.store(true, std::sync::atomic::Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(Default::default())
+            })
+        });
+        while !OPENING.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(mic_error(&mic, Some("as before".into())).as_deref(), Some("as before"), "it waited for the open");
+        t.join().unwrap();
+        assert_eq!(mic_error(&mic, Some("as before".into())), None);
     }
 
     #[test]
@@ -1123,6 +1291,16 @@ mod tests {
     }
 
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_default_that_isnt_ours_is_named() {
+        let device = |id: &str, name: &str| super::DeviceInfo { id: id.into(), name: name.into(), channels: 2, sample_rate: 48000, spatial: false };
+        let all = [device("fx", "FreeSeries (FxSound Audio Enhancer)"), device("chat", "FreeSeries Chat (FxSound Audio Enhancer)"), device("usb", "Speakers (USB)")];
+        assert_eq!(super::plays_past_us("usb", &all).as_deref(), Some("Windows plays to Speakers (USB), not through FreeSeries."));
+        assert_eq!(super::plays_past_us("fx", &all), None);
+        assert_eq!(super::plays_past_us("chat", &all), None, "ours too");
+        assert_eq!(super::plays_past_us("gone", &all), None);
+    }
 
     #[test]
     fn a_failure_is_told_once_after_a_hiccup() {

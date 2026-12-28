@@ -40,6 +40,41 @@ export const shortName = (name: string): string => {
 /** NVIDIA Broadcast has already removed the noise: RNNoise on top only adds its own artefacts. */
 export const isBroadcast = (name: string | undefined): boolean => !!name?.includes("NVIDIA Broadcast");
 
+/** Listed, and not part of the headset that is switched off (`away`): Windows lists that one all the same. */
+export const isThere = (id: string, listed: Device[], away: string | null): boolean => listed.some((d) => d.id === id && !(away && d.name.includes(away)));
+
+/** How a device list stands. `known`: there has been one. `late`: the last question has no answer, or none yet after a while. */
+export interface ListState { known: boolean; late: boolean }
+
+/**
+ * Reads a device list, one question at a time: asked again meanwhile, it looks once more after that. A list that fails, or
+ * takes longer than `patience`, shows as null and is no news about any device. Neither is one without a device that is always
+ * there (`expected`, by id), as Windows leaves out what it can't open right then: that has to be so twice, `doubt` ms apart.
+ * Resolves to whether there is a list.
+ */
+export function deviceReader(ask: () => Promise<Device[]>, show: (found: Device[] | null) => void, expected: () => string[] = () => [], { doubt = 500, patience = 2000 } = {}): () => Promise<boolean> {
+  let asking: Promise<boolean> | null = null;
+  let next: Promise<boolean> | null = null;
+  let missing = "";
+  let since = 0;
+  const look = async () => {
+    const slow = setTimeout(() => show(null), patience);
+    const found = await ask().catch(() => null);
+    clearTimeout(slow);
+    asking = null;
+    const without = found ? expected().filter((id) => !found.some((d) => d.id === id)).join("|") : missing;
+    if (without !== missing) [missing, since] = [without, performance.now()];
+    if (found && missing && performance.now() - since < doubt) {
+      setTimeout(read, doubt * 1.2);
+      return false;
+    }
+    show(found);
+    return found !== null;
+  };
+  const read = (): Promise<boolean> => (asking ? (next ??= asking.then(() => ((next = null), read()))) : (asking = look()));
+  return read;
+}
+
 /**
  * The microphone to use: the pinned one, then the list in order, the first that is there. `away`: the
  * model of a headset that is switched off, whose mic Windows lists all the same. With none there it is
@@ -47,7 +82,7 @@ export const isBroadcast = (name: string | undefined): boolean => !!name?.includ
  */
 export function pickMic(mic: { list: { id: string; name: string }[]; chosen: string | null; autoSwitch: boolean }, listed: Device[], away: string | null, refused: string[] = []): string | null {
   const ordered = [...mic.list.filter((m) => m.id === mic.chosen), ...mic.list.filter((m) => m.id !== mic.chosen)];
-  const here = (id: string) => !refused.includes(id) && listed.some((d) => d.id === id && !(away && d.name.includes(away)));
+  const here = (id: string) => !refused.includes(id) && isThere(id, listed, away);
   return ((mic.autoSwitch && ordered.find((m) => here(m.id))) || ordered[0])?.id ?? null;
 }
 
@@ -55,6 +90,8 @@ export function pickMic(mic: { list: { id: string; name: string }[]; chosen: str
 export function micProblem(why: NonNullable<MicSnapshot["why"]>, name: string): { short: string; long: string } {
   if (why === "cable") return { short: "VB-CABLE doesn't open", long: "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again." };
   if (why === "missing") return { short: "Not plugged in", long: `Mic failed: ${name} isn't plugged in. It goes live again when it is back.` };
+  // The privacy switch is for all desktop apps, so another microphone wouldn't open either.
+  if (why === "blocked") return { short: "Blocked by Windows", long: "Mic failed: Windows blocks it. In Windows Settings, Privacy, Microphone, let desktop apps use the microphone." };
   return { short: "Windows won't open it", long: `Mic failed: Windows won't open ${name}. Replug it, or switch it off and on.` };
 }
 
@@ -73,6 +110,22 @@ export const EXTRA_CHANNELS: { key: ExtraChannel; label: string }[] = [{ key: "m
 /** The channel on the other side of the balance from Game: the one the user chose, or the only one there is. */
 export const balanceChannel = (channels: VirtualChannel[], wanted: ExtraChannel): VirtualChannel | undefined =>
   channels.find((c) => c.key === wanted) ?? channels[1];
+
+/** How much the balance takes off a channel's fader, 0 to -1. It only ever turns one side down, and none while there is no `other` side. */
+export const balancePull = (key: string, other: string | undefined, balance: number): number =>
+  other === undefined ? 0 : key === other ? Math.min(0, balance) : key === "main" ? Math.min(0, -balance) : 0;
+
+/** Windows plays into something that isn't ours, so nothing done here is heard. Not known (yet) is no. */
+export const playsPast = (windowsDefault: string | null | undefined, ours: string[]): boolean => !!windowsDefault && ours.length > 0 && !ours.includes(windowsDefault);
+
+/**
+ * The channel an app is on, the first one if it isn't on another. Playing: where Windows has it pinned. Otherwise nothing
+ * is pinned (Stop hands every app back), and it is the one it goes to at Start (`remembered`, a channel's key).
+ */
+export function channelOfApp<C extends { key: string; deviceId: string }>(name: string, apps: { name: string; device: string | null }[], channels: C[], remembered: string | undefined, playing: boolean): C {
+  const pinned = apps.find((a) => a.name === name && a.device)?.device;
+  return channels.find((c) => (playing ? c.deviceId === pinned : c.key === remembered)) ?? channels[0];
+}
 
 /** The channels that exist on this PC: one per freeseries virtual device, Game, Media, Chat, then any other. */
 export function virtualChannels(devices: Device[], known: Record<string, string> = {}): VirtualChannel[] {

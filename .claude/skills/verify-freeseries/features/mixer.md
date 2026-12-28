@@ -23,6 +23,9 @@ Preconditions: audio started.
 - `journeys add-leave`: the Mixer is left while a channel installs, and while one fails.
 - `journeys arrows-twice`: two quick arrow keys on an app, with a slow Windows (`apps.slow(200)`).
 - `journeys chat-first balance-with`: Chat without Media, and the balance choice in the Mixer and on the plugin page.
+- `journeys balance-alone`: a balance whose other channel is gone takes nothing off.
+- `journeys default-elsewhere default-moved`: Windows' default moves away (`windowsPlays(false)`): the rail, the notice, its button, and that nothing moves.
+- `journeys move-stopped`: an app moved while audio is stopped, and where it is through the next start.
 
 ## Gotchas
 

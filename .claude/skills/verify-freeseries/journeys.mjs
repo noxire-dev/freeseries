@@ -33,6 +33,10 @@ const noCodes = "call (() => { const bad = document.body.innerText.match(/0x[0-9
 // Where the Mic page's EQ begins: a message above it must not push it down.
 const still = "call (() => { const at = [...document.querySelectorAll('.page h2')].find((h) => h.textContent === 'Mic EQ').getBoundingClientRect().top, size = 'at' + innerWidth; window[size] ??= at; if (at !== window[size]) throw new Error(`the EQ moved from ${window[size]} to ${at}`); })()";
 
+// Playing, and the voice goes out over the headset's mic with a second one behind it. All of it saved.
+const live = [...playing, "click button.nav::Mic", "click button.link::Add", "click button.link::Add", "click input[aria-label=\"Mic on\"]", "see button.status::Mic live", "wait 700"];
+const boxes = "[...document.querySelectorAll('.nav, .status, main h2, main .row, main .actions, main .step, main .strip-col')].map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join(); }).join(' ')";
+
 export const journeys = {
   start: [...playing, "see section[aria-label=\"Output\"]", "shot start-mixer", "go /", "see button.status::Playing on"],
   // A stranger's first minute: install the device, take what Windows plays on, start. Then no more setup.
@@ -99,7 +103,7 @@ export const journeys = {
   // A preset for one app: loads when it opens, goes back when it closes, also after a restart in between.
   "app-preset": ["go /?media&chat", "call apps.close('VALORANT-Win64-Shipping')", ...playing.slice(1),
     "click section[aria-label=\"Game channel\"] .preset-trigger", "click button.preset-row::Bass boost",
-    "call apps.open('VALORANT-Win64-Shipping')", "see li.app::VALORANT", "wait 2500", "click section[aria-label=\"Game channel\"] .preset-trigger", "click button.preset-row::Footsteps",
+    "call apps.open('VALORANT-Win64-Shipping')", "see li.app::VALORANT", "wait 5200", "click section[aria-label=\"Game channel\"] .preset-trigger", "click button.preset-row::Footsteps",
     "click section[aria-label=\"Game channel\"] .preset-trigger", "click .fold summary::When an app opens", "pick .app-rule-form select >> VALORANT-Win64-Shipping", "shot app-rule-form", "click .app-rule-form button", "see .app-rules li::VALORANT", "shot app-rule",
     "click button.preset-row::Bass boost", "see li.app::Loads Footsteps", "shot app-rule-mixer",
     "call apps.close('VALORANT-Win64-Shipping')", "gone li.app::VALORANT", "wait 11000",
@@ -241,7 +245,7 @@ export const journeys = {
     "go /", "click button.nav::Settings", "see .shortcut::Ctrl+Shift+K", "see .shortcut::None", "click button::Reset to default", "see .shortcut::Ctrl+Shift+F9", "see button:disabled::Reset to default",
     "size 860x600", "click .shortcut::Ctrl+Shift+F9", "key Ctrl+Shift+F10", "see .row-detail::Already Next", "shot shortcuts-small"],
   // QA round 3 (2026-12-27). Leaving a page took what was still running with it.
-  "setup-leave": ["go /?fresh", "click button::Install", "click button.nav::Mixer", "click button.status", "see button:disabled::Waiting for Windows", "shot setup-installing-back", "see .step.is-done::Installed as", "click button::Start", nav("Mixer"), "see button.status::Playing on", "wait 400", "click button.nav::Devices", "see .row .badge::Default", "gone .row-detail::Not your default yet", "shot setup-left"],
+  "setup-leave": ["go /?fresh", "click button::Install", "click button.nav::Mixer", "click button.status", "see button:disabled::Waiting for Windows", "shot setup-installing-back", "see .step.is-done::Installed as", "click button::Start", nav("Mixer"), "see button.status::Playing on", "wait 400", "click button.nav::Devices", "see .row .badge::Default", "gone .row-detail::Not your default", "shot setup-left"],
   "add-leave": [...playing, "click button::Add Media channel", nav("Devices"), nav("Mixer"), "see button:disabled::Waiting for Windows", "see button:disabled::Add Chat channel", "shot add-back", "see section[aria-label=\"Media channel\"]",
     // The first try fails while another page is open: it is said on the way back.
     "call window.failSetup('Windows was not given permission.')", "click button::Add Chat channel", nav("Devices"), "wait 1600", nav("Mixer"), "see .notice-float::not given permission", "shot add-failed", "click .notice-float button[aria-label=Close]", "gone .notice-float", "click button::Add Chat channel", "see section[aria-label=\"Chat channel\"]", "wait 400"], // its last save is out before the next journey clears
@@ -280,6 +284,72 @@ export const journeys = {
     "value input[aria-label=\"Band 1 gain\"] >> −5.0 dB", "click button::Undo", "value input[aria-label=\"Band 1 gain\"] >> +3.0 dB", "click button::Undo", "gone input[aria-label=\"Band 1 gain\"]"],
   // Offline, the search said "Failed to fetch", and went on saying it.
   "correction-offline": [...playing, "click button.nav::Devices", "call (() => { window.fetch = () => Promise.reject(new TypeError('Failed to fetch')); })()", "click main button::Find yours", "click .picker input", "key Ctrl+a", "type Arc", "see .picker .notice::Couldn't load the headphone list from GitHub. Check your connection, then type again.", "hover .picker .notice", "shot correction-offline", "size 860x600", "wait 300", "hover .picker .notice", "shot correction-offline-small", "click .picker input", autoEq, "type t", "see .picker .row::Arctis One", "gone .picker .notice"],
+  // QA 2026-12-28. The balance stayed in force after the channel on its other side was gone.
+  "balance-alone": ["go /?media", ...playing.slice(1), `call (async () => { ${setRange} set(document.querySelector('.crossfade input'), 1); await wait(400); })()`,
+    "go /", "see button.status::Playing on", "gone .crossfade", "wait 300", "call (() => { const v = window.plans.at(-1).channels[0].volume; if (v !== 1) throw new Error(`the fader is at the top and the engine got ${v}`); })()", "shot balance-alone"],
+  "default-elsewhere": ["go /?fresh", "click button::Install", "see .step.is-done::Installed as", "click button.nav::Devices", "click button.link::Add", "click button.button-primary::Start", "see h2.toolbar-title::Mixer", "see button.status::Playing on", "wait 3500", "see .notice::Windows plays past FreeSeries", "see button.status::Playing, not default"],
+  // The default moves while it plays: said in fixed places, taken back by the button and never by itself.
+  "default-moved": ["go /?media", ...playing.slice(1), "wait 4500", "gone .notice", "shot default-ours",
+    `call (() => { window.boxes = () => [...document.querySelectorAll('.nav, .status, .strip-col, .crossfade, .fader')].map((e) => { const r = e.getBoundingClientRect(); return [r.top, r.left, r.width, r.height].map(Math.round).join(); }).join(' '); window.before = boxes(); })()`,
+    "call window.windowsPlays(false)", "wait 4000", "see .notice-float::Windows plays past FreeSeries", "see button.status::Playing, not default", "shot default-moved",
+    "call (() => { if (boxes() !== before) throw new Error('something on the page moved'); })()",
+    "size 860x600", "wait 300", "inview .notice-float", "shot default-moved-small", "size 1040x700",
+    "click .notice-float button[aria-label=Close]", "gone .notice-float", "wait 3500", "gone .notice-float", "see button.status::Playing, not default",
+    "click button.nav::Devices", "see .row-detail::Not your default", "shot default-moved-devices",
+    "call window.windowsPlays(true)", "see button.status::Playing on", "click button.nav::Mixer", "call window.windowsPlays(false)", "wait 4000", "click .notice-float button::Send Windows' sound through FreeSeries", "gone .notice-float", "see button.status::Playing on"],
+  // A test ends with the window, and the sound from before it is back.
+  "ear-tray": [...playing, "click button.nav::Devices", "click .row button.link::Start", "click button::Start the test", "wait 200", "call (() => { if (!window.probe) throw new Error('the test never played'); })()", hidden(true), "wait 300", "call (() => { if (window.probe) throw new Error('the test signal still plays'); })()",
+    hidden(false), "see button::Start the test", "shot ear-tray"],
+  "blind-tray": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click .fold summary::Compare two presets blind", "click .compare-form button", "see .blind", "click button.blind-swap", hidden(true), "wait 300",
+    "call (() => { if (window.plans.at(-1).channels[0].preset.bands.length) throw new Error('a preset of the test still plays'); })()", hidden(false), "gone .blind", "see .preset-trigger-name::Flat", "shot blind-tray",
+    hidden(true), tray("sound:Footsteps"), "see button.nav::Footsteps", hidden(false),
+    // With the window open, a pick from the tray ends it too, and does what it says.
+    "click button.preset-trigger", "click .fold summary::Compare two presets blind", "click .compare-form button", "see .blind", tray("sound:Bass boost"), "gone .blind", "see .preset-trigger-name::Bass boost",
+    "click button.preset-trigger", "click .fold summary::Compare two presets blind", "click .compare-form button", "see .blind", tray("bypass"), "gone .blind", "see button.status::Playing, EQ off"],
+  // Stopped, nobody passes a channel's device on: a move is remembered, and done at Start.
+  "move-stopped": ["go /?media", ...playing.slice(1), "click button.nav::Devices", "click button::Stop", "see button.status::Playback stopped", "click button.nav::Mixer", "click li.app::Spotify", "key ArrowRight", "see li.app[aria-label^=\"Spotify, in Media\"]:focus", "wait 300", "call (() => { if (apps.all().some((a) => a.device)) throw new Error('Spotify is pinned to a device nobody passes on'); })()",
+    "wait 3200", "see li.app[aria-label^=\"Spotify, in Media\"]", "shot move-stopped",
+    // It stays in its column all the way through the start.
+    "call (() => { window.left = 0; const look = () => { const li = document.querySelector('li.app[data-app=Spotify]'); if (li && !li.getAttribute('aria-label').startsWith('Spotify, in Media.')) window.left++; requestAnimationFrame(look); }; look(); })()",
+    tray("running"), "see button.status::Playing on", "wait 6000", "call (() => { if (window.left) throw new Error(`Spotify left Media for ${window.left} frames`); if (!apps.all().find((a) => a.name === 'Spotify').device) throw new Error('not on Media after Start'); })()"],
+  "preset-shared": ["go /?media", ...playing.slice(1), "click button.nav::Game", "click button.preset-trigger", "click button.preset-row::Bass boost", "click button.preset-trigger", "click input[aria-label=\"Preset name\"]", "type Mine", "click .row-form button::Save", "key Escape",
+    "click button.nav::Media", "click button.preset-trigger", "click button.preset-row::Mine", "wait 500", "click button.nav::Game", "wait 200", "click input[aria-label=\"Band 1 gain\"]", "key Ctrl+a", "type -9", "key Enter", "click button.preset-trigger", "click .popover > button::Save changes", "key Escape", "wait 400",
+    "call (() => { const { channels: c } = JSON.parse(localStorage.freeseries); if (c.media.presetName !== 'Mine' || c.main.presetName !== 'Mine' || c.media.preset.bands[0].gainDb !== c.main.preset.bands[0].gainDb) throw new Error(`${c.main.presetName} and ${c.media.presetName}, band 1 is ${c.main.preset.bands[0].gainDb} and ${c.media.preset.bands[0].gainDb} dB`); })()",
+    "click button.nav::Media", "wait 500", "value input[aria-label=\"Band 1 gain\"] >> \u22129.0 dB", "shot preset-shared",
+    // Another sound under its name, and that taken back: both go back.
+    "click button.nav::Game", "click button.preset-trigger", "click button.preset-row::Footsteps", "click button.preset-trigger", "click input[aria-label=\"Preset name\"]", "type Mine", "click .row-form button::Replace", "see .popover .notice::Replaced", "click .popover .notice button::Undo", "gone .popover .notice", "wait 400",
+    "call (() => { const { channels: c } = JSON.parse(localStorage.freeseries); if (c.main.presetName !== 'Footsteps' || c.media.preset.bands[0].gainDb !== -9) throw new Error(JSON.stringify(c)); })()"],
+  // Its smaller things.
+  "loud-preamp": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Flat", "click button.bands-add, .bands button::Add band", "click input[aria-label=\"Band 1 gain\"]", "key Ctrl+a", "type 10", "key Enter", "see .eq-notice button::Lower preamp to", "click button[role=radio]::Loud", "gone .eq-notice button::Lower preamp to", "shot loud-preamp"],
+  "picker-once": [...playing, "click button[aria-label=\"Headphone correction\"]", "see .picker", "click button.nav::Mixer", "click button.nav::Devices", "see h2::Headphone correction", "gone .picker"],
+  "picked-says": [...playing, "click button.nav::Devices", "click button.link::Play here", "see .hint::You picked Speakers (Realtek(R) Audio)", "shot picked-says", "click button.link::Follow the order", "see .hint::In your order of preference"],
+  "mic-muted": ["go /", "click button.nav::Mic", "call [...document.querySelectorAll('.group-below li')].find((r) => r.textContent.includes('Arctis')).querySelector('button').click()", "click input[aria-label=\"Mic on\"]", "see button.status::Mic live", "call window.muteMic(true)", "see button.status::Muted on the headset", "see .toolbar-switch::Muted on the headset", "shot mic-muted", "call window.muteMic(false)", "see button.status::Mic live"],
+  // Setup again, after "Start with Windows" was switched off in Settings: it stays off.
+  "setup-again": ["go /", "click button.link::Add", "click button.nav::Settings", "click button::Open setup", "see .choice::Start with Windows", "wait 200", "shot setup-again", "click .page button::Start", "see button.status::Playing on", "click button.nav::Settings", "wait 200",
+    "call (() => { const row = [...document.querySelectorAll('.row')].find((r) => r.textContent.includes('Windows') && r.querySelector('input[role=switch]')); if (row.querySelector('input').checked) throw new Error('setup switched it back on'); })()"],
+  // Gaps round 2 (2026-12-28): a device list that fails or is late is not news about a device.
+  "mic-list-fails": [...live, "go /?resumed&listfail", "see button.status::Mic live", "wait 2500", "see button.status::Mic live", "see button.nav::Everything"],
+  "mic-late-cable": [...live, "call (() => { const s = JSON.parse(localStorage.freeseries); delete s.mic.cable; localStorage.freeseries = JSON.stringify(s); })()", "go /?resumed&latecable", "wait 8000", "see button.status::Mic live"],
+  "mic-cable-blip": [...live, "call window.unplug('cable')", "see button.status::VB-CABLE doesn't open", "wait 6500", "see .is-problem::VB-CABLE doesn't open", "gone button::Get VB-CABLE", "shot mic-cable-gone", "call window.unplug()", "see button.status::Mic live", "see .toolbar-switch::Live in FreeSeries Mic"],
+  "mic-off-headset": [...live, "call window.headsetSays({ online: false })", "see button.status::Realtek", "call window.headsetSays({ model: null, online: null, battery: null })", "wait 1500", "see button.status::Realtek", "shot mic-off-headset", "call window.headsetSays({ model: 'Arctis Nova Pro Wireless', online: true, battery: 0.7 })", "see button.status::Mic live", "wait 300", "see button.status::Arctis"],
+  "mic-late-second": [...live, "go /?resumed&latertk", "wait 3500", "call window.headsetSays({ online: false })", "wait 6500", "see button.status::Realtek"],
+  "mic-plugged-second": [...live, "call window.unplug('rtk')", "wait 1500", "call window.headsetSays({ online: false })", "wait 500", "see button.status::Arctis", "call window.unplug()", "see button.status::Realtek"],
+  "list-fails": [...playing, "wait 400", "go /?resumed&listfail", "see button.status::Playing on", "wait 3000", "see section[aria-label=\"Everything channel\"]"],
+  // Said on every page that would otherwise call something missing.
+  "list-fails-long": [...playing, "wait 400", "go /?resumed&listfail=15000", "see main .hint::Windows doesn't list its devices yet", "gone main .hint::installed", "shot list-mixer",
+    "click button.nav::Devices", "see main .row-detail::Windows doesn't list its devices yet", "gone .status-dot.is-offline", "shot list-devices", "click button.nav::Mic", "see main .hint::Windows doesn't list its devices yet", "gone button::Get VB-CABLE", "shot list-mic",
+    "click button.nav::Settings", "click button::Open setup", "see .step-state::Windows doesn't list its devices yet", "gone button::Install", "gone .step-state::plays past", "shot list-setup", "size 860x600", "wait 300", "shot list-setup-small", "size 1040x700", "wait 13000", "see .step.is-done::Installed as"],
+  // Later on the page keeps what it knows, says that it can't look, and does so on its own.
+  "list-refresh": [...playing, "click button.nav::Devices", "wait 300", `call window.before = ${boxes}`, "call window.failLists(true)", "click button::Refresh devices", "see .actions .hint::Windows doesn't list its devices", "shot list-refresh", `call (() => { if (${boxes} !== window.before) throw new Error('something moved'); })()`, "gone .status-dot.is-offline", "size 860x600", "wait 300", "shot list-refresh-small", "size 1040x700", "call window.failLists(false)", "wait 5500", "gone .actions .hint"],
+  // One list without our own device, the next one has it again: the sound goes on.
+  "list-blip": [...playing, "wait 400", "call (async () => { const from = window.plans.length; window.unplug('fx'); await new Promise((r) => setTimeout(r, 200)); window.unplug(); await new Promise((r) => setTimeout(r, 1500)); if (window.plans.slice(from).includes(null)) throw new Error('the sound was stopped'); })()", "see button.nav::Everything"],
+  "add-list-fails": [...playing, "click button::Add Media channel", "call window.failLists(true)", "wait 2500", "see button:disabled::Waiting for Windows", "shot add-list-fails", "call window.failLists(false)", "see section[aria-label=\"Media channel\"]"],
+  "setup-stuck": ["go /?fresh&stuck", "click button::Install", "see .step.is-done::Installed as", "click .choice::Arctis", "click .page button::Start", "see button.status::Windows won't open", "see .page .choice::Realtek", "see .page .notice::Windows won't open Arctis Nova Pro Wireless", "shot setup-stuck", "size 860x600", "wait 300", "shot setup-stuck-small", "size 1040x700",
+    "click .choice::Realtek", "click .page button::Start", "see .step.is-done::Playing on Realtek", "gone .page .notice", "shot setup-stuck-other"],
+  "plugged-later": ["go /", "click button.link::Add", "click button.link::Add", "click button.link::Add", "click button.button-primary::Start", "see button.status::Playing on", "click button.nav::Devices", "gone .status-dot.is-offline", `call window.before = ${boxes}`, "call window.unplug('arctis')", "see .row-draggable .status-dot.is-offline", "shot plugged-out", `call (() => { if (${boxes} !== window.before) throw new Error('something moved'); })()`, "call window.unplug()", "gone .status-dot.is-offline"],
+  "plugged-new": [...playing, "call window.unplug('arctis')", "wait 1500", "click button.nav::Devices", "wait 300", "gone .row::Arctis", "call window.unplug()", "see .group-below .row::Arctis", "shot plugged-new"],
+  // The panel over the tray icon, while the window is away.
+  "plugged-tray": [...playing, "wait 300", hidden(true), "call window.unplug('rtk')", "wait 1500", "call (() => { const { outputs } = JSON.parse(localStorage['freeseries.preview.flyout']); if (!outputs.find((o) => o.id === 'wasapi:rtk').away) throw new Error('the panel still offers it'); })()", "size 320x420", "go /?flyout", "see .flyout-row.is-away::Off", "shot plugged-tray"],
   // One channel is called Everything, and there is no Game to speak of.
   "one-channel": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Bass boost", "click button.preset-trigger", "click .fold summary::On this device", "click .device-rule input", "key Escape", "click button.nav::Devices", "see .row small::Loads Bass boost on Everything", "shot one-channel", "click button.nav::Settings", "see .row-title::Next preset", "gone .row-title::Game preset", "go /?media", "click button.nav::Devices", "see .row small::Loads Bass boost on Game", "click button.nav::Settings", "see .row-title::Next Game preset"],
 };

@@ -101,6 +101,10 @@ pub trait AudioBackend: Send + 'static {
     fn outputs(&self) -> Result<Vec<DeviceInfo>, String>;
     /// `on_lost` must be called when the session dies on its own and needs reopening.
     fn open(&self, mix: &Mix, dsp: Arc<Dsp>, on_lost: Box<dyn Fn() + Send + Sync>) -> Result<Self::Session, String>;
+    /// The sources (`Source::from`) this session does without, because they didn't open.
+    fn left_out(&self, _: &Self::Session) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Whether an output that Windows still lists can actually be heard. A wireless headset with a
@@ -140,6 +144,52 @@ const SETTLED: u32 = 30;
 /// With nothing playing every look tries every output, this many looks long (10 s). An output that still refuses then
 /// is tried every `Timing::watch`, while the looks for a new one go on.
 const EAGER_LOOKS: u32 = 20;
+
+/// A session is open this many `Timing::watch` (6 s) before the output is believed to be cured. One that opens and stays
+/// silent is ended after 3 s (`native.rs`), and would look cured each time.
+const CURED: u32 = 3;
+
+/// How often a session is opened again for a channel that Windows lists and that still doesn't open. Every try is a gap
+/// in the sound of the others.
+const CHANNEL_TRIES: u32 = 5;
+
+/// The channels the live session does without, and when it is worth opening it again for them.
+struct Unheard {
+    ids: Vec<String>,
+    /// Those of them that Windows doesn't list.
+    away: Vec<String>,
+    tries: u32,
+    since: Instant,
+    wait: Duration,
+}
+
+impl Unheard {
+    fn none() -> Unheard {
+        Unheard { ids: Vec::new(), away: Vec::new(), tries: CHANNEL_TRIES, since: Instant::now(), wait: Duration::ZERO }
+    }
+
+    /// A session has just opened, or failed to, without `ids`.
+    fn opened(&mut self, ids: Vec<String>, listed: impl Fn(&str) -> bool, first: Duration, longest: Duration) {
+        if ids.is_empty() {
+            *self = Unheard::none();
+            return;
+        }
+        self.away = ids.iter().filter(|id| !listed(id)).cloned().collect();
+        if self.away.len() < ids.len() {
+            self.wait = (self.wait * 2).max(first).min(longest); // listed, and still it doesn't open
+        }
+        (self.ids, self.since) = (ids, Instant::now());
+    }
+
+    /// When to open the session again, if that is still worth it. One that has just been listed always gets a try.
+    fn due(&mut self, listed: impl Fn(&str) -> bool) -> Option<Instant> {
+        if self.away.iter().any(|id| listed(id)) {
+            self.tries = self.tries.max(1);
+        }
+        self.away.retain(|id| !listed(id));
+        (self.tries > 0 && self.away.len() < self.ids.len()).then(|| self.since + self.wait)
+    }
+}
 
 impl Default for Timing {
     fn default() -> Self {
@@ -408,6 +458,9 @@ impl Engine {
             let mut later: HashMap<String, (Instant, Duration)> = HashMap::new();
             // Nothing has played since then.
             let mut down: Option<Instant> = None;
+            let mut unheard = Unheard::none();
+            // The output that plays wasn't in the last list.
+            let mut unlisted = false;
             // When the outputs are looked at next. A deadline: commands in between don't put it off.
             let mut look = Instant::now();
             loop {
@@ -428,6 +481,7 @@ impl Engine {
                         let same_sources = new.as_ref().map(sources) == plan.as_ref().map(sources);
                         if !same_sources {
                             session = None; // other virtual devices: nothing of the old session survives
+                            unheard = Unheard::none();
                         }
                         let order = |p: &Option<Plan>| p.as_ref().map(|p| p.outputs.iter().map(|o| o.id.clone()).collect::<Vec<_>>());
                         let same_outputs = order(&new) == order(&plan);
@@ -513,6 +567,15 @@ impl Engine {
                         continue;
                     }
                 };
+                let listed = |id: &str| present.iter().any(|d| d.id == id);
+                // One list without the output that plays may be Windows not answering for it just then. If it is really
+                // gone, `Lost` says so, and the next list.
+                let missing = session.as_ref().is_some_and(|(_, active)| !listed(active) && p.outputs.iter().any(|o| &o.id == active));
+                if missing && !std::mem::replace(&mut unlisted, missing) {
+                    look = Instant::now() + timing.retry;
+                    continue;
+                }
+                unlisted = false;
                 let mut error = "None of your outputs is on".to_string();
                 let usable: Vec<&Output> =
                     p.outputs.iter().filter(|o| present.iter().any(|d| d.id == o.id && presence.is_on(d))).collect();
@@ -522,13 +585,18 @@ impl Engine {
                 later.retain(|id, _| usable.iter().any(|o| &o.id == id)); // unplugged and back is a new start
                 again = again.filter(|(on, _)| session.is_none() && usable.iter().any(|o| &o.id == on));
                 let eager = down.is_none_or(|since| since.elapsed() < timing.retry * EAGER_LOOKS);
+                let channel_due = if session.is_some() { unheard.due(listed) } else { None };
                 for output in &usable {
-                    if session.as_ref().is_some_and(|(_, active)| active == &output.id) {
-                        break; // already on the best output that opens
+                    let again_for_channels = session.as_ref().is_some_and(|(_, active)| active == &output.id);
+                    if again_for_channels {
+                        if channel_due.is_none_or(|at| at > Instant::now()) {
+                            break; // already on the best output that opens
+                        }
+                        unheard.tries -= 1;
                     }
                     // With nothing else playing there is no point in waiting long.
                     let longest = if session.is_some() { timing.watch * 15 } else { timing.watch };
-                    if later.get(&output.id).is_some_and(|(since, wait)| since.elapsed() < longest.min(*wait)) {
+                    if !again_for_channels && later.get(&output.id).is_some_and(|(since, wait)| since.elapsed() < longest.min(*wait)) {
                         // One that didn't open is in there already.
                         let name = || present.iter().find(|d| d.id == output.id).map_or(String::new(), |d| d.name.clone());
                         error = refused.lock().unwrap().entry(output.id.clone()).or_insert_with(|| {
@@ -544,11 +612,17 @@ impl Engine {
                     let on_lost = Box::new(move || drop(tx.send(Cmd::Lost(g))));
                     match backend.open(&Mix { sources: sources(p), to: output.id.clone() }, dsp.clone(), on_lost) {
                         Ok(s) => {
+                            let mut without = backend.left_out(&s);
+                            without.extend(sources(p).into_iter().map(|s| s.from).filter(|id| !listed(id) && !without.contains(id)).collect::<Vec<_>>());
+                            unheard.opened(without, listed, timing.again * 5, timing.watch * 15);
                             session = Some((s, output.id.clone())); // ends the old one
                             // Only now: a failed attempt must not touch the EQ of what is playing, and the old session
                             // must not be there any more to take the change for itself.
                             dsp.eq.set(output.preset.clone());
                             live = g;
+                            if again_for_channels {
+                                break; // the same output going on: neither younger nor with more tries than before
+                            }
                             born = Instant::now();
                             lives = match again.take() {
                                 Some((on, left)) if on == output.id => left,
@@ -557,6 +631,11 @@ impl Engine {
                                 _ => TRIES,
                             };
                             break;
+                        }
+                        Err(e) if again_for_channels => {
+                            log::warn!("couldn't open the session again for a channel that is back: {e}");
+                            unheard.opened(unheard.ids.clone(), listed, timing.again * 5, timing.watch * 15);
+                            break; // what plays goes on
                         }
                         Err(e) => {
                             let mut refused = refused.lock().unwrap();
@@ -587,11 +666,14 @@ impl Engine {
                 let better = usable.iter().take_while(|o| session.as_ref().is_none_or(|(_, active)| active != &o.id));
                 let better: Vec<&String> = better.map(|o| &o.id).collect();
                 // One that dies each time is open for a moment on every try: that is not over yet.
-                let trying = |id: &String| born.elapsed() < timing.watch && session.as_ref().is_some_and(|(_, active)| active == id);
+                let trying = |id: &String| born.elapsed() < timing.watch * CURED && session.as_ref().is_some_and(|(_, active)| active == id);
                 refused.lock().unwrap().retain(|id, r| better.contains(&id) || (r.error == DIES && trying(id)));
                 later.retain(|id, _| better.contains(&id) || session.as_ref().is_some_and(|(_, active)| active == id));
                 down = if session.is_some() { None } else { down.or(Some(Instant::now())) };
                 look = Instant::now() + if session.is_some() { timing.watch } else if again.is_some() { timing.again } else { timing.retry };
+                if let Some(at) = if session.is_some() { unheard.due(listed) } else { None } {
+                    look = look.min(at.max(Instant::now() + timing.again));
+                }
                 if again.is_some() && session.is_none() {
                     continue; // over in a moment: not worth a "Reconnecting" that comes and goes
                 }
@@ -1171,5 +1253,151 @@ mod tests {
         let plugged = Instant::now();
         wait_for("the headset", || engine.status() == running("headset"));
         assert!(plugged.elapsed() < Duration::from_millis(200), "{:?}", plugged.elapsed());
+    }
+
+    #[test]
+    fn a_channel_that_comes_back_is_captured_again() {
+        #[derive(Clone)]
+        struct Chat(Fake, Arc<AtomicBool>, Arc<Mutex<Vec<usize>>>);
+        impl AudioBackend for Chat {
+            type Session = ();
+            fn outputs(&self) -> Result<Vec<DeviceInfo>, String> {
+                let mut all = self.0.outputs()?;
+                for id in ["virtual", "virtual-chat"] {
+                    if id == "virtual" || self.1.load(Relaxed) { all.push(DeviceInfo { id: id.into(), name: id.into(), channels: 2, sample_rate: 48000, spatial: false }); }
+                }
+                Ok(all)
+            }
+            // What native.rs does with a channel whose device can't be found: it is left out.
+            fn open(&self, mix: &Mix, dsp: Arc<Dsp>, on_lost: Lost) -> Result<(), String> {
+                self.2.lock().unwrap().push(mix.sources.iter().filter(|s| s.from != "virtual-chat" || self.1.load(Relaxed)).count());
+                self.0.open(mix, dsp, on_lost)
+            }
+        }
+        let b = Chat(Fake::default(), Arc::default(), Arc::default());
+        let engine = Engine::start_with(b.clone(), AlwaysOn, FAST);
+        engine.set_plan(Some(plan()));
+        wait_for("headset", || engine.status() == running("headset"));
+        b.1.store(true, Relaxed);
+        engine.looker()();
+        std::thread::sleep(Duration::from_millis(200)); // 20 looks
+        assert_eq!(b.2.lock().unwrap().len(), 2, "once is enough");
+        let captured = b.2.lock().unwrap().clone();
+        assert_eq!(captured.last(), Some(&2), "captured channels, per open: {captured:?}");
+    }
+
+    #[test]
+    fn the_only_output_silent_over_and_over_stays_named() {
+        #[derive(Clone)]
+        struct Silent(Fake, Arc<AtomicU32>);
+        impl AudioBackend for Silent {
+            type Session = ();
+            fn outputs(&self) -> Result<Vec<DeviceInfo>, String> { self.0.outputs() }
+            fn open(&self, mix: &Mix, dsp: Arc<Dsp>, on_lost: Lost) -> Result<(), String> {
+                // The tries before it is given up die at once, only to get there sooner.
+                let lives = if self.1.fetch_add(1, Relaxed) < TRIES { 1 } else { 60 };
+                self.0.open(mix, dsp, Box::new(|| {}))?;
+                std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(lives)); on_lost() });
+                Ok(())
+            }
+        }
+        let b = Silent(Fake::default(), Arc::default());
+        let timing = Timing { retry: Duration::from_millis(10), watch: Duration::from_millis(40), again: Duration::from_millis(2) }; // the real ones by 50
+        let engine = Engine::start_with(b.clone(), AlwaysOn, timing);
+        engine.set_plan(Some(Plan { outputs: plan().outputs.into_iter().take(1).collect(), ..plan() }));
+        wait_for("its name", || engine.refused().contains_key("headset"));
+        let (start, mut unnamed) = (Instant::now(), 0);
+        while start.elapsed() < Duration::from_millis(300) {
+            unnamed += !engine.refused().contains_key("headset") as u32;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(unnamed, 0, "looks of ~300 that found nothing wrong; opened {} times", b.1.load(Relaxed));
+    }
+
+    #[test]
+    fn one_list_without_it_does_not_end_a_session_that_plays() {
+        #[derive(Clone)]
+        struct Blink(Fake, Arc<AtomicBool>);
+        impl AudioBackend for Blink {
+            type Session = ();
+            fn outputs(&self) -> Result<Vec<DeviceInfo>, String> {
+                let mut all = self.0.outputs()?;
+                if self.1.swap(false, Relaxed) { all.retain(|d| d.id != "headset"); }
+                Ok(all)
+            }
+            fn open(&self, mix: &Mix, dsp: Arc<Dsp>, on_lost: Lost) -> Result<(), String> { self.0.open(mix, dsp, on_lost) }
+        }
+        let b = Blink(Fake::default(), Arc::default());
+        let engine = Engine::start_with(b.clone(), AlwaysOn, FAST);
+        engine.set_plan(Some(plan()));
+        wait_for("headset", || engine.status() == running("headset"));
+        b.1.store(true, Relaxed);
+        std::thread::sleep(Duration::from_millis(100));
+        let played: Vec<String> = b.0.opened.lock().unwrap().iter().map(|(to, _)| to.clone()).collect();
+        assert_eq!(played, ["headset"]);
+    }
+
+    /// Listed, and it doesn't open: tried a few times, further and further apart, and then left alone. What plays goes on.
+    #[test]
+    fn a_channel_that_is_listed_and_never_opens_is_not_tried_for_ever() {
+        #[derive(Clone)]
+        struct Deaf(Fake, Arc<AtomicBool>);
+        impl AudioBackend for Deaf {
+            type Session = ();
+            fn outputs(&self) -> Result<Vec<DeviceInfo>, String> {
+                let mut all = self.0.outputs()?;
+                all.extend(["virtual", "virtual-chat"].map(|id| DeviceInfo { id: id.into(), name: id.into(), channels: 2, sample_rate: 48000, spatial: false }));
+                Ok(all)
+            }
+            fn open(&self, mix: &Mix, dsp: Arc<Dsp>, on_lost: Lost) -> Result<(), String> {
+                self.0.open(mix, dsp, on_lost)
+            }
+            fn left_out(&self, _: &()) -> Vec<String> {
+                if self.1.load(Relaxed) { Vec::new() } else { vec!["virtual-chat".into()] }
+            }
+        }
+        let timing = Timing { retry: Duration::from_millis(5), watch: Duration::from_millis(4), again: Duration::from_millis(1) };
+        let deaf = Deaf(Fake::default(), Arc::default());
+        let engine = Engine::start_with(deaf.clone(), AlwaysOn, timing);
+        let opened = || deaf.0.opened.lock().unwrap().len();
+        engine.set_plan(Some(plan()));
+        wait_for("all the tries", || opened() == 1 + CHANNEL_TRIES as usize);
+        std::thread::sleep(Duration::from_millis(130)); // more than twice the longest wait
+        assert_eq!((opened(), engine.status()), (1 + CHANNEL_TRIES as usize, running("headset")));
+        drop(engine);
+
+        // It was only restarting: the second try has it, and that is the end of it.
+        let deaf = Deaf(Fake::default(), Arc::default());
+        let engine = Engine::start_with(deaf.clone(), AlwaysOn, Timing { again: Duration::from_millis(10), ..timing });
+        let opened = || deaf.0.opened.lock().unwrap().len();
+        engine.set_plan(Some(plan()));
+        wait_for("the first session", || opened() == 1);
+        deaf.1.store(true, Relaxed);
+        wait_for("one with every channel", || opened() == 2);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(opened(), 2);
+    }
+
+    #[test]
+    fn an_output_missing_from_two_lists_gives_way() {
+        #[derive(Clone)]
+        struct Gone(Fake, Arc<AtomicBool>);
+        impl AudioBackend for Gone {
+            type Session = ();
+            fn outputs(&self) -> Result<Vec<DeviceInfo>, String> {
+                let mut all = self.0.outputs()?;
+                all.retain(|d| d.id != "headset" || !self.1.load(Relaxed));
+                Ok(all)
+            }
+            fn open(&self, mix: &Mix, dsp: Arc<Dsp>, on_lost: Lost) -> Result<(), String> {
+                self.0.open(mix, dsp, on_lost)
+            }
+        }
+        let gone = Gone(Fake::default(), Arc::default());
+        let engine = Engine::start_with(gone.clone(), AlwaysOn, FAST);
+        engine.set_plan(Some(plan()));
+        wait_for("headset", || engine.status() == running("headset"));
+        gone.1.store(true, Relaxed);
+        wait_for("monitor", || engine.status() == running("monitor"));
     }
 }

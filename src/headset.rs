@@ -110,6 +110,9 @@ pub struct State {
     /// Counts what the device said without being asked that we can't read: somebody is doing
     /// something at it that we don't follow, which matters to whoever is drawing on its display.
     pub activity: u32,
+    /// The headset that is switched off. It stays that until it says otherwise, also while nothing answers: a USB error
+    /// is over in one or two looks, but a PC that sleeps can take the whole night.
+    pub away: Option<&'static str>,
 }
 
 /// What a model can do, for a UI that builds itself from it.
@@ -175,7 +178,10 @@ pub fn decode(model: &Model, message: &[u8], state: &mut State) -> bool {
             Decode::Percent => (false, (byte.min(100) as f32) / 100.0),
         };
         match field {
-            Field::Online => state.online = Some(flag),
+            Field::Online => {
+                state.online = Some(flag);
+                state.away = (!flag).then_some(model.name);
+            }
             Field::MicMuted => state.mic_muted = Some(flag),
             Field::Battery => state.battery = Some(level),
             Field::Volume => state.volume = Some(level),
@@ -220,9 +226,6 @@ enum Order {
 
 struct Shared {
     state: Mutex<State>,
-    /// The headset that was off when its connection broke. It stays off until it says otherwise: a USB error is over in
-    /// one or two looks, but a PC that sleeps can take the whole night.
-    lost_while_off: Mutex<Option<&'static str>>,
     orders: Mutex<Vec<Order>>,
     dial_wanted: AtomicBool,
     stop: AtomicBool,
@@ -240,7 +243,7 @@ pub struct Headset {
 impl Headset {
     /// `on_change` runs on the watcher's thread whenever the state changed.
     pub fn start<T: HidTransport>(mut transport: T, models: &'static [&'static Model], on_change: impl Fn(&State) + Send + 'static) -> Headset {
-        let shared = Arc::new(Shared { state: Mutex::default(), lost_while_off: Mutex::default(), orders: Mutex::default(), dial_wanted: AtomicBool::new(false), stop: AtomicBool::new(false) });
+        let shared = Arc::new(Shared { state: Mutex::default(), orders: Mutex::default(), dial_wanted: AtomicBool::new(false), stop: AtomicBool::new(false) });
         let theirs = shared.clone();
         let worker = std::thread::Builder::new().name("headset".into()).spawn(move || {
             let publish = |next: State| {
@@ -260,11 +263,8 @@ impl Headset {
                             log::info!("headset: {} went away ({e})", model.name);
                         }
                         seen = true;
-                        let last = theirs.state.lock().unwrap().clone();
-                        if let (Some(name), Some(online)) = (last.model, last.online) {
-                            *theirs.lost_while_off.lock().unwrap() = (!online).then_some(name); // before the state forgets it
-                        }
-                        publish(State::default());
+                        let away = theirs.state.lock().unwrap().away;
+                        publish(State { away, ..State::default() });
                         sleep_unless_stopped(&theirs, POLL);
                     }
                     None => sleep_unless_stopped(&theirs, if seen { POLL } else { SEARCH }),
@@ -346,7 +346,7 @@ fn send(model: &Model, link: &mut impl HidLink, commands: &[&[u8]]) -> Result<()
 
 /// Talks to one headset until it goes away or we are told to stop.
 fn converse(model: &'static Model, link: &mut impl HidLink, shared: &Shared, publish: &impl Fn(State)) -> Result<(), String> {
-    let mut state = State { model: Some(model.name), ..State::default() };
+    let mut state = State { model: Some(model.name), away: shared.state.lock().unwrap().away, ..State::default() };
     let mut dial_is_ours = false;
     let mut dial_said = Instant::now();
     let mut asked: Option<Instant> = None;
@@ -394,12 +394,8 @@ impl Presence for Headset {
     fn is_on(&self, output: &DeviceInfo) -> bool {
         // Only the output our headset plays on, and only when it said so itself: anything unknown counts as on.
         // A broken connection is not news about the headset, so what it said last still holds.
-        let state = self.state();
-        let off = match state.online {
-            Some(online) => state.model.filter(|_| !online),
-            None => *self.shared.lost_while_off.lock().unwrap(),
-        };
-        !self.models.iter().any(|m| Some(m.name) == off && output.name.contains(m.output_name))
+        let away = self.state().away;
+        !self.models.iter().any(|m| Some(m.name) == away && output.name.contains(m.output_name))
     }
 }
 
@@ -603,14 +599,15 @@ mod tests {
         assert!(!headset.is_on(&toy));
 
         broken.store(true, Ordering::Relaxed);
-        assert_eq!(next(), State::default(), "the UI still hears that it is gone");
+        assert_eq!(next(), State { away: Some("Toy"), ..State::default() }, "the UI hears that it is gone, and that it was off: the mic goes by this too");
         while headset.state().online.is_none() {
             assert!(!headset.is_on(&toy) || headset.state().online.is_some(), "it was off a moment ago and nothing said otherwise");
             assert!(headset.is_on(&output("Monitor")));
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(next().online, Some(true));
-        assert!(headset.is_on(&toy), "a new reply replaces what we remembered");
+        let back = next();
+        assert_eq!((back.online, back.away), (Some(true), None), "a new reply replaces what we remembered");
+        assert!(headset.is_on(&toy));
         headset.stop();
 
     }

@@ -21,6 +21,7 @@ Preconditions: none for `mic-nocable`; `mic` starts audio first.
 - `journeys mic-agent`: an agent's mic EQ can be undone.
 - `journeys mic-nocable`
 - `journeys mic-even`: Even out loudness
+- `journeys mic-muted`: the headset's own mute (`window.muteMic(true)`) in the rail and on the page.
 
 ## Gotchas
 
