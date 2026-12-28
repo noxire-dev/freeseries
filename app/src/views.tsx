@@ -1283,7 +1283,7 @@ export function Devices(p: {
           </ul>
           <p className="hint hint-below">
             Everything plays into this device and FreeSeries passes it on to what you listen on. Atmos, DTS and Windows Sonic are switched on in the Mixer, per channel.
-            Stop, or Quit in the tray, gives Windows back the output it had before.
+            Stop, or Quit in the tray, gives Windows back the output it had before, as loud as you had it here.
             {extras.length > 0 && ` ${extras.join(" and ")} ${extras.length === 1 ? "is a channel" : "are channels"} for the Mixer, not a default to pick.`}
           </p>
         </>

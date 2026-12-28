@@ -802,7 +802,7 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
                     }
                     None => {
                         release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
-                        listed.is_some_and(|(ours, others)| handback.away(&ids(ours), &others))
+                        listed.is_some_and(|(ours, others)| handback.away(&ids(ours), &others, main_slider(&app)))
                     }
                 }
             }) };
@@ -843,10 +843,10 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
 
 /// On the way out nobody is there to try again later, so it is tried a few times now. Not for long: Windows gives a
 /// shutdown 5 s, and the installer waits for this. Says whether it is done.
-fn hand_back_now(state_file: &std::path::Path) -> bool {
+fn hand_back_now(state_file: &std::path::Path, slider: f32) -> bool {
     for pause in HAND_BACK_PAUSES {
         std::thread::sleep(pause);
-        if hand_back_once(state_file) {
+        if hand_back_once(state_file, slider) {
             return true;
         }
     }
@@ -856,9 +856,20 @@ fn hand_back_now(state_file: &std::path::Path) -> bool {
 
 const HAND_BACK_PAUSES: [std::time::Duration; 3] = [std::time::Duration::ZERO, std::time::Duration::from_millis(400), std::time::Duration::from_millis(800)];
 
-fn hand_back_once(state_file: &std::path::Path) -> bool {
+/// The gain of the channel most sound goes to, in our mixer.
+fn main_slider(app: &tauri::AppHandle) -> f32 {
+    app.state::<App>().engine.dsp.channel("main").volume()
+}
+
+/// The same for a process that has only the files. Audio that was stopped has been handed back already.
+fn last_main_slider(state_file: &std::path::Path) -> f32 {
+    let last = resume::Store::load(&resume::FileStore(state_file.with_file_name(RESUME_FILE)));
+    last.plan.and_then(|p| p.channels.iter().find(|c| c.id == "main").map(|c| c.volume)).unwrap_or(1.0)
+}
+
+fn hand_back_once(state_file: &std::path::Path, slider: f32) -> bool {
     let handback = WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file.into()) };
-    listed().is_some_and(|(ours, others)| handback.away(&ids(ours), &others))
+    listed().is_some_and(|(ours, others)| handback.away(&ids(ours), &others, slider))
 }
 
 /// `--watchdog <pid> <state file>`: waits for the app to be gone, then makes sure Windows isn't left playing into our device.
@@ -867,14 +878,15 @@ fn hand_back_once(state_file: &std::path::Path) -> bool {
 fn watchdog(pid: &str, state_file: &str) {
     let (pid, state_file) = (pid.parse().unwrap_or(0), std::path::Path::new(state_file));
     freeseries::default_output::wait_for_exit(pid);
+    let slider = last_main_slider(state_file);
     if pid == 0 {
-        hand_back_now(state_file);
+        hand_back_now(state_file, slider);
         release_apps(&WindowsRouting);
         return;
     }
     let (pauses, mut released) = (HAND_BACK_PAUSES.into_iter().chain(std::iter::repeat(handback::RETRY)), false);
     handback::keep_trying(&handback::lock_file(state_file), pauses, || {
-        let done = hand_back_once(state_file);
+        let done = hand_back_once(state_file, slider);
         if done || !std::mem::replace(&mut released, true) {
             release_apps(&WindowsRouting);
         }
@@ -903,7 +915,7 @@ fn let_go(app: &tauri::AppHandle) {
     app.state::<App>().default_turn.leave();
     if !cfg!(debug_assertions) {
         if let Ok(dir) = app.path().app_data_dir() {
-            hand_back_now(&dir.join(HANDBACK_FILE));
+            hand_back_now(&dir.join(HANDBACK_FILE), main_slider(app));
         }
         release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
     }

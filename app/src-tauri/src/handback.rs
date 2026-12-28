@@ -7,7 +7,7 @@
 //! `--watchdog <pid> <state file>`. It shares nothing with the app but the state file, and a lock beside it that says
 //! whether a FreeSeries is running.
 
-use freeseries::default_output::{hand_back, refuge, take_all_back, take_back, DefaultOutput, Role, ROLES};
+use freeseries::default_output::{hand_back, refuge, take_all_back, take_back, DefaultOutput, Level, Role, Volumes, ROLES};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -29,6 +29,20 @@ pub struct Saved {
     /// The roles Windows refused to give back to us, and what they pointed at then.
     #[serde(default)]
     pub refused: Vec<(Role, String)>,
+    /// The outputs whose own volume we turned down when they took over from us.
+    #[serde(default)]
+    pub turned_down: Vec<TurnedDown>,
+}
+
+/// The volume keys move our device while we play. The output has a volume of its own, often 100 %, and would play at that
+/// the moment Windows plays to it directly.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TurnedDown {
+    pub device: String,
+    pub was: Level,
+    pub set: Level,
+    /// The part of it that was our own slider.
+    pub slider_db: f32,
 }
 
 pub trait Store {
@@ -67,7 +81,7 @@ pub struct Handback<D: DefaultOutput, S: Store> {
     pub store: S,
 }
 
-impl<D: DefaultOutput, S: Store> Handback<D, S> {
+impl<D: DefaultOutput + Volumes, S: Store> Handback<D, S> {
     /// The engine plays on `output`. `main` is the virtual device Windows should play into, `others` what else there is.
     /// False: something is still to be taken back (our device wasn't listed, Windows refused a role). Call it again.
     pub fn running(&self, output: &str, main: Option<&str>, others: &[String]) -> bool {
@@ -93,17 +107,81 @@ impl<D: DefaultOutput, S: Store> Handback<D, S> {
                 saved.moved_to = None;
             }
         }
+        if let (Some(main), false) = (main, others.is_empty()) {
+            self.turn_back_up(&mut saved, main, others);
+        }
         saved.fallback = Some(output.to_string());
         self.store.save(&saved);
         saved.moved_to.is_none()
     }
 
+    /// `main` takes over from the outputs we had turned down, so they get their own volume back.
+    fn turn_back_up(&self, saved: &mut Saved, main: &str, others: &[String]) {
+        let console = self.defaults.get(Role::Console);
+        let (moved, moved_to) = (&saved.moved, &saved.moved_to);
+        saved.turned_down.retain(|t| {
+            // Apps still play straight to it: it would get louder.
+            if console.as_ref() == Some(&t.device) || (!moved.is_empty() && moved_to.as_ref() == Some(&t.device)) || !others.contains(&t.device) {
+                return true;
+            }
+            let Some(now) = self.defaults.level(&t.device) else { return true };
+            let mut back = t.was;
+            if !now.is(&t.set) {
+                if console.as_deref() != Some(main) {
+                    return false; // somebody chose that level, and we don't take over from it
+                }
+                // Turned up or down while we were away. What is heard stays as it is, on our volume from here on, or the
+                // output would hold ours down for good. Ours first: it is the output that gets louder.
+                back = Level { db: t.was.db.max(now.db), muted: t.was.muted && now.muted };
+                if let Err(e) = self.defaults.set_level(main, Level { db: (now.db - back.db - t.slider_db).min(0.0), muted: now.muted }) {
+                    log::warn!("FreeSeries' volume couldn't follow the output's, which stays as it is: {e}");
+                    return false;
+                }
+            }
+            match self.defaults.set_level(&t.device, back) {
+                Ok(()) => log::info!("the output has its own volume back: {:.0} dB", back.db),
+                Err(e) => log::warn!("the output couldn't get its volume back: {e}"),
+            }
+            false
+        });
+    }
+
+    /// Windows is about to play to `to` itself. Until now it was heard through `main`, at that one's volume and `slider`
+    /// (a gain; muted in our mixer it says nothing about the level).
+    fn turn_down(&self, saved: &mut Saved, main: &str, to: &str, slider: f32) {
+        if saved.turned_down.iter().any(|t| t.device == to) {
+            return; // it is down already, or somebody has moved it since
+        }
+        let (Some(ours), Some(was)) = (self.defaults.level(main), self.defaults.level(to)) else { return };
+        let slider_db = if slider > 0.0 { 20.0 * slider.min(1.0).log10() } else { 0.0 };
+        let set = Level { db: (was.db + ours.db.min(0.0) + slider_db).max(Level::SILENT_DB), muted: was.muted || ours.muted };
+        if set.is(&was) {
+            return;
+        }
+        // Noted first: if we die in between, the next start finds an output nobody has turned down, and leaves it.
+        saved.turned_down.push(TurnedDown { device: to.into(), was, set, slider_db });
+        self.store.save(saved);
+        if let Err(e) = self.defaults.set_level(to, set) {
+            log::warn!("the output couldn't be turned down to what was heard: {e}");
+            saved.turned_down.pop();
+        } else if let (Some(t), Some(got)) = (saved.turned_down.last_mut(), self.defaults.level(to)) {
+            log::info!("the output takes over at {:.0} dB, its own volume was {:.0} dB", got.db, was.db);
+            t.set = got; // devices have steps and a lowest level
+        }
+        self.store.save(saved);
+    }
+
     /// The engine is gone or going. `ours`: every virtual device of ours. `others`: what can be listened on without us.
+    /// `slider`: the gain of Main's channel in our mixer.
     /// False: Windows may still play into us (nothing else to listen on, or it refused a role). Call it again.
-    pub fn away(&self, ours: &[String], others: &[String]) -> bool {
+    pub fn away(&self, ours: &[String], others: &[String], slider: f32) -> bool {
         let mut saved = self.store.load();
         let Some(playing_on) = saved.fallback.clone() else { return true }; // never played: nothing to hand back
         let Some(fallback) = refuge(&playing_on, others) else { return false };
+        // Only for what most sound goes to. With calls alone on us, the output is in use already at a volume somebody chose.
+        if let Some(main) = self.defaults.get(Role::Console).filter(|now| ours.contains(now)) {
+            self.turn_down(&mut saved, &main, &fallback, slider);
+        }
         let moved = hand_back(&self.defaults, ours, &fallback);
         if !moved.is_empty() {
             log::info!("the engine is away: Windows plays straight to the output again ({moved:?})");
@@ -222,6 +300,19 @@ mod tests {
             Ok(())
         }
     }
+    /// In the same map: "volume of headset" to "-20 false". A device without one has no volume.
+    impl Volumes for &Windows {
+        fn level(&self, device: &str) -> Option<Level> {
+            let text = self.0.lock().unwrap().get(&format!("volume of {device}")).cloned()?;
+            let (db, muted) = text.split_once(' ').unwrap();
+            Some(Level { db: db.parse().unwrap(), muted: muted.parse().unwrap() })
+        }
+        fn set_level(&self, device: &str, level: Level) -> Result<(), String> {
+            let lowest = -60.0f32; // as devices have one
+            self.0.lock().unwrap().insert(format!("volume of {device}"), format!("{} {}", level.db.max(lowest), level.muted));
+            Ok(())
+        }
+    }
     #[derive(Default)]
     struct Memory(Mutex<Saved>);
     impl Store for &Memory {
@@ -241,13 +332,13 @@ mod tests {
         let others = ["headset".to_string(), "monitor".to_string()];
         let app = Handback { defaults: &windows, store: &memory };
 
-        app.away(&ours, &others);
+        app.away(&ours, &others, 1.0);
         assert_eq!((&windows).get(Role::Console).as_deref(), Some("virtual"), "never played: there is nowhere to hand back to");
 
         app.running("headset", Some("virtual"), &others);
         // The app dies here. The watchdog is a different process: all it has is the store.
         let watchdog = Handback { defaults: &windows, store: &memory };
-        watchdog.away(&ours, &others);
+        watchdog.away(&ours, &others, 1.0);
         assert_eq!((&windows).get(Role::Console).as_deref(), Some("headset"));
         assert_eq!((&windows).get(Role::Communications).as_deref(), Some("headset"));
 
@@ -267,13 +358,13 @@ mod tests {
         let both = ["speakers".to_string(), "headset".to_string()];
 
         app.running("headset", Some("virtual"), &both);
-        app.away(&ours, &speakers); // the only output of the list is unplugged
+        app.away(&ours, &speakers, 1.0); // the only output of the list is unplugged
         assert_eq!((&windows).get(Role::Console).as_deref(), Some("speakers"));
 
         app.running("headset", Some("virtual"), &both);
         assert_eq!((&windows).get(Role::Console).as_deref(), Some("virtual"));
 
-        app.away(&ours, &both); // quit while on the headset, which is then unplugged: Windows picks the speakers
+        app.away(&ours, &both, 1.0); // quit while on the headset, which is then unplugged: Windows picks the speakers
         for role in freeseries::default_output::ROLES {
             (&windows).set(role, "speakers").unwrap();
         }
@@ -290,11 +381,11 @@ mod tests {
         let (windows, memory) = (all_on("virtual"), Memory::default());
         let app = Handback { defaults: &windows, store: &memory };
         let ours = ["virtual".to_string()];
-        assert!(app.away(&ours, &[]), "never played: trying again would change nothing");
+        assert!(app.away(&ours, &[], 1.0), "never played: trying again would change nothing");
 
         app.running("headset", Some("virtual"), &["headset".into()]);
-        assert!(!app.away(&ours, &[]), "the only output is unplugged");
-        assert!(app.away(&ours, &["speakers".into()]), "others were plugged in");
+        assert!(!app.away(&ours, &[], 1.0), "the only output is unplugged");
+        assert!(app.away(&ours, &["speakers".into()], 1.0), "others were plugged in");
         assert_eq!((&windows).get(Role::Console).as_deref(), Some("speakers"));
     }
 
@@ -304,7 +395,7 @@ mod tests {
         let app = Handback { defaults: &windows, store: &memory };
         let others = ["headset".to_string()];
         app.running("headset", Some("virtual"), &others);
-        app.away(&["virtual".into()], &others);
+        app.away(&["virtual".into()], &others, 1.0);
 
         assert!(!app.running("headset", None, &others), "still owed");
         assert!(app.running("headset", Some("virtual"), &others));
@@ -317,7 +408,7 @@ mod tests {
         let app = Handback { defaults: &windows, store: &memory };
         let others = ["headset".to_string(), "monitor".to_string()];
         app.running("headset", Some("virtual"), &others);
-        app.away(&["virtual".into()], &others);
+        app.away(&["virtual".into()], &others, 1.0);
         (&windows).set(Role::Communications, "monitor").unwrap(); // the user's own choice
 
         assert!(!app.running("headset", Some("virtual"), &[]), "still owed");
@@ -336,9 +427,9 @@ mod tests {
 
         app.running("headset", Some("virtual"), &others);
         refuse(true);
-        assert!(!app.away(&ours, &others));
+        assert!(!app.away(&ours, &others, 1.0));
         refuse(false);
-        assert!(app.away(&ours, &others));
+        assert!(app.away(&ours, &others, 1.0));
         assert_eq!(calls().as_deref(), Some("headset"));
 
         refuse(true);
@@ -350,7 +441,7 @@ mod tests {
         assert_eq!(memory.0.lock().unwrap().moved_to, None);
 
         // The same, and the user picks another device for calls before we get there: that stays.
-        app.away(&ours, &others);
+        app.away(&ours, &others, 1.0);
         refuse(true);
         app.running("headset", Some("virtual"), &others);
         refuse(false);
@@ -374,7 +465,7 @@ mod tests {
             let now = start + Duration::from_secs(second);
             if upkeep.due(false, true, &&windows, now) {
                 tries += 1;
-                let done = app.away(&ours(), &["speakers".into()]);
+                let done = app.away(&ours(), &["speakers".into()], 1.0);
                 upkeep.did(done, &&windows, now);
             }
         }
@@ -406,7 +497,7 @@ mod tests {
             s.spawn(move || {
                 quit.recv().unwrap();
                 turn.leave();
-                Handback { defaults: windows, store: memory }.away(&ours(), others);
+                Handback { defaults: windows, store: memory }.away(&ours(), others, 1.0);
             });
             // The audio has just moved.
             turn.unless_leaving(|| Handback { defaults: windows, store: Quit(memory, read) }.running("monitor", Some("virtual"), others));
@@ -422,7 +513,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("freeseries-handback-{}.json", std::process::id()));
         std::fs::write(&file, "{\"fallback\":\"head").unwrap();
         let windows = all_on("virtual");
-        let done = Handback { defaults: &windows, store: FileStore(file.clone()) }.away(&ours(), &["speakers".into()]);
+        let done = Handback { defaults: &windows, store: FileStore(file.clone()) }.away(&ours(), &["speakers".into()], 1.0);
         std::fs::remove_file(&file).unwrap();
         assert_eq!((done, (&windows).get(Role::Console).as_deref()), (true, Some("speakers")));
     }
@@ -432,7 +523,7 @@ mod tests {
         let (windows, memory) = (all_on("virtual"), Memory::default());
         let app = Handback { defaults: &windows, store: &memory };
         app.running("headset", Some("virtual"), &["headset".into(), "monitor".into()]);
-        app.away(&ours(), &["headset".into(), "monitor".into()]);
+        app.away(&ours(), &["headset".into(), "monitor".into()], 1.0);
         let left = ["monitor".to_string(), "speakers".to_string()]; // the headset is unplugged, Windows picks the speakers
         for role in ROLES { (&windows).set(role, "speakers").unwrap(); }
         windows.0.lock().unwrap().insert("refuses".into(), "Communications".into());
@@ -453,7 +544,7 @@ mod tests {
             now += RETRY;
             let due = upkeep.due(false, away, &&windows, now);
             if due {
-                let done = app.away(&ours(), others);
+                let done = app.away(&ours(), others, 1.0);
                 upkeep.did(done, &&windows, now);
             }
             due
@@ -472,6 +563,84 @@ mod tests {
 
         ROLES.into_iter().for_each(|role| (&windows).set(role, "speakers").unwrap());
         assert!(!five_seconds_later(false, &["speakers".into()]), "it plays: whatever the default is, somebody may want it");
+    }
+
+    const fn db(db: f32) -> Level {
+        Level { db, muted: false }
+    }
+
+    /// FreeSeries at -20 dB on a headset whose own volume is at -2, and its Game slider at half (-6 dB).
+    fn playing_quietly() -> (Windows, Memory, [String; 2]) {
+        let (windows, memory, others) = (all_on("virtual"), Memory::default(), ["headset".to_string(), "monitor".to_string()]);
+        (&windows).set_level("virtual", db(-20.0)).unwrap();
+        (&windows).set_level("headset", db(-2.0)).unwrap();
+        Handback { defaults: &windows, store: &memory }.running("headset", Some("virtual"), &others);
+        (windows, memory, others)
+    }
+
+    #[test]
+    fn the_output_takes_over_at_the_level_that_was_heard_and_gets_its_own_back() {
+        let (windows, memory, others) = playing_quietly();
+        let app = Handback { defaults: &windows, store: &memory };
+        let level = |device: &str| (&windows).level(device).unwrap();
+        for _ in 0..3 {
+            app.away(&ours(), &others, 0.5);
+            assert!(level("headset").is(&db(-28.0)), "{:?}", level("headset"));
+            app.away(&ours(), &others, 0.5); // Stop, and then Quit
+            assert!(level("headset").is(&db(-28.0)), "once is enough");
+            app.running("headset", Some("virtual"), &others);
+            assert_eq!((level("headset"), level("virtual")), (db(-2.0), db(-20.0)));
+        }
+        assert_eq!(memory.0.lock().unwrap().turned_down, []);
+
+        // Muted stays muted, and only until we are back.
+        (&windows).set_level("virtual", Level { db: -20.0, muted: true }).unwrap();
+        app.away(&ours(), &others, 0.0);
+        assert!(level("headset").is(&Level { db: -22.0, muted: true }));
+        app.running("headset", Some("virtual"), &others);
+        assert_eq!(level("headset"), db(-2.0));
+    }
+
+    #[test]
+    fn a_volume_moved_while_we_were_away_is_carried_over() {
+        // Heard before, the output's volume moved to, and then: ours, and the output's. The sum, slider included, is what was set.
+        for (moved_to, ours_then, output_then) in [(-18.0, -10.0, -2.0), (-38.0, -30.0, -2.0), (0.0, 0.0, 0.0)] {
+            let (windows, memory, others) = playing_quietly();
+            let app = Handback { defaults: &windows, store: &memory };
+            app.away(&ours(), &others, 0.5);
+            (&windows).set_level("headset", db(moved_to)).unwrap();
+            app.running("headset", Some("virtual"), &others);
+            let (main, output) = ((&windows).level("virtual").unwrap(), (&windows).level("headset").unwrap());
+            assert!(main.is(&db(ours_then)) && output.is(&db(output_then)), "{moved_to}: {main:?} {output:?}");
+        }
+    }
+
+    #[test]
+    fn a_volume_that_is_not_ours_to_move_stays() {
+        // Only calls play into us, and music straight to the headset.
+        let (windows, memory, others) = playing_quietly();
+        let app = Handback { defaults: &windows, store: &memory };
+        (&windows).set(Role::Console, "headset").unwrap();
+        app.away(&ours(), &others, 1.0);
+        assert_eq!((&windows).level("headset"), Some(db(-2.0)));
+
+        // The headset is still what Windows plays to after the start: putting its volume back would be a jump.
+        let (windows, memory, others) = playing_quietly();
+        let app = Handback { defaults: &windows, store: &memory };
+        app.away(&ours(), &others, 1.0);
+        windows.0.lock().unwrap().insert("refuses".into(), "Console".into());
+        assert!(!app.running("headset", Some("virtual"), &others));
+        assert_eq!((&windows).level("headset"), Some(db(-22.0)));
+        windows.0.lock().unwrap().remove("refuses");
+        assert!(app.running("headset", Some("virtual"), &["monitor".into(), "headset".into()]));
+        assert_eq!((&windows).level("headset"), Some(db(-2.0)));
+
+        // Unplugged when we start: it gets its volume back when it is there again.
+        app.away(&ours(), &others, 1.0);
+        app.running("monitor", Some("virtual"), &["monitor".into()]);
+        assert_eq!((&windows).level("headset"), Some(db(-22.0)));
+        app.running("headset", Some("virtual"), &others);
+        assert_eq!((&windows).level("headset"), Some(db(-2.0)));
     }
 
     /// A folder of its own, gone afterwards.

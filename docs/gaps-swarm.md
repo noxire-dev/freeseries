@@ -37,7 +37,7 @@ Shared by several pieces: `app/src-tauri/src/lib.rs` and `app/src/App.tsx`. Smal
 
 | Piece | Built |
 |---|---|
-| Playback and hand-back | playback 2, 3, 4, 6, 7, 8, and the tooltip of 5. Finding 1 (volume) waits for the owner |
+| Playback and hand-back | playback 2, 3, 4, 6, 7, 8, and the tooltip of 5. Finding 1 (volume) came last, after the owner's yes |
 | Mic | voice 3, 4, 6, 7 |
 | Devices and pages | voice 1, 2, 5; use 1 to 8 |
 | Shell | shell 1 to 7 |

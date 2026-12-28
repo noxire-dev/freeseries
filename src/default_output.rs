@@ -11,6 +11,7 @@
 
 use std::ffi::c_void;
 use windows::core::{Interface, GUID, HRESULT, HSTRING, PCWSTR};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{eCommunications, eConsole, eMultimedia, eRender, ERole, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 
@@ -28,6 +29,29 @@ pub const ROLES: [Role; 3] = [Role::Console, Role::Multimedia, Role::Communicati
 pub trait DefaultOutput {
     fn get(&self, role: Role) -> Option<String>;
     fn set(&self, role: Role, device: &str) -> Result<(), String>;
+}
+
+/// An output's own volume in Windows.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Level {
+    pub db: f32,
+    pub muted: bool,
+}
+
+impl Level {
+    /// The slider all the way down is silence, whatever the driver calls it. A device stops at its own lowest.
+    pub const SILENT_DB: f32 = -200.0;
+
+    /// The same, but for what a driver rounds.
+    pub fn is(&self, other: &Level) -> bool {
+        self.muted == other.muted && (self.db - other.db).abs() < 0.5
+    }
+}
+
+pub trait Volumes {
+    /// `None`: it isn't there, or has no volume.
+    fn level(&self, device: &str) -> Option<Level>;
+    fn set_level(&self, device: &str, level: Level) -> Result<(), String>;
 }
 
 /// Where the sound goes without us: where it was playing, or, with that device gone, the first other one.
@@ -127,6 +151,45 @@ impl DefaultOutput for WindowsDefaults {
             let set_default: SetDefaultFn = std::mem::transmute(*vtable.add(SET_DEFAULT_ENDPOINT));
             set_default(config.as_raw(), PCWSTR(id.as_ptr()), erole(role)).ok().map_err(|e| e.to_string())
         }
+    }
+}
+
+unsafe fn endpoint_volume(device: &str) -> windows::core::Result<IAudioEndpointVolume> {
+    let id = HSTRING::from(device.strip_prefix(DEVICE_ID_PREFIX).unwrap_or(device));
+    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    devices.GetDevice(PCWSTR(id.as_ptr()))?.Activate(CLSCTX_ALL, None)
+}
+
+impl Volumes for WindowsDefaults {
+    fn level(&self, device: &str) -> Option<Level> {
+        unsafe {
+            let v = endpoint_volume(device).ok()?;
+            let down = v.GetMasterVolumeLevelScalar().ok()? <= 0.0;
+            Some(Level { db: if down { Level::SILENT_DB } else { v.GetMasterVolumeLevel().ok()? }, muted: v.GetMute().ok()?.as_bool() })
+        }
+    }
+
+    /// Never louder on the way: muting comes first, unmuting last.
+    fn set_level(&self, device: &str, level: Level) -> Result<(), String> {
+        let set = || unsafe {
+            let v = endpoint_volume(device)?;
+            let (mut lowest, mut highest, mut step) = (0.0, 0.0, 0.0);
+            v.GetVolumeRange(&mut lowest, &mut highest, &mut step)?;
+            if level.muted {
+                v.SetMute(true, std::ptr::null())?;
+            }
+            if level.db <= lowest {
+                v.SetMasterVolumeLevelScalar(0.0, std::ptr::null())?;
+            } else {
+                v.SetMasterVolumeLevel(level.db.min(highest), std::ptr::null())?;
+            }
+            if !level.muted {
+                v.SetMute(false, std::ptr::null())?;
+            }
+            windows::core::Result::Ok(())
+        };
+        set().map_err(|e| e.to_string())
     }
 }
 

@@ -25,6 +25,16 @@ public static class Sound {
   [StructLayout(LayoutKind.Sequential)] struct K { public Guid f; public int p; }
   [StructLayout(LayoutKind.Sequential)] struct V { public ushort t; ushort a, b, c; public IntPtr p, q; }
   static string Name(ID d) { IS s; d.Store(0, out s); var k = new K { f = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), p = 14 }; V v; s.Get(ref k, out v); return v.t == 31 ? Marshal.PtrToStringUni(v.p) : ""; }
+  [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IVol { [PreserveSig] int Reg(IntPtr c); [PreserveSig] int Unreg(IntPtr c); [PreserveSig] int Channels(out int n); [PreserveSig] int SetDb(float db, IntPtr g); [PreserveSig] int SetScalar(float s, IntPtr g); [PreserveSig] int GetDb(out float db); }
+  static IVol Volume(string name) {
+    IC c; ((IE)new E()).Enum(0, 1, out c); int n; c.Count(out n);
+    for (int i = 0; i < n; i++) { ID d; c.Item(i, out d); if (!Name(d).StartsWith(name)) continue; var g = typeof(IVol).GUID; IntPtr p; Marshal.ThrowExceptionForHR(d.Activate(ref g, 23, IntPtr.Zero, out p)); return (IVol)Marshal.GetObjectForIUnknown(p); }
+    throw new Exception("no output called " + name);
+  }
+  /// The volume in dB of the output whose name starts with that.
+  public static float Db(string name) { float db; Marshal.ThrowExceptionForHR(Volume(name).GetDb(out db)); return db; }
+  public static void SetDb(string name, float db) { Marshal.ThrowExceptionForHR(Volume(name).SetDb(db, IntPtr.Zero)); }
   public static string DefaultOutput() { ID d; return ((IE)new E()).Default(0, 0, out d) == 0 ? Name(d) : "(none)"; }
   public static string[] Outputs() { IC c; ((IE)new E()).Enum(0, 1, out c); int n; c.Count(out n); var r = new List<string>(); for (int i = 0; i < n; i++) { ID d; c.Item(i, out d); r.Add(Name(d)); } return r.ToArray(); }
 }
@@ -122,13 +132,17 @@ try {
     if ($LASTEXITCODE) { throw "installing over the old version failed" }
     Check "and Windows plays into it" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
 
-    # Ended the hard way, the sound goes back by itself; and so it does when the app is uninstalled while it plays.
+    # Ended the hard way, the sound goes back by itself, as loud as it was heard; and so it does when the app is uninstalled while it plays.
+    [Sound]::SetDb('Test Speakers', -3); [Sound]::SetDb('FreeSeries (', -20)
     Get-CimInstance Win32_Process -Filter "Name='freeseries-app.exe'" | Where-Object CommandLine -notmatch 'watchdog' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     Check "a crash gives the sound back" { [Sound]::DefaultOutput() -match 'Test Speakers' }
+    Check "at the level it was heard at" { Write-Host "     speakers: $([Sound]::Db('Test Speakers')) dB"; [Math]::Abs([Sound]::Db('Test Speakers') + 23) -lt 1 }
     Start-Process $exe
     Check "and the next start takes it again" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
+    Check "and gives the speakers their own volume back" { [Math]::Abs([Sound]::Db('Test Speakers') + 3) -lt 1 -and [Math]::Abs([Sound]::Db('FreeSeries (') + 20) -lt 1 }
     Start-Process "$env:LOCALAPPDATA\FreeSeries\uninstall.exe" -ArgumentList '/S' -Wait
     Check "uninstalling gives the sound back" { [Sound]::DefaultOutput() -match 'Test Speakers' }
+    Check "at the level it was heard at, too" { [Math]::Abs([Sound]::Db('Test Speakers') + 23) -lt 1 }
     Check "and removes the app" { -not (Test-Path $exe) }
 } finally {
     Get-ChildItem "$env:LOCALAPPDATA\dev.freeseries.app\logs" -ErrorAction SilentlyContinue | Copy-Item -Destination $Out
