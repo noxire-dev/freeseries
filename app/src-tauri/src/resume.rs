@@ -3,6 +3,7 @@
 //! first plan replaces this one, and mostly only retunes what already plays.
 
 use freeseries::engine::Plan;
+use freeseries::eq::Preset;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
@@ -13,6 +14,15 @@ pub struct Last {
     pub plan: Option<Plan>,
     pub bypass: bool,
     pub loud: bool,
+}
+
+impl Last {
+    /// The output that plays got another headphone correction. The page says that without a new plan.
+    pub fn correct(&mut self, output: &str, preset: Preset) {
+        if let Some(o) = self.plan.iter_mut().flat_map(|p| &mut p.outputs).find(|o| o.id == output) {
+            o.preset = preset;
+        }
+    }
 }
 
 pub trait Store: Send + 'static {
@@ -42,8 +52,9 @@ type Change = Box<dyn FnOnce(&mut Last) + Send>;
 /// Takes changes as they come, 30 a second in a drag, and writes once they pause.
 pub struct Keeper(Sender<Change>);
 
-/// How long nothing may change before it is written.
-pub const PAUSE: Duration = Duration::from_secs(1);
+/// How long nothing may change before it is written. A quit within it is missed: a channel muted just before plays again
+/// at the next start, until the page is up.
+pub const PAUSE: Duration = Duration::from_millis(300);
 
 impl Keeper {
     pub fn start(store: impl Store, pause: Duration) -> Keeper {
@@ -119,6 +130,17 @@ mod tests {
         slow.note(|l| l.plan = None);
         written(&store, 3);
         assert_eq!(store.load().plan, None);
+    }
+
+    #[test]
+    fn a_new_correction_of_the_output_that_plays_is_in_the_plan() {
+        let mut last = Last { plan: plan(1.0), ..Last::default() };
+        let preset = Preset { preamp_db: -4.0, bands: vec![] };
+        last.correct("monitor", preset.clone());
+        assert_eq!(last.plan, plan(1.0), "not one of its outputs");
+        last.correct("headset", preset.clone());
+        assert_eq!(last.plan.unwrap().outputs[0].preset, preset);
+        Last::default().correct("headset", preset); // stopped
     }
 
     #[test]

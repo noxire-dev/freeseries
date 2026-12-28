@@ -7,6 +7,12 @@ use crate::level::Leveller;
 use crate::voice::{self, CallCleaner};
 use std::sync::Arc;
 
+/// A sample as an app or a microphone delivered it, fit for everything behind: every stage remembers what it heard, and in
+/// the mix one app's broken sample would be everybody's. No sound is 18 dB over full scale (1).
+pub fn sound(x: f32) -> f32 {
+    if x.is_finite() { x.clamp(-8.0, 8.0) } else { 0.0 }
+}
+
 /// One captured frame on an output with `out_ch` channels. Left and right stay left and right: a 5.1 or 7.1 output keeps
 /// quiet on the speakers there is nothing for, and a mono one (a headset in a call) gets both sides.
 pub fn fit(frame: &[f32], out_ch: usize) -> impl Iterator<Item = f32> + '_ {
@@ -14,7 +20,7 @@ pub fn fit(frame: &[f32], out_ch: usize) -> impl Iterator<Item = f32> + '_ {
         [one] => if ch < 2 { *one } else { 0.0 },
         [left, right, ..] if out_ch == 1 => (left + right) / 2.0,
         _ => frame.get(ch).copied().unwrap_or(0.0),
-    })
+    }).map(sound)
 }
 
 pub struct Strip {
@@ -140,6 +146,7 @@ mod tests {
         assert_eq!(on(&[0.25, -0.5], 1), [-0.125]);
         assert_eq!(on(&[0.25, -0.5], 2), [0.25, -0.5]);
         assert_eq!(on(&[0.25], 2), [0.25, 0.25]);
+        assert_eq!(on(&[f32::NAN, 1e36], 2), [0.0, 8.0], "one app's broken sample stays out of the mix");
     }
 
     #[test]

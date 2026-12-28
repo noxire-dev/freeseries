@@ -499,19 +499,21 @@ impl Engine {
                     continue;
                 };
 
-                let mut error = "None of your outputs is on".to_string();
                 let present = match backend.outputs() {
                     Ok(present) => present,
-                    // A device that leaves while they are listed fails the list. What plays goes on: if it died, `Lost` says so.
-                    Err(_) if session.is_some() => {
-                        look = Instant::now() + timing.retry;
+                    // A device that leaves while they are listed fails the list, which says nothing about any output. What
+                    // plays goes on: if it died, `Lost` says so. What is being tried again has one try less.
+                    Err(error) => {
+                        again = again.and_then(one_less);
+                        look = Instant::now() + if again.is_some() { timing.again } else { timing.retry };
+                        if session.is_none() && again.is_none() {
+                            down = down.or(Some(Instant::now()));
+                            set_status(&status, Status::Reconnecting { error });
+                        }
                         continue;
                     }
-                    Err(e) => {
-                        error = e;
-                        Vec::new()
-                    }
                 };
+                let mut error = "None of your outputs is on".to_string();
                 let usable: Vec<&Output> =
                     p.outputs.iter().filter(|o| present.iter().any(|d| d.id == o.id && presence.is_on(d))).collect();
                 if session.as_ref().is_some_and(|(_, active)| !usable.iter().any(|o| &o.id == active)) {
@@ -548,8 +550,12 @@ impl Engine {
                             dsp.eq.set(output.preset.clone());
                             live = g;
                             born = Instant::now();
-                            // One that has already used up its tries gets a single one from then on.
-                            lives = again.take().map_or(if later.contains_key(&output.id) { 1 } else { TRIES }, |(_, left)| left);
+                            lives = match again.take() {
+                                Some((on, left)) if on == output.id => left,
+                                // One that has already used up its tries gets a single one from then on.
+                                _ if later.contains_key(&output.id) => 1,
+                                _ => TRIES,
+                            };
                             break;
                         }
                         Err(e) => {
@@ -569,7 +575,7 @@ impl Engine {
                             }
                             error = e;
                             if again.as_ref().is_some_and(|(on, _)| on == &output.id) {
-                                again = again.filter(|(_, left)| *left > 1).map(|(on, left)| (on, left - 1));
+                                again = again.and_then(one_less);
                                 if again.is_some() {
                                     break;
                                 }
@@ -626,6 +632,11 @@ impl Engine {
     pub fn refused(&self) -> HashMap<String, Refused> {
         self.refused.lock().unwrap().clone()
     }
+}
+
+/// An output and how many tries it has left, after one more. `None`: that was the last.
+fn one_less((on, left): (String, u32)) -> Option<(String, u32)> {
+    (left > 1).then(|| (on, left - 1))
 }
 
 fn sources(plan: &Plan) -> Vec<Source> {
@@ -1046,6 +1057,46 @@ mod tests {
         moody.listing_fails.store(false, Relaxed);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!((engine.status(), moody.tried("headset")), (running("headset"), 1));
+    }
+
+    /// A device that restarts can fail the list too. That is one try gone, not the output.
+    #[test]
+    fn a_failed_listing_during_a_restart_does_not_send_the_audio_to_the_next_output() {
+        let moody = Moody::default();
+        let engine = Engine::start_with(moody.clone(), AlwaysOn, Timing { again: Duration::from_millis(20), ..FAST });
+        engine.set_plan(Some(plan()));
+        wait_for("headset", || engine.status() == running("headset"));
+        moody.listing_fails.store(true, Relaxed);
+        moody.refuses.lock().unwrap().insert("headset".into());
+        let looks = moody.looks.load(Relaxed);
+        moody.lose();
+        wait_for("two looks", || moody.looks.load(Relaxed) >= looks + 2);
+        moody.listing_fails.store(false, Relaxed);
+        wait_for("a refused try", || moody.tried("headset") >= 2);
+        moody.refuses.lock().unwrap().clear();
+        wait_for("the headset again", || moody.fake.opened.lock().unwrap().len() == 2);
+        assert_eq!(moody.tried("monitor"), 0);
+    }
+
+    #[test]
+    fn the_tries_one_output_used_up_are_not_missing_from_another() {
+        let moody = Moody::default();
+        let slow = Duration::from_secs(60);
+        let engine = Engine::start_with(moody.clone(), moody.fake.clone(), Timing { retry: slow, watch: slow, again: Duration::from_millis(2) });
+        let opened = |times: usize| wait_for("a session", || moody.fake.opened.lock().unwrap().len() == times);
+        moody.fake.off.lock().unwrap().insert("headset".into());
+        engine.set_plan(Some(plan()));
+        opened(1);
+        for died in 1..TRIES as usize - 1 {
+            moody.lose();
+            opened(died + 1);
+        }
+        moody.fake.off.lock().unwrap().clear();
+        moody.lose(); // the monitor has one try left, and now the headset is there
+        wait_for("headset", || moody.tried("headset") == 1);
+        opened(TRIES as usize);
+        moody.lose();
+        wait_for("the headset once more", || moody.tried("headset") == 2);
     }
 
     /// It lived a little longer than one `Timing::watch` each time, which counted as a new start.

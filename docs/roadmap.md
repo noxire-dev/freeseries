@@ -393,3 +393,18 @@ A swarm went through the engine, the shell and the UI for delay, load, memory an
 **Not proven on hardware:** all of the playback change by ear and by `latency.rs`, a real plug and unplug through `src/watch.rs`, an output that goes silent without an error, the installer failing after the app has let go. **Known and left:** the log is still written on the audio thread; `--disable-gpu` would save 80 to 100 MB but costs a third more CPU on the EQ page.
 
 **Sound at a PC start no longer waits for the window, the same evening.** The engine got its plan from the page, which took 4 to 11 s to load on some starts (from the log); until then Windows played past the EQ and the mixer. The shell now keeps the last plan, EQ on / off and Loud in `last.json` (`resume.rs`) and plays that at once. The page corrects it when it is up, and no longer sends "stop" while it is still finding out which devices there are. Journey `start-plays-on`. **Not measured on a real PC start,** and one case to listen for: a headset that is switched off counts as on until its USB answer is there, so the first moment may go to it.
+
+**A second look at the same code (2026-12-28)** found eight cases the round above had missed. Five have a test that failed before (the first four and the broken sample):
+
+- A device list that failed while an output restarted cost that output all its tries, and the sound could go to the next one. Now it costs one.
+- The tries one output had used up were taken from the next one that opened.
+- A headset that was off counted as on again ten seconds after its base station stopped answering, which a PC does every time it sleeps. Now it stays off until the base station answers. If that never answers again while Windows still lists the output, it counts as off until FreeSeries is restarted.
+- A failed device list was taken for "the headset is gone", so a default device the user had picked could be overruled.
+- At Quit, at a shutdown and after a crash the Windows default was handed back in one try. Now it is up to three within 1.2 s, and the thread that follows the engine can't take it back meanwhile.
+- A sample that is no number, or far over full scale, is stopped where a channel or the mic comes in. Before, only noise removal was protected, and one app's NaN was in everybody's mix for that packet.
+- `last.json` missed a new headphone correction of the output that plays, and any change in the last second before a quit (now 0.3 s).
+- Cancel in the uninstaller, at "FreeSeries is open", had already switched Start with Windows off. And the agent was told a headphone correction was applied when another choice had overtaken it.
+
+**What the 22 ms lead costs on the owner's PC,** from the installed app's log of 25 November to 28 December. The only wakes it is worse at are those 10 to 16 ms late. Without 10, 11 and 13 December the log has about one second a day whose worst wake was that late, against about five a day with a later one, where it is better. On 10 and 11 December late wakes came in the thousands, and in the simulation that is where one lead wins most. Still a count and not a listening test.
+
+**Not checked on hardware:** a real sleep with the headset off, a real shutdown, Cancel in the uninstaller.

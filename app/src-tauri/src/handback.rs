@@ -48,7 +48,8 @@ impl<D: DefaultOutput, S: Store> Handback<D, S> {
     /// False: something is still to be taken back (our device wasn't listed, Windows refused a role). Call it again.
     pub fn running(&self, output: &str, main: Option<&str>, others: &[String]) -> bool {
         let mut saved = self.store.load();
-        if let (Some(main), Some(moved_to)) = (main, saved.moved_to.clone()) {
+        // It plays somewhere, so a list with nothing on it failed, and doesn't say that `moved_to` is gone.
+        if let (Some(main), Some(moved_to), false) = (main, saved.moved_to.clone(), others.is_empty()) {
             let still_there = others.contains(&moved_to);
             let back = if still_there { take_back(&self.defaults, &saved.moved, &moved_to, main) } else { take_all_back(&self.defaults, &saved.moved, main) };
             if !back.is_empty() {
@@ -193,6 +194,21 @@ mod tests {
         assert!(!app.running("headset", None, &others), "still owed");
         assert!(app.running("headset", Some("virtual"), &others));
         assert_eq!((&windows).get(Role::Console).as_deref(), Some("virtual"));
+    }
+
+    #[test]
+    fn a_failed_listing_is_not_taken_for_a_headset_that_is_gone() {
+        let (windows, memory) = (all_on("virtual"), Memory::default());
+        let app = Handback { defaults: &windows, store: &memory };
+        let others = ["headset".to_string(), "monitor".to_string()];
+        app.running("headset", Some("virtual"), &others);
+        app.away(&["virtual".into()], &others);
+        (&windows).set(Role::Communications, "monitor").unwrap(); // the user's own choice
+
+        assert!(!app.running("headset", Some("virtual"), &[]), "still owed");
+        assert!(app.running("headset", Some("virtual"), &others));
+        assert_eq!((&windows).get(Role::Console).as_deref(), Some("virtual"));
+        assert_eq!((&windows).get(Role::Communications).as_deref(), Some("monitor"));
     }
 
     #[test]

@@ -29,6 +29,8 @@ struct App {
     autostart: Box<dyn Autostart>,
     /// The MCP endpoint, while the user has agent access switched on.
     agent: std::sync::Mutex<Option<agent::Server>>,
+    /// Set on the way out: `follow_engine` must not take back what `let_go` hands back.
+    leaving: std::sync::atomic::AtomicBool,
 }
 
 /// A development build runs next to the installed app, so it listens next door.
@@ -125,8 +127,11 @@ fn set_plan(app: State<App>, keeper: State<resume::Keeper>, plan: Option<Plan>) 
 
 /// Live EQ edit for whichever output is playing.
 #[tauri::command]
-fn set_preset(app: State<App>, preset: Preset) {
-    app.engine.set_preset(preset);
+fn set_preset(app: State<App>, keeper: State<resume::Keeper>, preset: Preset) {
+    app.engine.set_preset(preset.clone());
+    if let Status::Running { output } = app.engine.status() {
+        keeper.note(move |last| last.correct(&output, preset));
+    }
 }
 
 #[tauri::command]
@@ -593,15 +598,21 @@ fn set_starts_with_windows(app: State<App>, enabled: bool) -> Result<(), String>
 /// Our virtual devices: the endpoints of the FxSound driver that carry our name. Someone who uses FxSound itself has one
 /// more, which is none of our business. With no name left at all (a Windows update can take them) they all count.
 fn virtual_devices() -> Vec<DeviceInfo> {
-    let driver: Vec<DeviceInfo> = Wasapi.outputs().unwrap_or_default().into_iter().filter(|d| d.name.to_lowercase().contains("fxsound")).collect();
+    ours_of(&Wasapi.outputs().unwrap_or_default())
+}
+
+fn ours_of(all: &[DeviceInfo]) -> Vec<DeviceInfo> {
+    let driver: Vec<DeviceInfo> = all.iter().filter(|d| d.name.to_lowercase().contains("fxsound")).cloned().collect();
     let named: Vec<DeviceInfo> = driver.iter().filter(|d| d.name.to_lowercase().starts_with("freeseries")).cloned().collect();
     if named.is_empty() { driver } else { named }
 }
 
-/// What can be listened on without us: no virtual device, no end of the mic cable.
-fn real_outputs() -> Vec<String> {
+/// Our devices, and what can be listened on without us: no virtual device, no end of the mic cable. `None`: the list
+/// couldn't be had, which is not the same as there being nothing on it.
+fn listed() -> Option<(Vec<DeviceInfo>, Vec<String>)> {
     let virtual_one = |name: &str| ["fxsound", "vb-audio virtual cable"].iter().any(|v| name.to_lowercase().contains(v));
-    Wasapi.outputs().unwrap_or_default().into_iter().filter(|d| !virtual_one(&d.name)).map(|d| d.id).collect()
+    let all = Wasapi.outputs().ok()?;
+    Some((ours_of(&all), all.into_iter().filter(|d| !virtual_one(&d.name)).map(|d| d.id).collect()))
 }
 
 fn ids(devices: Vec<DeviceInfo>) -> Vec<String> {
@@ -714,11 +725,12 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
                 Status::Reconnecting { .. } if output_problem.is_some() => None,
                 Status::Reconnecting { .. } => playing_on.clone(), // a hiccup, not an absence
             };
-            if installed && (target != playing_on || unfinished.is_some_and(|tried| now.duration_since(tried) >= HANDBACK_RETRY)) {
-                let ours = virtual_devices();
+            let leaving = app.state::<App>().leaving.load(std::sync::atomic::Ordering::Relaxed);
+            if installed && !leaving && (target != playing_on || unfinished.is_some_and(|tried| now.duration_since(tried) >= HANDBACK_RETRY)) {
+                let listed = listed();
                 let done = match &target {
                     Some(output) => {
-                        let done = handback.running(output, main_virtual_device(&ours).as_deref(), &real_outputs());
+                        let done = listed.is_some_and(|(ours, others)| handback.running(output, main_virtual_device(&ours).as_deref(), &others));
                         if freeseries::default_output::calls_off_cable(&handback.defaults, &cables()) {
                             log::info!("the Windows device for calls was the mic cable: calls play where everything else does now");
                         }
@@ -726,7 +738,7 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
                     }
                     None => {
                         release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
-                        handback.away(&ids(ours), &real_outputs())
+                        listed.is_some_and(|(ours, others)| handback.away(&ids(ours), &others))
                     }
                 };
                 unfinished = (!done).then_some(now);
@@ -753,10 +765,23 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
     });
 }
 
+/// On the way out nobody is there to try again later, so it is tried a few times now. Not for long: Windows gives a
+/// shutdown 5 s, and the watchdog must not take the default from an app that was started again.
+fn hand_back_now(state_file: std::path::PathBuf) {
+    let handback = WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file) };
+    for pause_ms in [0, 400, 800] {
+        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        if listed().is_some_and(|(ours, others)| handback.away(&ids(ours), &others)) {
+            return;
+        }
+    }
+    log::warn!("Windows may still play into FreeSeries: its default output couldn't be handed back");
+}
+
 /// `--watchdog <pid> <state file>`: waits for the app to be gone, then makes sure Windows isn't left playing into our device.
 fn watchdog(pid: &str, state_file: &str) {
     freeseries::default_output::wait_for_exit(pid.parse().unwrap_or(0));
-    WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file.into()) }.away(&ids(virtual_devices()), &real_outputs());
+    hand_back_now(state_file.into());
     release_apps(&WindowsRouting);
 }
 
@@ -778,9 +803,10 @@ fn release_apps(routing: &dyn AppRouting) {
 /// go back to where they were. The default first: at a shutdown there may be no time for the rest, and a PC that comes up
 /// with our device as its default is silent until somebody starts us.
 fn let_go(app: &tauri::AppHandle) {
+    app.state::<App>().leaving.store(true, std::sync::atomic::Ordering::Relaxed);
     if !cfg!(debug_assertions) {
         if let Ok(dir) = app.path().app_data_dir() {
-            WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(dir.join(HANDBACK_FILE)) }.away(&ids(virtual_devices()), &real_outputs());
+            hand_back_now(dir.join(HANDBACK_FILE));
         }
         release_apps(app.state::<Box<dyn AppRouting>>().inner().as_ref());
     }
@@ -939,7 +965,7 @@ pub fn run() {
                 .rotation_strategy(RotationStrategy::KeepSome(3))
                 .build(),
         )
-        .manage(App { engine: Engine::start(Native, headset.clone()), autostart: Box::new(TaskScheduler { task: "freeseries", args: MINIMIZED }), agent: Default::default() })
+        .manage(App { engine: Engine::start(Native, headset.clone()), autostart: Box::new(TaskScheduler { task: "freeseries", args: MINIMIZED }), agent: Default::default(), leaving: Default::default() })
         .manage(headset)
         .manage(Mic::default())
         .manage(flyout::Flyout::default())

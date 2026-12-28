@@ -343,7 +343,7 @@ unsafe fn run(mut s: Running, settings: &Settings, stop: &AtomicBool) -> Result<
             }
             let samples = std::slice::from_raw_parts(data as *const f32, got as usize * s.in_ch);
             let ch = if silent { 0 } else { input.pick(samples, s.in_ch, s.rate as usize) };
-            pending.extend(samples.chunks_exact(s.in_ch).map(|f| if silent { 0.0 } else { f[ch] }));
+            pending.extend(samples.chunks_exact(s.in_ch).map(|f| if silent { 0.0 } else { crate::strip::sound(f[ch]) }));
             if let Err(e) = s.reader.ReleaseBuffer(got) {
                 break 'session Err(format!("mic: {e}"));
             }

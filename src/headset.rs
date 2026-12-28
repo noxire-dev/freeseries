@@ -207,8 +207,6 @@ pub trait HidTransport: Send + 'static {
 const POLL: Duration = Duration::from_secs(2);
 /// Listing every USB device takes 50 ms, and most people have none of these headsets: with none there, look this rarely.
 const SEARCH: Duration = Duration::from_secs(10);
-/// How long a headset that was off when we lost it still counts as off. A USB error is over in one or two looks.
-const REMEMBER: Duration = Duration::from_secs(10);
 const LISTEN: Duration = Duration::from_millis(100);
 /// The dial's mode lives in the device, and anything else that talks to it (a vendor app, our own
 /// probe) can switch it back. So "the dial is ours" is said again this often, not just once.
@@ -222,8 +220,9 @@ enum Order {
 
 struct Shared {
     state: Mutex<State>,
-    /// The headset that was off when its connection broke, and when that was.
-    lost_while_off: Mutex<Option<(&'static str, Instant)>>,
+    /// The headset that was off when its connection broke. It stays off until it says otherwise: a USB error is over in
+    /// one or two looks, but a PC that sleeps can take the whole night.
+    lost_while_off: Mutex<Option<&'static str>>,
     orders: Mutex<Vec<Order>>,
     dial_wanted: AtomicBool,
     stop: AtomicBool,
@@ -260,11 +259,10 @@ impl Headset {
                         if let Err(e) = converse(model, &mut link, &theirs, &publish) {
                             log::info!("headset: {} went away ({e})", model.name);
                         }
-                        let now = Instant::now();
                         seen = true;
                         let last = theirs.state.lock().unwrap().clone();
                         if let (Some(name), Some(online)) = (last.model, last.online) {
-                            *theirs.lost_while_off.lock().unwrap() = (!online).then_some((name, now)); // before the state forgets it
+                            *theirs.lost_while_off.lock().unwrap() = (!online).then_some(name); // before the state forgets it
                         }
                         publish(State::default());
                         sleep_unless_stopped(&theirs, POLL);
@@ -395,11 +393,11 @@ fn converse(model: &'static Model, link: &mut impl HidLink, shared: &Shared, pub
 impl Presence for Headset {
     fn is_on(&self, output: &DeviceInfo) -> bool {
         // Only the output our headset plays on, and only when it said so itself: anything unknown counts as on.
-        // A broken connection is not news about the headset, so what it said last holds for a while.
+        // A broken connection is not news about the headset, so what it said last still holds.
         let state = self.state();
         let off = match state.online {
             Some(online) => state.model.filter(|_| !online),
-            None => self.shared.lost_while_off.lock().unwrap().filter(|(_, at)| at.elapsed() < REMEMBER).map(|(name, _)| name),
+            None => *self.shared.lost_while_off.lock().unwrap(),
         };
         !self.models.iter().any(|m| Some(m.name) == off && output.name.contains(m.output_name))
     }
@@ -615,10 +613,26 @@ mod tests {
         assert!(headset.is_on(&toy), "a new reply replaces what we remembered");
         headset.stop();
 
-        *headset.shared.lost_while_off.lock().unwrap() = Some(("Toy", Instant::now()));
-        assert!(!headset.is_on(&toy));
-        *headset.shared.lost_while_off.lock().unwrap() = Instant::now().checked_sub(REMEMBER).map(|at| ("Toy", at));
-        assert!(headset.is_on(&toy), "not forever");
+    }
+
+    /// The PC sleeps, the receiver doesn't answer for hours, and on waking the sound must not go into a headset that is off.
+    #[test]
+    fn a_headset_that_was_off_stays_off_for_as_long_as_its_receiver_says_nothing() {
+        let broken = Arc::new(AtomicBool::new(false));
+        let headset = Headset::start(Looks { finds: vec![Some(false)].into_iter(), broken: broken.clone(), count: Arc::default() }, &TOYS, |_| {});
+        let toy = output("Speakers (Toy Headset)");
+        let off = Instant::now();
+        while headset.is_on(&toy) {
+            assert!(off.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        broken.store(true, Ordering::Relaxed);
+        while headset.state().online.is_some() {
+            assert!(off.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!headset.is_on(&toy), "no news is not good news, however long it lasts");
+        headset.stop();
     }
 
     #[test]

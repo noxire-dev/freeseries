@@ -1,6 +1,7 @@
 //! Taking the noise off a voice with RNNoise: one frame at a time for the mic (`mic.rs`), and on a channel's
 //! packets for the people in a call (`strip.rs`).
 
+use crate::strip::sound;
 use nnnoiseless::DenoiseState;
 use std::collections::VecDeque;
 
@@ -27,17 +28,16 @@ impl Cleaner {
     pub fn process(&mut self, frame: &[f32], out: &mut [f32], strength: f32) -> f32 {
         // A NaN is undefined behaviour in the library, and stays in its memory for ever. So does what a number far too
         // large turns into on the way; full scale is 1.
-        let sound = |x: &f32| if x.is_finite() { x.clamp(-8.0, 8.0) } else { 0.0 };
         for (i, (s, x)) in self.scaled.iter_mut().zip(frame).enumerate() {
             // It counts in 16-bit units. The hair on top (-210 dBFS) keeps its filters from fading into numbers so small
             // that every step takes the CPU a hundred times as long: a muted mic cost 4 % of a core.
-            *s = sound(x) * 32767.0 + if i % 2 == 0 { 1e-6 } else { -1e-6 };
+            *s = sound(*x) * 32767.0 + if i % 2 == 0 { 1e-6 } else { -1e-6 };
         }
         let voice = self.state.process_frame(out, &self.scaled);
         for (c, raw) in out.iter_mut().zip(&self.dry) {
             *c = raw + strength * (*c / 32767.0 - raw);
         }
-        self.dry.iter_mut().zip(frame).for_each(|(d, x)| *d = sound(x));
+        self.dry.iter_mut().zip(frame).for_each(|(d, x)| *d = sound(*x));
         voice
     }
 }

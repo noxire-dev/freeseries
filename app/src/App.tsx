@@ -643,10 +643,13 @@ export default function App(p: {
   };
   // Started over with a settings file: what was still downloading belongs to the settings from before.
   useEffect(() => () => Object.keys(corrections.current).forEach(chooseCorrection), []); // eslint-disable-line react-hooks/exhaustive-deps
+  /** False: another one was chosen for that output meanwhile, or the output was removed. */
   const downloadCorrection = async (outputId: string, entry: AutoEqEntry) => {
     const choice = chooseCorrection(outputId);
     const { preset } = await engine.parsePreset(await p.autoEq.fetchPreset(entry));
-    if (choice === corrections.current[outputId]) applyCorrection(outputId, { name: entry.name, source: entry.source, path: entry.path, preset });
+    if (choice !== corrections.current[outputId] || !now.current.settings.outputs.some((o) => o.id === outputId)) return false;
+    applyCorrection(outputId, { name: entry.name, source: entry.source, path: entry.path, preset });
+    return true;
   };
 
   // Shortcuts arrive while a game has the screen, so they act on the latest state without the
@@ -778,7 +781,7 @@ export default function App(p: {
       if (!editing) return false;
       if (name === null) return applyCorrection(editing.id, null), true;
       const entry = (await p.autoEq.index()).find((e) => e.name === name);
-      if (entry) await downloadCorrection(editing.id, entry);
+      if (entry && !(await downloadCorrection(editing.id, entry))) throw new Error("not applied: another correction was chosen for that output meanwhile, or the output was removed");
       return !!entry;
     },
     mic: async () => {
@@ -1290,7 +1293,7 @@ export default function App(p: {
             setup={p.setup}
             autoEq={p.autoEq}
             onCorrection={applyCorrection}
-            onLoadAutoEq={downloadCorrection}
+            onLoadAutoEq={async (id, entry) => void (await downloadCorrection(id, entry))}
             openCorrection={openCorrection}
             onRule={(id, key) => setRule(id, key, null)}
             onEarTest={() => setView("ear")}
