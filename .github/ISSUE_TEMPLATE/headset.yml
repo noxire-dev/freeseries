@@ -1,0 +1,33 @@
+name: Support my headset
+description: Battery, mute or the dial for a headset FreeSeries doesn't read yet
+labels: [enhancement, help wanted]
+body:
+  - type: markdown
+    attributes:
+      value: Every headset already works for sound. This is about what it can tell FreeSeries besides, such as its battery.
+  - type: input
+    id: model
+    attributes:
+      label: Headset
+      description: The exact name, and wired or wireless.
+    validations:
+      required: true
+  - type: input
+    id: ids
+    attributes:
+      label: USB ids
+      description: Device Manager, the headset, Properties, Details, Hardware Ids. We need the part with VID and PID.
+      placeholder: VID_1038 PID_12E0
+  - type: textarea
+    id: want
+    attributes:
+      label: What should FreeSeries show or do?
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Can you help?
+      options:
+        - label: I can run a small tool that prints what my headset sends
+        - label: I can write the table myself (docs/headsets.md)

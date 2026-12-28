@@ -1,4 +1,4 @@
-# Every push to master and every v* tag: the checks, then the Windows installer.
+# Every push to master, every pull request and every v* tag: the checks, then the Windows installer.
 # A tag or a manual run also puts that installer on a fresh PC (tools/fresh-pc): install, setup, update, uninstall.
 # A tag that gets through all of it becomes a release, which installed copies then offer as an update.
 name: build
@@ -6,6 +6,7 @@ on:
   push:
     branches: [master]
     tags: ["v*"]
+  pull_request: # from a fork without our secrets, so its installer is unsigned
   workflow_dispatch:
     inputs:
       installers:

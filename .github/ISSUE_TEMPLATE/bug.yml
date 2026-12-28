@@ -1,0 +1,44 @@
+name: Something doesn't work
+description: No sound, crackling, the wrong output, a button that does nothing
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Say what you did just before. A screenshot helps.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: FreeSeries version
+      description: It is in Settings.
+      placeholder: 0.4.1
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Press Win+R and type winver.
+      placeholder: Windows 11 25H2
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: What do you listen on?
+      description: Headphones or speakers, and how they are connected (USB, wireless dongle, Bluetooth, jack).
+    validations:
+      required: true
+  - type: input
+    id: other
+    attributes:
+      label: Other sound software that is running
+      placeholder: SteelSeries GG, Equalizer APO, Voicemeeter, none
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: In FreeSeries, go to Settings, Log, "Open folder". Drag FreeSeries.log in here. It names your sound devices and the apps you moved to a channel.

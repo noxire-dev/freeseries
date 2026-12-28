@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: I have a fix
+    url: https://github.com/noxire-dev/freeseries/blob/master/CONTRIBUTING.md
+    about: Send it as a pull request. This page says how, also from a fork that has changed a lot.
