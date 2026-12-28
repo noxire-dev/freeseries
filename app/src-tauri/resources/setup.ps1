@@ -202,6 +202,19 @@ public static class Endpoint {
     return found.ToArray();
   }
 
+  /// Whether `driver` has a render endpoint that is switched off in Windows' sound settings.
+  public static bool SwitchedOff(string driver) {
+    var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+    IMMDeviceCollection devices; Marshal.ThrowExceptionForHR(all.EnumAudioEndpoints(0, 2, out devices)); // DISABLED
+    int count; devices.GetCount(out count);
+    for (int i = 0; i < count; i++) {
+      IMMDevice device; devices.Item(i, out device);
+      IPropertyStore read; Marshal.ThrowExceptionForHR(device.OpenPropertyStore(0, out read));
+      if (Read(read, InterfaceName).IndexOf(driver, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+    }
+    return false;
+  }
+
   /// The active endpoint of `driver` (flow 0 render, 1 capture) whose name is one of `names`.
   static IMMDevice Find(int flow, string driver, string[] names, out string name) {
     var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
@@ -292,7 +305,7 @@ public static class Endpoint {
     # The rename is a nicety: never let it turn a successful install into a failure.
     try {
         $renamed = [Endpoint]::Rename('FxSound', $Names, @($Known -split ';' | Where-Object { $_ }), [string[]]$foreign, (-not $DryRun))
-        if ($renamed.Count -eq 0) { Say "no endpoint to name yet"; $switchedOff = -not $RenameOnly -and -not $DryRun } else { $renamed | ForEach-Object { Say "endpoint: $_" } }
+        if ($renamed.Count -eq 0) { Say "no endpoint to name yet"; $unseen = -not $RenameOnly -and -not $DryRun } else { $renamed | ForEach-Object { Say "endpoint: $_" } }
     } catch { Say "endpoint not renamed: $($_.Exception.Message)" }
 
     # VB-CABLE's ends are named from the cable's point of view ("CABLE Input" is where sound goes in),
@@ -305,7 +318,8 @@ public static class Endpoint {
     } catch { Say "cable not renamed: $($_.Exception.Message)" }
 
     # The driver is there and Windows lists no device of it that is on.
-    if ($switchedOff) { Finish "FAILED: The FreeSeries device is there but switched off. Enable it in Windows' Sound settings." }
+    if ($unseen -and [Endpoint]::SwitchedOff('FxSound')) { Finish 'FAILED: The FreeSeries device is there but switched off. In Windows Settings, open System, Sound, All sound devices, choose FreeSeries and press Allow.' }
+    if ($unseen) { Finish 'FAILED: The driver is installed, but Windows does not show the device yet. Restart the PC, then try again.' }
     Finish 'OK'
 } catch {
     Finish "FAILED: $($_.Exception.Message)"

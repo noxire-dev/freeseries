@@ -83,14 +83,14 @@ export default function Flyout({ api }: { api: FlyoutApi }) {
   if (!state) return null;
   const pick = (id: string) => void api.pick(id);
 
-  const choices = (items: { id: string; name: string; active: boolean; detail?: string | null; away?: boolean }[], kind: string, label: string) => (
+  const choices = (items: { id: string; name: string; active: boolean; detail?: string | null; away?: boolean; problem?: string | null }[], kind: string, label: string) => (
     <ul className="flyout-list" aria-label={label}>
       {items.map((d) => (
         <li key={d.id}>
           <button className={`flyout-row${d.active ? " is-current" : ""}${d.away ? " is-away" : ""}`} aria-pressed={d.active} title={d.name} onClick={() => pick(`${kind}:${d.id}`)}>
             <Check />
             <span className="row-title">{d.name}</span>
-            {d.detail && <small>{d.detail}</small>}
+            {(d.problem ?? d.detail) && <small className={d.problem ? "is-problem" : undefined}>{d.problem ?? d.detail}</small>}
           </button>
         </li>
       ))}

@@ -227,8 +227,8 @@ export interface AutoEqApi {
   fetchPreset(entry: AutoEqEntry): Promise<string>;
 }
 
-/** `error` is as Windows says it, for the log and the agent: the pages say `why` in words (`micProblem`). Null: it isn't failing. */
-export interface MicSnapshot { running: boolean; error: string | null; why: "refused" | "blocked" | "missing" | "cable" | null }
+/** `error` is as Windows says it, for the log and the agent: the pages say `why` in words (`micProblem`). Null: it isn't failing. "off" is the page's own: the headset says it is switched off. */
+export interface MicSnapshot { running: boolean; error: string | null; why: "refused" | "blocked" | "missing" | "cable" | "off" | null }
 
 /** The microphone path: a real mic, background noise removed, played into VB-CABLE, which apps see as a microphone. */
 export interface MicApi {
@@ -438,7 +438,7 @@ const preview = { installed: !location.search.includes("fresh"), isDefault: !loc
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // What is plugged in. `window.unplug("arctis", "cable")`: those are out, anything else is back, and the page hears of it as it
-// does from Windows. `?latecable`, `?latertk`: that one turns up after 3 s, without a word. `?listfail`: Windows doesn't list
+// does from Windows. `?latecable`, `?latertk`, `?latefx` (ours): that one turns up after 3 s, without a word. `?listfail`: Windows doesn't list
 // anything for the first 1.5 s, `?listfail=6000` for 6 s, `window.failLists(true)` until `false`.
 let unplugged: string[] = [];
 let listsFail = false;

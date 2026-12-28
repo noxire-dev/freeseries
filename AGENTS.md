@@ -68,7 +68,7 @@ Open the screenshots. How to add a journey and what this cannot prove: [the skil
 
 ## Ways to hurt the live setup
 
-- Pressing Start in `npm run tauri:dev` plays real audio and takes the Windows default output.
+- Pressing Start in `npm run tauri:dev` plays real audio. It leaves the Windows default output alone.
 - `cargo run` and the programs in `examples/` open real audio devices, except `dspbench` and `feedsim`.
 - `npm run upgrade` replaces the installed app.
 - `cargo test -- --ignored` writes to the real Task Scheduler.

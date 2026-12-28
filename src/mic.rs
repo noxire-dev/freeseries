@@ -239,12 +239,17 @@ pub fn opens(id: &str) -> bool {
     }
 }
 
-/// Whether packets come, without an error, up to the end of `HOLDS_AFTER`. Silent ones count: a muted mic works.
+/// Whether packets come, without an error, for `HOLDS_AFTER`. The first one has as long as a session gives it. Silent ones
+/// count: a muted mic works.
 unsafe fn delivers(reader: &IAudioCaptureClient, second_ms: u32) -> bool {
-    let mut looks_without = u32::MAX; // none yet
-    for _ in 0..HOLDS_AFTER * 20 {
+    let mut looks_without = None; // since the last packet; none yet
+    let (mut waited, mut went) = (0, 0);
+    while waited < NEVER_STARTED_AFTER * 20 && went < HOLDS_AFTER * 20 {
         std::thread::sleep(std::time::Duration::from_millis(second_ms as u64 / 20));
-        looks_without = looks_without.saturating_add(1);
+        match &mut looks_without {
+            None => waited += 1,
+            Some(looks) => (*looks, went) = (*looks + 1, went + 1),
+        }
         loop {
             match reader.GetNextPacketSize() {
                 Ok(0) => break,
@@ -255,10 +260,10 @@ unsafe fn delivers(reader: &IAudioCaptureClient, second_ms: u32) -> bool {
             if reader.GetBuffer(&mut data, &mut got, &mut flags, None, None).is_err() || reader.ReleaseBuffer(got).is_err() {
                 return false;
             }
-            looks_without = 0;
+            looks_without = Some(0);
         }
     }
-    looks_without < 20
+    looks_without.is_some_and(|looks| looks < 20)
 }
 
 /// Whether to end a session because a part of it gave no sign for `seconds`, although it reports no error.
@@ -794,12 +799,25 @@ mod stall {
         going(mic(0, 0), true);
     }
 
+    /// A mic whose first packet comes at look `n`.
+    #[implement(IAudioCaptureClient)]
+    struct Late(AtomicU32, u32, Vec<f32>);
+    impl IAudioCaptureClient_Impl for Late_Impl {
+        fn GetBuffer(&self, data: *mut *mut u8, got: *mut u32, flags: *mut u32, _: *mut u64, _: *mut u64) -> R<()> {
+            unsafe { *data = self.2.as_ptr() as *mut u8; *got = 480; *flags = 0; }
+            Ok(())
+        }
+        fn ReleaseBuffer(&self, _: u32) -> R<()> { Ok(()) }
+        fn GetNextPacketSize(&self) -> R<u32> { let n = self.0.fetch_add(1, Relaxed); Ok(if n >= self.1 && n % 2 == 0 { 480 } else { 0 }) }
+    }
+
     #[test]
     fn a_mic_is_back_once_it_delivers_and_not_when_it_only_opens() {
         unsafe {
             assert!(delivers(&mic(u32::MAX, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32), SECOND));
             assert!(!delivers(&mic(0, 0), SECOND));
             assert!(!delivers(&mic(10, 0), SECOND), "it stopped again");
+            assert!(delivers(&Late(AtomicU32::new(0), 6 * 20, vec![0.1; 480]).into(), SECOND), "first packet after 6 s: a session waits for that one too");
         }
     }
 }

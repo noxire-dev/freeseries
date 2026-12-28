@@ -49,10 +49,10 @@ export interface ListState { known: boolean; late: boolean }
 /**
  * Reads a device list, one question at a time: asked again meanwhile, it looks once more after that. A list that fails, or
  * takes longer than `patience`, shows as null and is no news about any device. Neither is one without a device that is always
- * there (`expected`, by id), as Windows leaves out what it can't open right then: that has to be so twice, `doubt` ms apart.
+ * there, as Windows leaves out what it can't open right then: `expected` says by id for how many ms such a list isn't believed.
  * Resolves to whether there is a list.
  */
-export function deviceReader(ask: () => Promise<Device[]>, show: (found: Device[] | null) => void, expected: () => string[] = () => [], { doubt = 500, patience = 2000 } = {}): () => Promise<boolean> {
+export function deviceReader(ask: () => Promise<Device[]>, show: (found: Device[] | null) => void, expected: (found: Device[]) => Record<string, number> = () => ({}), { patience = 2000 } = {}): () => Promise<boolean> {
   let asking: Promise<boolean> | null = null;
   let next: Promise<boolean> | null = null;
   let missing = "";
@@ -62,10 +62,14 @@ export function deviceReader(ask: () => Promise<Device[]>, show: (found: Device[
     const found = await ask().catch(() => null);
     clearTimeout(slow);
     asking = null;
-    const without = found ? expected().filter((id) => !found.some((d) => d.id === id)).join("|") : missing;
+    const gone = found ? Object.entries(expected(found)).filter(([id]) => !found.some((d) => d.id === id)) : [];
+    const without = found ? gone.map(([id]) => id).join("|") : missing;
     if (without !== missing) [missing, since] = [without, performance.now()];
-    if (found && missing && performance.now() - since < doubt) {
-      setTimeout(read, doubt * 1.2);
+    const doubted = performance.now() - since;
+    const doubt = Math.max(0, ...gone.map(([, ms]) => ms));
+    if (doubted < doubt) {
+      if (doubted > patience) show(null);
+      setTimeout(read, Math.min(600, doubt * 1.2));
       return false;
     }
     show(found);
@@ -90,9 +94,10 @@ export function pickMic(mic: { list: { id: string; name: string }[]; chosen: str
 export function micProblem(why: NonNullable<MicSnapshot["why"]>, name: string): { short: string; long: string } {
   if (why === "cable") return { short: "VB-CABLE doesn't open", long: "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again." };
   if (why === "missing") return { short: "Not plugged in", long: `Mic failed: ${name} isn't plugged in. It goes live again when it is back.` };
+  if (why === "off") return { short: "Headset is off", long: `${name} is switched off. It goes live when you switch it on.` };
   // The privacy switch is for all desktop apps, so another microphone wouldn't open either.
-  if (why === "blocked") return { short: "Blocked by Windows", long: "Mic failed: Windows blocks it. In Windows Settings, Privacy, Microphone, let desktop apps use the microphone." };
-  return { short: "Windows won't open it", long: `Mic failed: Windows won't open ${name}. Replug it, or switch it off and on.` };
+  if (why === "blocked") return { short: "Blocked by Windows", long: "Mic failed: Windows blocks it. In Windows Settings, open Privacy & security, Microphone, and switch on \"Let desktop apps access your microphone\"." };
+  return { short: "No sound from it", long: `Mic failed: no sound comes from ${name}. Replug it, or switch it off and on.` };
 }
 
 export interface VirtualChannel {

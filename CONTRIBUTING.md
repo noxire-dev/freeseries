@@ -34,7 +34,7 @@ npm run dev          # the interface in a browser, with made-up devices and no s
 npm run tauri:dev    # "FreeSeries dev", with its own settings, next to an installed FreeSeries
 ```
 
-In `tauri:dev`, Start plays real sound and takes over the Windows output. Press it when that is fine.
+In `tauri:dev`, Start plays real sound on the output you choose. It leaves the Windows default output alone.
 
 ## Before you send it
 

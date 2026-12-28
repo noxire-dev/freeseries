@@ -37,8 +37,10 @@ const PERIOD_MS: usize = 10;
 /// How often a volume is read although nothing said it changed, and how often if Windows won't tell us.
 const VOLUME_CHECK_MS: u64 = 1000;
 const VOLUME_POLL_MS: u64 = 50;
-/// An output that gave no sign for this many seconds has stopped.
+/// An output that was going and gave no sign for this many seconds has stopped.
 const STOPPED_AFTER: u32 = 3;
+/// One that never got going has longer: a Bluetooth headset or a receiver takes a while to wake up. `engine::CURED` is above it.
+const NEVER_STARTED_AFTER: u32 = 6;
 /// The channel whose device is the Windows default.
 const MAIN: &str = "main";
 
@@ -165,6 +167,17 @@ impl AudioBackend for Native {
             .map_err(|e| e.to_string())?;
         let left_out = ready_rx.recv().map_err(|_| "the audio thread ended before it started".to_string())??;
         Ok(Session { stop, thread: Some(thread), left_out })
+    }
+
+    fn captures(&self, from: &str) -> bool {
+        let look = || -> Result<(), String> {
+            unsafe {
+                let client: IAudioClient = device(from)?.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+                let (_, format) = format_of(&client)?;
+                client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, CAPTURE_BUFFER_HNS, 0, format.0, None).map_err(|e| e.to_string())
+            }
+        };
+        look().is_ok()
     }
 
     fn left_out(&self, session: &Session) -> Vec<String> {
@@ -305,11 +318,11 @@ unsafe fn period_hns(client: &IAudioClient) -> usize {
     (hns.max(0) as usize).max(PERIOD_MS * 10_000)
 }
 
-/// Whether to end a session whose output gave no sign for `seconds` although it reports no error: opening it
+/// Whether to end a session whose output gave no sign for `seconds` although it reports no error (`went`: it did before): opening it
 /// again may bring it back. One that stays silent every time is the engine's to give up (`engine::TRIES`): the next
 /// output gets the audio, or the user is told. Sleep doesn't count, Windows stops the wait's clock for it.
-fn stopped(seconds: u32) -> bool {
-    seconds >= STOPPED_AFTER
+fn stopped(seconds: u32, went: bool) -> bool {
+    seconds >= if went { STOPPED_AFTER } else { NEVER_STARTED_AFTER }
 }
 
 /// Opens one channel for capture, not started yet. Also: how often its device runs, in whole ms.
@@ -463,12 +476,23 @@ unsafe fn drain(c: &mut Capture, playback: &mut Playback, lane: usize, dsp: &Dsp
     }
 }
 
+/// Windows' volume for Main, which holds for every channel. While Main is left out: the last one it had.
+unsafe fn master_gain(captures: &mut [Capture], dsp: &Dsp, now_ms: u64) -> f32 {
+    if let Some(v) = captures.iter_mut().find(|c| c.channel == MAIN).and_then(|c| c.windows_volume.as_mut()) {
+        dsp.main_volume.set(v.gain(now_ms));
+    }
+    dsp.main_volume.get()
+}
+
 unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), String> {
     join_pro_audio();
     let started = Instant::now();
     let mut stats = (u32::MAX, 0u32, 0u64, 0u32); // padding at wake: min, max, sum, count, over the first seconds
     let (mut last_wake, mut late) = (Instant::now(), (0u32, 0f64)); // late wakes this second: how many, the worst
-    let mut seconds_without = 0u32; // since the output's last event
+    let (mut seconds_without, mut went) = (0u32, false); // since the output's last event, and whether there was one
+    // From the first sample on at Main's volume, not on the way down to it.
+    let master = master_gain(&mut s.captures, dsp, 0);
+    s.captures.iter_mut().filter(|c| c.channel != MAIN).for_each(|c| c.heard *= master);
     let result = loop {
         if stop.load(Relaxed) {
             break Ok(());
@@ -479,12 +503,12 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
                 break Err(format!("output: {e}"));
             }
             seconds_without += 1;
-            if stopped(seconds_without) {
+            if stopped(seconds_without, went) {
                 break Err(format!("output: no sign of it for {seconds_without} s, and no error"));
             }
             continue;
         }
-        seconds_without = 0;
+        (seconds_without, went) = (0, true);
         let now_ms = started.elapsed().as_millis() as u64;
         let gap_ms = last_wake.elapsed().as_secs_f64() * 1000.0;
         last_wake = Instant::now();
@@ -497,7 +521,7 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
         // Main is the Windows default, so it is what the volume keys, the taskbar slider and mute move, and
         // they are expected to move everything you hear.
         // ponytail: Main is assumed to be the Windows default (FreeSeries makes it so); follow the actual default if users move it.
-        let master = s.captures.iter_mut().find(|c| c.channel == MAIN).and_then(|c| c.windows_volume.as_mut()).map_or(1.0, |v| v.gain(now_ms));
+        let master = master_gain(&mut s.captures, dsp, now_ms);
         let playback = &mut s.playback;
         if let Some(e) = s.captures.iter_mut().enumerate().find_map(|(lane, c)| {
             let own = if c.channel == MAIN { 1.0 } else { c.windows_volume.as_mut().map_or(1.0, |v| v.gain(now_ms)) };
@@ -561,8 +585,9 @@ mod tests {
 
     #[test]
     fn an_output_that_stops_is_opened_again() {
-        assert!(!stopped(2), "a pause");
-        assert!(stopped(3), "also one that never made a sound: the engine counts the tries");
+        assert!(!stopped(2, true), "a pause");
+        assert!(stopped(3, true));
+        assert!(!stopped(5, false) && stopped(6, false), "one that never made a sound gets longer, and then the engine counts the tries");
     }
 
     #[test]
@@ -573,5 +598,112 @@ mod tests {
         let mut s = vec![1.0f32; 4];
         ramp(&mut s, 2, 0.5, 0.5);
         assert_eq!(s, [0.5; 4]);
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    use windows::core::{GUID as G, Result as R, Ref, BOOL};
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume_Impl;
+    use windows::Win32::System::Threading::SetEvent;
+    #[implement(IAudioClient)]
+    struct Client;
+    impl IAudioClient_Impl for Client_Impl {
+        fn Initialize(&self, _: AUDCLNT_SHAREMODE, _: u32, _: i64, _: i64, _: *const WAVEFORMATEX, _: *const G) -> R<()> { Ok(()) }
+        fn GetBufferSize(&self) -> R<u32> { Ok(4800) }
+        fn GetStreamLatency(&self) -> R<i64> { Ok(0) }
+        fn GetCurrentPadding(&self) -> R<u32> { Ok(0) }
+        fn IsFormatSupported(&self, _: AUDCLNT_SHAREMODE, _: *const WAVEFORMATEX, _: *mut *mut WAVEFORMATEX) -> windows::core::HRESULT { windows::core::HRESULT(0) }
+        fn GetMixFormat(&self) -> R<*mut WAVEFORMATEX> { Err(windows::core::Error::empty()) }
+        fn GetDevicePeriod(&self, _: *mut i64, _: *mut i64) -> R<()> { Ok(()) }
+        fn Start(&self) -> R<()> { Ok(()) }
+        fn Stop(&self) -> R<()> { Ok(()) }
+        fn Reset(&self) -> R<()> { Ok(()) }
+        fn SetEventHandle(&self, _: HANDLE) -> R<()> { Ok(()) }
+        fn GetService(&self, _: *const G, _: *mut *mut std::ffi::c_void) -> R<()> { Ok(()) }
+    }
+    /// 10 ms at `level` at every other look.
+    #[implement(IAudioCaptureClient)]
+    struct Loopback(Vec<f32>, AtomicBool);
+    impl IAudioCaptureClient_Impl for Loopback_Impl {
+        fn GetBuffer(&self, data: *mut *mut u8, got: *mut u32, flags: *mut u32, pos: *mut u64, _: *mut u64) -> R<()> {
+            unsafe { *data = self.0.as_ptr() as *mut u8; *got = 480; *flags = 0; if !pos.is_null() { *pos = 0; } }
+            Ok(())
+        }
+        fn ReleaseBuffer(&self, _: u32) -> R<()> { Ok(()) }
+        fn GetNextPacketSize(&self) -> R<u32> { Ok(if self.1.fetch_xor(true, Relaxed) { 0 } else { 480 }) }
+    }
+    #[implement(IAudioRenderClient)]
+    struct Speaker(std::cell::UnsafeCell<Vec<f32>>, Arc<AtomicU32>, Arc<AtomicU32>, Arc<AtomicU32>);
+    impl IAudioRenderClient_Impl for Speaker_Impl {
+        fn GetBuffer(&self, _: u32) -> R<*mut u8> { Ok(unsafe { (*self.0.get()).as_mut_ptr() as *mut u8 }) }
+        fn ReleaseBuffer(&self, n: u32, _: u32) -> R<()> {
+            let peak = unsafe { &(&(*self.0.get()))[..n as usize * 2] }.iter().fold(0f32, |a, x| a.max(x.abs()));
+            self.1.store(peak.to_bits(), Relaxed); // the last one
+            self.3.fetch_max(peak.to_bits(), Relaxed);
+            self.2.fetch_add(1, Relaxed);
+            Ok(())
+        }
+    }
+    #[implement(IAudioEndpointVolume)]
+    struct Volume(f32);
+    impl IAudioEndpointVolume_Impl for Volume_Impl {
+        fn RegisterControlChangeNotify(&self, _: Ref<IAudioEndpointVolumeCallback>) -> R<()> { Ok(()) }
+        fn UnregisterControlChangeNotify(&self, _: Ref<IAudioEndpointVolumeCallback>) -> R<()> { Ok(()) }
+        fn GetChannelCount(&self) -> R<u32> { Ok(2) }
+        fn SetMasterVolumeLevel(&self, _: f32, _: *const G) -> R<()> { Ok(()) }
+        fn SetMasterVolumeLevelScalar(&self, _: f32, _: *const G) -> R<()> { Ok(()) }
+        fn GetMasterVolumeLevel(&self) -> R<f32> { Ok(self.0) }
+        fn GetMasterVolumeLevelScalar(&self) -> R<f32> { Ok(0.5) }
+        fn SetChannelVolumeLevel(&self, _: u32, _: f32, _: *const G) -> R<()> { Ok(()) }
+        fn SetChannelVolumeLevelScalar(&self, _: u32, _: f32, _: *const G) -> R<()> { Ok(()) }
+        fn GetChannelVolumeLevel(&self, _: u32) -> R<f32> { Ok(0.0) }
+        fn GetChannelVolumeLevelScalar(&self, _: u32) -> R<f32> { Ok(1.0) }
+        fn SetMute(&self, _: BOOL, _: *const G) -> R<()> { Ok(()) }
+        fn GetMute(&self) -> R<BOOL> { Ok(false.into()) }
+        fn GetVolumeStepInfo(&self, _: *mut u32, _: *mut u32) -> R<()> { Ok(()) }
+        fn VolumeStepUp(&self, _: *const G) -> R<()> { Ok(()) }
+        fn VolumeStepDown(&self, _: *const G) -> R<()> { Ok(()) }
+        fn QueryHardwareSupport(&self) -> R<u32> { Ok(0) }
+        fn GetVolumeRange(&self, _: *mut f32, _: *mut f32, _: *mut f32) -> R<()> { Ok(()) }
+    }
+    /// Runs the real loop on `channels` (name, level, Windows volume in dB). The peak at the output at the end, and the loudest.
+    fn play(dsp: &Arc<Dsp>, channels: &'static [(&'static str, f32, f32)]) -> (f32, f32) {
+        let (last, writes, loudest, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
+        let event = unsafe { CreateEventW(None, false, false, PCWSTR::null()).unwrap() };
+        let raw = event.0 as usize;
+        let (dsp, l, w, m, st) = (dsp.clone(), last.clone(), writes, loudest.clone(), stop.clone());
+        let t = std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let captures: Vec<Capture> = channels.iter().map(|&(name, level, db)| {
+                let v = WindowsVolume::follow(Volume(db).into());
+                let c = dsp.channel(name);
+                Capture { heard: v.gain, windows_volume: Some(v), awake: None, channel: name.into(), strip: Strip::new(c.clone(), 48000, 2), woke_ms: 0, next_position: 0,
+                    client: Client.into(), reader: Loopback(vec![level; 960], AtomicBool::new(false)).into(), in_ch: 2, dsp: c, scratch: Vec::new() }
+            }).collect();
+            let playback = Playback::new(captures.len(), 48000, 2, 480, 10, 4800);
+            let s = Running { render: Client.into(), writer: Speaker(std::cell::UnsafeCell::new(vec![0.0; 9600]), l, w, m).into(), event: Owned::new(HANDLE(raw as *mut _)), out_size: 4800, out_ch: 2, captures, master: Master::new(&dsp, 48000, 2), playback };
+            run(s, &dsp, &st)
+        });
+        for _ in 0..25 {
+            let _ = unsafe { SetEvent(HANDLE(raw as *mut _)) };
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        stop.store(true, Relaxed);
+        t.join().unwrap().unwrap();
+        (f32::from_bits(last.load(Relaxed)), f32::from_bits(loudest.load(Relaxed)))
+    }
+
+    /// The volume keys move Main's device. With that one switched off a call must not jump to full volume.
+    #[test]
+    fn the_other_channels_keep_mains_volume_when_it_is_left_out() {
+        let dsp = Arc::new(Dsp::default());
+        let (with, loudest) = play(&dsp, &[("main", 0.0, -20.0), ("chat", 0.5, 0.0)]);
+        assert!((with - 0.05).abs() < 0.005, "{with}");
+        assert!(loudest < 0.06, "and it starts there: {loudest}");
+        let (without, loudest) = play(&dsp, &[("chat", 0.5, 0.0)]); // what `start` builds when Main's device is off
+        assert!((without - with).abs() < 0.005 && loudest < 0.06, "{without}, at most {loudest}, after {with}");
     }
 }

@@ -189,11 +189,10 @@ pub fn claim(lock: &Path, patience: Duration) -> Result<File, String> {
     }
 }
 
-/// For the watchdog of an app that is gone and left Windows playing into nothing, with nothing else to play on: goes on
-/// until `hand_back` is done, a FreeSeries runs again, or our files are gone (uninstalled). It has the lock during a try,
+/// For the watchdog of an app that is gone and left Windows playing into nothing: goes on, a pause before each try, until `hand_back` is done, a FreeSeries runs again, or our files are gone (uninstalled). It has the lock during a try,
 /// so it never takes the default from an app that is just starting.
-pub fn keep_trying(lock: &Path, pause: Duration, mut hand_back: impl FnMut() -> bool) {
-    loop {
+pub fn keep_trying(lock: &Path, pauses: impl IntoIterator<Item = Duration>, mut hand_back: impl FnMut() -> bool) {
+    for pause in pauses {
         std::thread::sleep(pause);
         let Ok(file) = OpenOptions::new().write(true).open(lock) else { return };
         if file.try_lock().is_err() || hand_back() {
@@ -205,6 +204,7 @@ pub fn keep_trying(lock: &Path, pause: Duration, mut hand_back: impl FnMut() -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::iter::repeat;
     use std::collections::HashMap;
 
     /// Role to device. A role listed under "refuses" can't be set.
@@ -495,7 +495,7 @@ mod tests {
         let lock = lock_file(&folder.0.join("handback.json"));
         drop(claim(&lock, Duration::ZERO).unwrap()); // the app ran, and is gone
         let mut tries = 0;
-        keep_trying(&lock, Duration::from_millis(1), || {
+        keep_trying(&lock, repeat(Duration::from_millis(1)), || {
             tries += 1;
             assert!(claim(&lock, Duration::ZERO).is_err(), "an app that starts now waits for this try to end");
             tries == 4
@@ -511,16 +511,16 @@ mod tests {
         let mut app = None;
         drop(claim(&lock, Duration::ZERO).unwrap());
         std::thread::scope(|s| {
-            let watchdog = s.spawn(|| keep_trying(&lock, Duration::from_millis(5), || false));
+            let watchdog = s.spawn(|| keep_trying(&lock, repeat(Duration::from_millis(5)), || false));
             std::thread::sleep(Duration::from_millis(30));
             assert!(!watchdog.is_finished());
             app = Some(claim(&lock, Duration::from_millis(300)).unwrap());
             watchdog.join().unwrap();
         });
-        keep_trying(&lock, Duration::ZERO, || panic!("the default belongs to the app that runs"));
+        keep_trying(&lock, repeat(Duration::ZERO), || panic!("the default belongs to the app that runs"));
         drop(app);
         std::fs::remove_file(&lock).unwrap();
-        keep_trying(&lock, Duration::ZERO, || panic!("uninstalled"));
+        keep_trying(&lock, repeat(Duration::ZERO), || panic!("uninstalled"));
         assert!(!lock.exists());
     }
 }

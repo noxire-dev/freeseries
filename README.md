@@ -148,7 +148,7 @@ FreeSeries reads a running game's name to find its sound and puts nothing inside
 ### From source
 
 ```
-# needs Rust (stable), Node 22+ and the Tauri 2 prerequisites (WebView2 ships with Windows 11)
+# needs Rust (stable), Node 24 and the Tauri 2 prerequisites (WebView2 ships with Windows 11)
 cd app
 npm install
 npm run tauri build      # installer under app/src-tauri/target/release/bundle/nsis

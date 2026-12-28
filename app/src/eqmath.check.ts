@@ -374,7 +374,7 @@ if (isThere("a", there(arctisMic), "Arctis Nova Pro") || !isThere("a", there(arc
   let answer: () => Promise<ReturnType<typeof there>> = async () => { throw "not running"; };
   let asked = 0;
   const shown: string[] = [];
-  const read = deviceReader(() => (asked++, answer()), (found) => shown.push(found?.map((d) => d.id).join("") ?? "none"), () => ["a"], { doubt: 40, patience: 60 });
+  const read = deviceReader(() => (asked++, answer()), (found) => shown.push(found?.map((d) => d.id).join("") ?? "none"), () => ({ a: 40 }), { patience: 60 });
   const expect = (want: string, what: string) => { if (shown.splice(0).join() !== want) throw new Error(`device lists, ${what}`); };
   if (await read()) throw new Error("a list that failed is no list");
   expect("none", "a failure is told");

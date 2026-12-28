@@ -171,7 +171,7 @@ mod tests {
         assert_eq!((good, bad), (Ok(vec![]), Err("other run".into())));
     }
 
-    /// The real setup.ps1 with the parts that touch Windows replaced. `devices` are the active endpoints, "name=id;...",
+    /// The real setup.ps1 with the parts that touch Windows replaced. `devices` are the active endpoints, "name=id;...", or "off" for one that is switched off,
     /// `arrives` what Windows shows after an install, `pnp` the driver's state in Device Manager.
     /// Returns the outcome, how many devices were installed, and the endpoints afterwards.
     fn setup_on(pc: &str, devices: &str, arrives: &str, pnp: &str, extra: &[&str]) -> (Result<Vec<String>, String>, usize, String) {
@@ -188,7 +188,8 @@ class RootDev {
     }
 }
 class Endpoint {
-    static [string[]]$All = @('@DEVICES@' -split ';' | Where-Object { $_ })
+    static [string[]]$All = @('@DEVICES@' -split ';' | Where-Object { $_ -and $_ -ne 'off' })
+    static [bool] SwitchedOff([string]$driver) { return '@DEVICES@' -eq 'off' }
     static [string[]] List([string]$driver) { return [Endpoint]::All }
     static [string[]] Rename([string]$driver, [string[]]$names, [string[]]$known, [string[]]$foreign, [bool]$apply) {
         $done = @()
@@ -251,8 +252,10 @@ class Endpoint {
 
     #[test]
     fn a_device_that_is_switched_off_is_named_as_the_reason() {
-        let (outcome, installs, _) = setup_on("sound-off", "", "", "CM_PROB_NONE", &[]);
-        assert_eq!((outcome, installs), (Err("The FreeSeries device is there but switched off. Enable it in Windows' Sound settings.".into()), 0));
+        let (outcome, installs, _) = setup_on("sound-off", "off", "", "CM_PROB_NONE", &[]);
+        assert_eq!((outcome, installs), (Err("The FreeSeries device is there but switched off. In Windows Settings, open System, Sound, All sound devices, choose FreeSeries and press Allow.".into()), 0));
+        // Install pressed again without the restart it asked for: Windows hasn't shown the device yet, it isn't off.
+        assert!(setup_on("unseen", "", "", "CM_PROB_NONE", &[]).0.unwrap_err().contains("Restart the PC"));
         let (outcome, installs, _) = setup_on("manager-off", "", "Speakers=new", "CM_PROB_DISABLED", &[]);
         assert_eq!((outcome, installs), (Err("The FreeSeries device is there but switched off. Enable it in Device Manager, where it is called FxSound Audio Enhancer.".into()), 0));
         // Naming alone runs by itself, also for the cable: no device of ours is no failure there.

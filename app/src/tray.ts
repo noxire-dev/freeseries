@@ -47,10 +47,10 @@ export function trayMenu(s: TrayState): TrayItem[] {
 /** What the panel over the tray icon shows. Its clicks come back as the same ids, plus the two below. */
 export interface FlyoutState {
   running: boolean;
-  outputs: { id: string; name: string; active: boolean; /** 0 to 1, for a headset that reports it. */ battery: number | null; /** Switched off or unplugged. */ away: boolean }[];
+  outputs: { id: string; name: string; active: boolean; /** 0 to 1, for a headset that reports it. */ battery: number | null; /** Switched off or unplugged. */ away: boolean; /** Why nothing plays there, in two words. */ problem: string | null }[];
   channels: { key: string; label: string; color: string; /** The slider, 0 to 1. */ volume: number; muted: boolean }[];
   eqOn: boolean;
-  mics: { id: string; name: string; active: boolean }[];
+  mics: { id: string; name: string; active: boolean; /** Why it isn't heard, in a few words. */ problem: string | null }[];
   /** Null: there is no virtual microphone to switch on. */
   micOn: boolean | null;
 }

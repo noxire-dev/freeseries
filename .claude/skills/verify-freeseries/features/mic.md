@@ -26,3 +26,4 @@ Preconditions: none for `mic-nocable`; `mic` starts audio first.
 ## Gotchas
 
 - The mock's level and spectrum move with time; do not assert their values.
+- `journeys mic-only-headset-off mic-blocked mic-picked`: the headset is off and its mic is the only one; Windows blocks every mic; a mic picked by hand.

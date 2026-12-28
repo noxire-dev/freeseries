@@ -408,3 +408,31 @@ A swarm went through the engine, the shell and the UI for delay, load, memory an
 **What the 22 ms lead costs on the owner's PC,** from the installed app's log of 25 November to 28 December. The only wakes it is worse at are those 10 to 16 ms late. Without 10, 11 and 13 December the log has about one second a day whose worst wake was that late, against about five a day with a later one, where it is better. On 10 and 11 December late wakes came in the thousands, and in the simulation that is where one lead wins most. Still a count and not a listening test.
 
 **Not checked on hardware:** a real sleep with the headset off, a real shutdown, Cancel in the uninstaller.
+
+## Gaps swarm (2026-12-28)
+
+Four finders looked for ordinary things that go wrong and leave you silent, on the wrong output, or told something untrue. The plan is `docs/gaps-swarm.md`, the findings with their tests `docs/qa/2026-12-28-{playback,voice,shell,use}.md`. Built from them:
+
+- **Never silent after FreeSeries is gone.** The watchdog keeps trying every 5 s after a crash until Windows has somewhere to play, and stops as soon as another FreeSeries runs (`handback.lock`). The installer hands the default back before it replaces a playing app. While playback is stopped, the app checks the same thing every 5 s.
+- **An output or microphone that just goes quiet** ends its session after 3 s, every time, and stays named as the problem until it has worked for a while. A microphone that opens and dies over and over gives way to the next. Windows' own microphone switch is named as such.
+- **A channel or the cable that comes back** is used again without opening a page. One incomplete device list no longer ends a session.
+- **The app says what is so.** When Windows' default moves elsewhere, the rail and the tray say Windows plays past FreeSeries. A device list that failed says so instead of "not installed". Devices and the tray panel follow plugging in and out.
+- **Setup** picks up a restart that was needed, a device switched off in Windows, and folders it can't run from. If the chosen output won't open, you can pick another.
+- The balance lets go when its other channel is gone, a test left open ends when the window goes to the tray, and an app isn't sent to a channel nobody plays.
+
+**Three fresh workers checked it** (`docs/qa/2026-12-28-qa-{use,words,engine}.md`). All they found is fixed:
+
+- With Main switched off in Windows, Chat and Media jumped to full volume, because the volume keys move Main's device. They keep Main's last volume now, from the first sample on.
+- An output that needs more than 3 s to start was closed and opened for ever. It gets 6 s. A microphone that needs up to 10 s is found again too.
+- A channel another program held for more than 15 s stayed silent until Stop and Start. FreeSeries now asks that channel alone, up to every 30 s, and reopens the sound only when it is free.
+- When Windows listed our own device late, the sound stopped and Setup opened. That is now believed after 15 s.
+- With the headset off and no second microphone the app said "Mic live". It says the headset is off.
+- The tray panel names an output that won't open and a microphone that fails, and ticks only what plays.
+- An output picked by hand, removed and added again jumped the order. A missing VB-CABLE hid the Mic page when the mic was switched off. The rail pointed at a button that was gone; Devices has it now as well.
+- Install pressed again without the restart said "switched off", and an old watchdog could take the default from an app just started again.
+
+The installer over a playing app is proven on a clean Windows Server in CI (run 52292228028), before these fixes.
+
+**Left, waiting for the owner:** when FreeSeries lets go, apps play at the output's own Windows volume, which can be louder than what you had (playback, finding 1).
+
+**Not proven on hardware:** all of it was built on fakes and the mock backend. A real sleep, unplug, shutdown and crash, the microphone switch, and the real tray are untested.

@@ -2743,6 +2743,10 @@ select.cell {
   color: var(--dim);
 }
 
+.flyout-row small.is-problem {
+  color: var(--amber);
+}
+
 .flyout-row.is-away .row-title {
   color: var(--dim);
 }

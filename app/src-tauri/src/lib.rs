@@ -412,8 +412,8 @@ fn mic_why(error: &str) -> &'static str {
 fn mic_problem(error: &str) -> &'static str {
     match mic_why(error) {
         "missing" => "Mic failed: your microphone isn't plugged in. It goes live again when it is back.",
-        "blocked" => "Mic failed: Windows blocks it. In Windows Settings, Privacy, Microphone, let desktop apps use the microphone.",
-        "refused" => "Mic failed: Windows won't open your microphone. Replug it, or switch it off and on.",
+        "blocked" => "Mic failed: Windows blocks it. In Windows Settings, open Privacy & security, Microphone, and switch on \"Let desktop apps access your microphone\".",
+        "refused" => "Mic failed: no sound comes from your microphone. Replug it, or switch it off and on.",
         _ => "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again.",
     }
 }
@@ -690,7 +690,7 @@ fn main_virtual_device(ours: &[DeviceInfo]) -> Option<String> {
 /// take a new device for its default. It may be the user's choice, so it is only said.
 fn plays_past_us(default: &str, all: &[DeviceInfo]) -> Option<String> {
     let device = all.iter().find(|d| d.id == default)?;
-    (!ours_of(all).contains(device)).then(|| format!("Windows plays to {}, not through FreeSeries.", device.name))
+    (!ours_of(all).contains(device)).then(|| format!("Windows plays to {}, past FreeSeries. Open FreeSeries to change that.", device.name))
 }
 
 type WindowsHandback = handback::Handback<freeseries::default_output::WindowsDefaults, handback::FileStore>;
@@ -844,8 +844,8 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
 /// On the way out nobody is there to try again later, so it is tried a few times now. Not for long: Windows gives a
 /// shutdown 5 s, and the installer waits for this. Says whether it is done.
 fn hand_back_now(state_file: &std::path::Path) -> bool {
-    for pause_ms in [0, 400, 800] {
-        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+    for pause in HAND_BACK_PAUSES {
+        std::thread::sleep(pause);
         if hand_back_once(state_file) {
             return true;
         }
@@ -854,21 +854,32 @@ fn hand_back_now(state_file: &std::path::Path) -> bool {
     false
 }
 
+const HAND_BACK_PAUSES: [std::time::Duration; 3] = [std::time::Duration::ZERO, std::time::Duration::from_millis(400), std::time::Duration::from_millis(800)];
+
 fn hand_back_once(state_file: &std::path::Path) -> bool {
     let handback = WindowsHandback { defaults: freeseries::default_output::WindowsDefaults, store: handback::FileStore(state_file.into()) };
     listed().is_some_and(|(ours, others)| handback.away(&ids(ours), &others))
 }
 
 /// `--watchdog <pid> <state file>`: waits for the app to be gone, then makes sure Windows isn't left playing into our device.
-/// With nothing else plugged in it stays until there is. Not for process 0: that is the installer, which waits for us.
+/// With nothing else plugged in it stays until there is, or until a FreeSeries runs again: the default and the apps are that
+/// one's. Process 0 is the installer, which waits for us.
 fn watchdog(pid: &str, state_file: &str) {
     let (pid, state_file) = (pid.parse().unwrap_or(0), std::path::Path::new(state_file));
     freeseries::default_output::wait_for_exit(pid);
-    let done = hand_back_now(state_file);
-    release_apps(&WindowsRouting);
-    if pid != 0 && !done {
-        handback::keep_trying(&handback::lock_file(state_file), handback::RETRY, || hand_back_once(state_file));
+    if pid == 0 {
+        hand_back_now(state_file);
+        release_apps(&WindowsRouting);
+        return;
     }
+    let (pauses, mut released) = (HAND_BACK_PAUSES.into_iter().chain(std::iter::repeat(handback::RETRY)), false);
+    handback::keep_trying(&handback::lock_file(state_file), pauses, || {
+        let done = hand_back_once(state_file);
+        if done || !std::mem::replace(&mut released, true) {
+            release_apps(&WindowsRouting);
+        }
+        done
+    });
 }
 
 /// Quitting takes the engine away, and with it everything that listens to the virtual devices. Apps
@@ -1296,7 +1307,7 @@ mod tests {
     fn a_default_that_isnt_ours_is_named() {
         let device = |id: &str, name: &str| super::DeviceInfo { id: id.into(), name: name.into(), channels: 2, sample_rate: 48000, spatial: false };
         let all = [device("fx", "FreeSeries (FxSound Audio Enhancer)"), device("chat", "FreeSeries Chat (FxSound Audio Enhancer)"), device("usb", "Speakers (USB)")];
-        assert_eq!(super::plays_past_us("usb", &all).as_deref(), Some("Windows plays to Speakers (USB), not through FreeSeries."));
+        assert_eq!(super::plays_past_us("usb", &all).as_deref(), Some("Windows plays to Speakers (USB), past FreeSeries. Open FreeSeries to change that."));
         assert_eq!(super::plays_past_us("fx", &all), None);
         assert_eq!(super::plays_past_us("chat", &all), None, "ours too");
         assert_eq!(super::plays_past_us("gone", &all), None);

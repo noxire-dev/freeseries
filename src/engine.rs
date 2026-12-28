@@ -105,6 +105,11 @@ pub trait AudioBackend: Send + 'static {
     fn left_out(&self, _: &Self::Session) -> Vec<String> {
         Vec::new()
     }
+    /// Whether a source left out would open now. Asked before the session is opened again for it, which is a gap in the
+    /// sound of the others.
+    fn captures(&self, _from: &str) -> bool {
+        true
+    }
 }
 
 /// Whether an output that Windows still lists can actually be heard. A wireless headset with a
@@ -145,12 +150,12 @@ const SETTLED: u32 = 30;
 /// is tried every `Timing::watch`, while the looks for a new one go on.
 const EAGER_LOOKS: u32 = 20;
 
-/// A session is open this many `Timing::watch` (6 s) before the output is believed to be cured. One that opens and stays
-/// silent is ended after 3 s (`native.rs`), and would look cured each time.
-const CURED: u32 = 3;
+/// A session is open this many `Timing::watch` (8 s) before the output is believed to be cured. One that opens and stays
+/// silent is ended after 6 s (`native.rs`), and would look cured each time.
+const CURED: u32 = 4;
 
-/// How often a session is opened again for a channel that Windows lists and that still doesn't open. Every try is a gap
-/// in the sound of the others.
+/// How often a session is opened again for a channel that opens when asked alone (`AudioBackend::captures`) and still not
+/// in the session. Every try is a gap in the sound of the others.
 const CHANNEL_TRIES: u32 = 5;
 
 /// The channels the live session does without, and when it is worth opening it again for them.
@@ -181,12 +186,18 @@ impl Unheard {
         (self.ids, self.since) = (ids, Instant::now());
     }
 
+    /// Asked, and none of them opens yet: another program may hold it for itself. Asking costs no try.
+    fn still(&mut self, first: Duration, longest: Duration) {
+        (self.since, self.wait) = (Instant::now(), (self.wait * 2).max(first).min(longest));
+    }
+
     /// When to open the session again, if that is still worth it. One that has just been listed always gets a try.
     fn due(&mut self, listed: impl Fn(&str) -> bool) -> Option<Instant> {
         if self.away.iter().any(|id| listed(id)) {
             self.tries = self.tries.max(1);
+            self.wait = Duration::ZERO;
         }
-        self.away.retain(|id| !listed(id));
+        self.away = self.ids.iter().filter(|id| !listed(id)).cloned().collect();
         (self.tries > 0 && self.away.len() < self.ids.len()).then(|| self.since + self.wait)
     }
 }
@@ -243,6 +254,25 @@ impl PeakMeter {
     /// The peak since the last call, linear (1.0 is full scale), and starts over.
     pub fn take(&self) -> f32 {
         f32::from_bits(self.0.swap(0, Relaxed))
+    }
+}
+
+/// A linear gain, 1 until somebody says otherwise.
+pub struct Gain(AtomicU32);
+
+impl Default for Gain {
+    fn default() -> Self {
+        Gain(AtomicU32::new(1f32.to_bits()))
+    }
+}
+
+impl Gain {
+    pub fn set(&self, gain: f32) {
+        self.0.store(gain.to_bits(), Relaxed);
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Relaxed))
     }
 }
 
@@ -311,6 +341,8 @@ impl ChannelDsp {
 #[derive(Default)]
 pub struct Dsp {
     pub eq: PresetCell,
+    /// Windows' volume for Main, as last heard.
+    pub main_volume: Gain,
     bypass: AtomicBool,
     /// Presets play without their headroom cut; the limiter keeps the peaks in (see `eq::Limiter`).
     loud: AtomicBool,
@@ -592,6 +624,10 @@ impl Engine {
                         if channel_due.is_none_or(|at| at > Instant::now()) {
                             break; // already on the best output that opens
                         }
+                        if !unheard.ids.iter().any(|id| listed(id) && backend.captures(id)) {
+                            unheard.still(timing.again * 5, timing.watch * 15);
+                            break;
+                        }
                         unheard.tries -= 1;
                     }
                     // With nothing else playing there is no point in waiting long.
@@ -612,9 +648,7 @@ impl Engine {
                     let on_lost = Box::new(move || drop(tx.send(Cmd::Lost(g))));
                     match backend.open(&Mix { sources: sources(p), to: output.id.clone() }, dsp.clone(), on_lost) {
                         Ok(s) => {
-                            let mut without = backend.left_out(&s);
-                            without.extend(sources(p).into_iter().map(|s| s.from).filter(|id| !listed(id) && !without.contains(id)).collect::<Vec<_>>());
-                            unheard.opened(without, listed, timing.again * 5, timing.watch * 15);
+                            unheard.opened(backend.left_out(&s), listed, timing.again * 5, timing.watch * 15);
                             session = Some((s, output.id.clone())); // ends the old one
                             // Only now: a failed attempt must not touch the EQ of what is playing, and the old session
                             // must not be there any more to take the change for itself.
@@ -1273,6 +1307,9 @@ mod tests {
                 self.2.lock().unwrap().push(mix.sources.iter().filter(|s| s.from != "virtual-chat" || self.1.load(Relaxed)).count());
                 self.0.open(mix, dsp, on_lost)
             }
+            fn left_out(&self, _: &()) -> Vec<String> {
+                if self.1.load(Relaxed) { vec![] } else { vec!["virtual-chat".into()] }
+            }
         }
         let b = Chat(Fake::default(), Arc::default(), Arc::default());
         let engine = Engine::start_with(b.clone(), AlwaysOn, FAST);
@@ -1373,6 +1410,44 @@ mod tests {
         engine.set_plan(Some(plan()));
         wait_for("the first session", || opened() == 1);
         deaf.1.store(true, Relaxed);
+        wait_for("one with every channel", || opened() == 2);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(opened(), 2);
+    }
+
+    /// Another program holds Chat's device for itself, for longer than any number of tries. Asking makes no gap in what plays.
+    #[test]
+    fn a_channel_that_was_busy_is_heard_again_once_it_is_free() {
+        #[derive(Clone)]
+        struct Busy { fake: Fake, free: Arc<AtomicBool>, listed: Arc<AtomicBool>, asked: Arc<AtomicU32> }
+        impl AudioBackend for Busy {
+            type Session = ();
+            fn outputs(&self) -> Result<Vec<DeviceInfo>, String> {
+                let mut all = self.fake.outputs()?;
+                for id in ["virtual", "virtual-chat"] {
+                    if id == "virtual" || self.listed.load(Relaxed) { all.push(DeviceInfo { id: id.into(), name: id.into(), channels: 2, sample_rate: 48000, spatial: false }); }
+                }
+                Ok(all)
+            }
+            fn open(&self, mix: &Mix, dsp: Arc<Dsp>, on_lost: Lost) -> Result<(), String> { self.fake.open(mix, dsp, on_lost) }
+            fn left_out(&self, _: &()) -> Vec<String> { if self.free.load(Relaxed) { vec![] } else { vec!["virtual-chat".into()] } }
+            fn captures(&self, _: &str) -> bool { self.asked.fetch_add(1, Relaxed); self.free.load(Relaxed) }
+        }
+        let timing = Timing { retry: Duration::from_millis(5), watch: Duration::from_millis(4), again: Duration::from_millis(1) };
+        let b = Busy { fake: Fake::default(), free: Arc::default(), listed: Arc::new(AtomicBool::new(true)), asked: Arc::default() };
+        let engine = Engine::start_with(b.clone(), AlwaysOn, timing);
+        let opened = || b.fake.opened.lock().unwrap().len();
+        engine.set_plan(Some(plan()));
+        wait_for("more looks than tries", || b.asked.load(Relaxed) > CHANNEL_TRIES + 1);
+        assert_eq!(opened(), 1, "what plays goes on meanwhile");
+        // Gone from the list and back changes nothing about that.
+        for there in [false, true] {
+            b.listed.store(there, Relaxed);
+            engine.looker()();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(opened(), 1);
+        b.free.store(true, Relaxed);
         wait_for("one with every channel", || opened() == 2);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(opened(), 2);

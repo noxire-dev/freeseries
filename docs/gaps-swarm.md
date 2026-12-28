@@ -33,4 +33,15 @@ Finders write `docs/qa/2026-12-28-<area>.md`, at most eight findings, worst for 
 
 ## Round 2: build
 
-Filled in as findings land. Shared by several pieces: `app/src-tauri/src/lib.rs` and `app/src/App.tsx`. Small additions only, read again just before each edit.
+Shared by several pieces: `app/src-tauri/src/lib.rs` and `app/src/App.tsx`. Small additions only, read again just before each edit.
+
+| Piece | Built |
+|---|---|
+| Playback and hand-back | playback 2, 3, 4, 6, 7, 8, and the tooltip of 5. Finding 1 (volume) waits for the owner |
+| Mic | voice 3, 4, 6, 7 |
+| Devices and pages | voice 1, 2, 5; use 1 to 8 |
+| Shell | shell 1 to 7 |
+
+## Round 3: check and fix
+
+Three workers who built none of it: one uses the app, one reads every word, one reviews the engine and shell. Their lists are `docs/qa/2026-12-28-qa-{use,words,engine}.md`. Everything on them is fixed.

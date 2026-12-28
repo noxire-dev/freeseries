@@ -1187,7 +1187,7 @@ function DeviceOrder<T extends { id: string; name: string }>(p: {
 }
 
 /** Said in place of anything that a list would have to be there for. */
-const NO_LIST = "Windows doesn't list its devices yet. FreeSeries keeps asking.";
+const NO_LIST = "Windows doesn't list your sound devices right now. FreeSeries keeps asking. If this stays, restart the PC.";
 
 const WontOpen = () => <small className="is-problem">Windows won't open it. Replug it, or switch it off and on.</small>;
 
@@ -1215,6 +1215,9 @@ export function Devices(p: {
   /** Id of the output Windows plays to. Undefined: not known yet. */
   windowsDefault: string | null | undefined;
   onWindowsDefault(id: string | null): void;
+  onMakeDefault(): void;
+  /** Why Windows couldn't be pointed at us. */
+  defaultError: string | null;
   onAutoSwitch(enabled: boolean): void;
   onSource(id: string): void;
   onOutputs(outputs: SavedOutput[]): void;
@@ -1270,9 +1273,9 @@ export function Devices(p: {
                 <span className="row-detail">Not in use while audio is stopped</span>
               ) : (
                 <>
-                  <span className="row-detail">Not your default</span>
-                  <button className="link" onClick={p.setup.openSoundSettings}>
-                    Open Sound settings
+                  <span className={`row-detail${p.defaultError ? " is-problem" : ""}`}>{p.defaultError ?? "Windows plays past it"}</span>
+                  <button className="link" onClick={p.onMakeDefault}>
+                    Send Windows' sound through it
                   </button>
                 </>
               )}
@@ -2734,16 +2737,20 @@ export function Mic(p: {
           canUse={p.mic.list.length > 1}
           onUse={(m) => p.onMic({ ...p.mic, chosen: m.id })}
           onUnpin={() => p.onMic({ ...p.mic, chosen: null })}
-          detail={(m) => p.refused.includes(m.id) && <WontOpen />}
+          detail={(m) => p.refused.includes(m.id) && <small className="is-problem">No sound from it. Replug it, or switch it off and on.</small>}
         />
       )}
       <p className="hint hint-below">
-        {p.mic.list.length === 0
+        {p.list.late
+          ? NO_LIST
+          : p.mic.list.length === 0
           ? "Add the microphone you talk into."
           : p.mic.list.length === 1
             ? available.length > 0 && "Add a second one to fall back on when this one is off or unplugged."
             : p.mic.autoSwitch
-              ? "In your order of preference. When one is switched off or unplugged, the next one goes live by itself."
+              ? p.mic.chosen
+                ? `You picked ${shortName(nameOf(p.mic.list.find((m) => m.id === p.mic.chosen) ?? p.mic.list[0]))}, so it is used whenever it is online, whatever the order.`
+                : "In your order of preference. When one is switched off or unplugged, the next one goes live by itself."
               : `Only ${shortName(nameOf(p.mic.list.find((m) => m.id === p.mic.chosen) ?? p.mic.list[0]))} is used. It never switches by itself.`}
       </p>
       {p.mic.list.length > 1 && (
@@ -2853,8 +2860,19 @@ export function Mic(p: {
             </span>
           )}
           <p className="hint">
-            {why ? (
-              `Apps that use FreeSeries Mic hear silence until this works. Meanwhile, ${why === "cable" ? "" : "add another microphone above, or "}pick your real one in the app.`
+            {why === "blocked" ? (
+              "Apps that use FreeSeries Mic hear silence until you change this. Another microphone won't help: Windows blocks them all."
+            ) : why === "off" ? (
+              "Apps that use FreeSeries Mic hear silence until then. To talk without the headset, use another microphone above."
+            ) : why === "cable" ? (
+              <>
+                Apps that use FreeSeries Mic hear silence until this works. Meanwhile, pick your real one in the app.{" "}
+                <button className="link" onClick={p.onCableSite}>
+                  Get VB-CABLE
+                </button>
+              </>
+            ) : why ? (
+              "Apps that use FreeSeries Mic hear silence until this works. Meanwhile, add another microphone above, or pick your real one in the app."
             ) : p.mic.on ? (
               <>
                 Talk as you normally do: the loudest parts should reach “Good”. In Discord, Teams and your games, pick <strong>FreeSeries Mic</strong> as the microphone. “FreeSeries Mic Feed” is the cable's other end, not a microphone.

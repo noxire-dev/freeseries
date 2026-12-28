@@ -30,3 +30,4 @@ Preconditions: fresh profile.
 ## Gotchas
 
 - `button.link::Add` is always the first device still not added.
+- `journeys list-late-ours tray-problems tray-none-on readd-picked`: our own device listed late, the tray panel when something is wrong, a picked output removed and added again.
