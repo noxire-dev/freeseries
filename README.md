@@ -1,45 +1,122 @@
 # FreeSeries
 
-A free, open-source alternative to SteelSeries Sonar for Windows: a parametric EQ, a Game / Media / Chat mixer, headphone correction from AutoEq and a cleaned-up microphone. No account, no ads, no telemetry, and it works with any headset.
+Game, music, friends, each with its own sound. FreeSeries is a free, open-source alternative to SteelSeries Sonar for Windows: a mixer with a volume and an EQ for each, and a microphone without the background noise.
 
-The EQ sits after Dolby Atmos for Headphones or DTS Headphone:X, so you keep the spatial sound you already paid for. SteelSeries tells you to switch it off to use Sonar's own spatial audio, and Equalizer APO is skipped for spatial streams.
+It is a 3 MB download and works with any headphones. No account, no ads, no telemetry.
 
-![The equalizer](docs/screenshots/equalizer.png)
+**[Download for Windows](https://github.com/noxire-dev/freeseries/releases/latest/download/FreeSeries-setup.exe)** (beta, Windows 11). [What Windows will ask](#install)
+
+![The Mixer: Game, Media and Chat side by side, each with its own preset, apps and volume](docs/screenshots/mixer.png)
+
+Drag Discord onto Chat and Spotify onto Media, and they stay there, also after a restart. The slider at the bottom sets Game against Media or Chat.
+
+![The EQ of the Game channel, with the Footsteps preset](docs/screenshots/equalizer.png)
+
+Drag the points while you listen. The dashed line is the correction for the headphones, which sits underneath your preset.
 
 ## What it does
 
-- **Parametric EQ** on everything you hear, drawn and dragged on a live spectrum: peak and shelf bands, preamp, a peak limiter that also works with the EQ off. One switch bypasses it on every channel. "Loud" plays boosted presets at full level instead of turned down by their preamp. Import and export are Equalizer APO text, so Peace and AutoEq presets load unchanged, and a filter FreeSeries has no band for is named instead of dropped in silence.
-- **Even out loudness**, per channel and for the mic: one slider that lifts what is quiet and turns down what is loud.
-- **Remove noise from Chat**: RNNoise on the other people's voices, with a strength slider. It adds 10 to 20 ms to that channel while it is on.
-- **Spatial sound per channel**: switch Dolby Atmos, DTS Headphone:X or Windows Sonic from the Mixer, on for the game and off for the music. It is Windows' own, so Atmos and DTS need their app and licence.
-- **Presets** sit in a menu on the channel's page and in its Mixer strip: built-ins, yours, import, blind comparison. A curve you tuned and never saved is kept under a name of its own when something loads over it.
-- **An EQ per game**: tie a preset to an app. It loads when the app opens, and the channel goes back to the sound it had when the app closes. The spatial sound can go with it.
-- **Mixer**: Game, Media and Chat channels, each with its own volume and EQ. Drag Discord onto Chat and Spotify onto Media; FreeSeries pins them there and puts them back after a restart. The volume keys, the taskbar slider and mute move everything FreeSeries plays, because they act on the FreeSeries device, the Windows default; a channel's own slider in the Windows mixer moves that channel alone.
-- **Headphone correction** per output from the AutoEq database, downloaded when you pick your model. Your presets sit on top of it.
-- **Outputs that follow you**: an ordered list of headphones and speakers. Headset off, audio moves to the monitor and its EQ; headset back, audio moves back. One that Windows lists but won't open, or that stops as soon as it plays, is named, and the next one plays meanwhile. An output can also load a preset of its own into a channel whenever it starts playing, and the channel gets its own sound back on the next one ("On this device" in the preset menu).
-- **Blind A/B**: two presets as 1 and 2 in a random order, the louder one turned down to match, swapped with Space. Louder nearly always sounds better, so this is the fair way to pick.
-- **Ear test** (Devices): noise bands against a 1 kHz reference, matched by ear, compared with how a typical ear hears (ISO 226). It measures your headset on your ears, pads and all, and the result can be saved as a preset.
-- **Microphone**: the same ordered list as the outputs. Pin the one you want, or let it fall to the next when a headset goes off or won't open. RNNoise removes background noise, with a strength slider, mic volume from -12 to +12 dB (Windows' slider on FreeSeries Mic stays at 100 %), a mic EQ and "hear yourself". Discord and games read a virtual microphone called FreeSeries Mic.
-- **Headset plugins**: the Arctis Nova Pro Wireless base station shows battery, mute and the dial, and its OLED can show the time, the battery and the preset you have on.
-- **Tray, hotkeys, start with Windows.** Click the tray icon for a small panel with the outputs, the channel volumes, the mic and the EQ switch. Right-click it for presets and the rest. Shortcuts for the next or previous Game preset and the EQ work inside games, on keys you choose. The built-in presets can be hidden from the menus and the shortcuts.
-- **Backup**: your settings out to a file and back in, with an undo.
-- **An AI agent can tune it.** A local MCP endpoint, off by default, lets Claude Code read the spectrum (the whole mix, or one channel before or after its EQ), hear the mic as a spectrum, work out and save curves without applying them, run a blind A/B, read your ear test, and set the EQ with you. It can switch spatial sound, even out a channel and clean up Chat too, and `get_state` shows which format is on and the headset's settings.
+**Your sound**
 
-![The mixer](docs/screenshots/mixer.png)
+- **Mixer.** Game, Media and Chat, each with its own volume, EQ and apps.
+- **Parametric EQ** on a live spectrum. Presets for Equalizer APO, Peace and AutoEq load unchanged.
+- **An EQ per game.** It loads when the game opens and goes away when it closes.
+- **Headphone correction** for your model, from the AutoEq database.
+- **Even out loudness.** One slider per channel lifts what is quiet and turns down what is loud.
+- **Your own spatial sound.** Leave Dolby Atmos, DTS Headphone:X or Windows Sonic on: the EQ comes after it. Switch it per channel, on for the game and off for the music.
 
-Game and Media each have their own volume, EQ and apps; Chat is one more device you add when Discord should have its own fader. The balance slider, and the ChatMix dial on a supported headset, set Game against Media or Chat, whichever you choose. The Output column meters the mix that reaches your headphones.
+**Voices**
 
-![Devices](docs/screenshots/devices.png)
+- **Your mic without the noise**, in Discord and games, with an EQ of its own. Needs the free [VB-CABLE](https://vb-audio.com/Cable/).
+- **Your friends without theirs.** The same noise removal on the Chat channel.
 
-Outputs in your order of preference: the top one that is online plays. The warning appears when spatial sound is on for the FreeSeries device and for the output as well, which would make the sound spatial twice.
+**Out of your way**
 
-![The microphone](docs/screenshots/mic.png)
+- **Outputs and mics that follow you.** Headset off, sound moves to the next one on your list; headset back, it moves back.
+- **Tray panel and shortcuts** that work inside games.
+- **Fair comparisons.** A blind A/B between two presets, and an ear test that measures your headphones on your ears.
+- **Extras.** Battery, dial and display of the Arctis Nova Pro Wireless, a backup file, and an AI agent that can tune the sound with you, off by default.
+
+<table>
+<tr>
+<td width="68%"><img src="docs/screenshots/presets.png" alt="The preset menu: your own presets, the built-in ones, and what loads by itself"></td>
+<td><img src="docs/screenshots/panel.png" alt="The panel over the tray icon: outputs, volumes, mic and EQ"></td>
+</tr>
+<tr>
+<td>Presets, yours and the built-in ones, in one menu.</td>
+<td>One click on the tray icon.</td>
+</tr>
+</table>
+
+![The Mic page: two microphones in order, noise removal, loudness, volume and a level meter](docs/screenshots/mic.png)
 
 Switch off the headset and the next microphone goes live by itself. Noise removal, volume and the mic EQ carry over.
 
-![Blind A/B](docs/screenshots/blind.png)
+![The Devices page: three outputs in order, the headset playing](docs/screenshots/devices.png)
+
+Outputs in your order of preference: the top one that is online plays.
+
+### The details
+
+<details>
+<summary><b>Mixer and channels</b></summary>
+
+- Game is there from the start. Media and Chat are each one more device you add when something should have its own fader.
+- The volume keys, the taskbar slider and mute move everything FreeSeries plays, because they act on the FreeSeries device, the Windows default. A channel's own slider in the Windows mixer moves that channel alone.
+- The balance slider, and the ChatMix dial on a supported headset, set Game against Media or Chat, whichever you choose. The Output column meters the mix that reaches your headphones.
+- Noise removal on Chat is RNNoise on the other people's voices, with a strength slider. It adds 10 to 20 ms to that channel while it is on.
+- Spatial sound is Windows' own, so Atmos and DTS need their app and licence. If it is on for the FreeSeries device and for the output as well, Devices warns you, because the sound would be spatial twice. SteelSeries tells you to switch Atmos or DTS off to use Sonar's own spatial audio, and Equalizer APO is skipped for spatial streams.
+
+</details>
+
+<details>
+<summary><b>EQ and presets</b></summary>
+
+- Peak and shelf bands, preamp, and a peak limiter that also works with the EQ off. One switch bypasses the EQ on every channel.
+- "Loud" plays boosted presets at full level instead of turned down by their preamp.
+- Import and export are Equalizer APO text. A filter FreeSeries has no band for is named instead of dropped in silence.
+- The preset menu is on the channel's page and in its Mixer strip: built-ins, yours, import, blind comparison. The built-in ones can be hidden from the menus and the shortcuts.
+- A curve you tuned and never saved is kept under a name of its own when something loads over it.
+- A preset tied to an app loads when the app opens, and the channel goes back to the sound it had when the app closes. The spatial sound can go with it.
+- An output can load a preset of its own into a channel whenever it starts playing, and the channel gets its own sound back on the next one ("On this device" in the preset menu).
+
+</details>
+
+<details>
+<summary><b>Headphones, outputs and comparing</b></summary>
+
+- The correction is kept per output and downloaded when you pick your model. Your presets sit on top of it.
+- An output that Windows lists but won't open, or that stops as soon as it plays, is named, and the next one plays meanwhile.
+- Blind A/B plays two presets as 1 and 2 in a random order, the louder one turned down to match, swapped with Space. Louder nearly always sounds better, so this is the fair way to pick.
+- The ear test (Devices) plays noise bands against a 1 kHz reference, matched by ear, and compares them with how a typical ear hears (ISO 226). It measures your headset on your ears, pads and all, and the result can be saved as a preset.
+
+![Blind A/B: two cards, 1 and 2, with 1 playing](docs/screenshots/blind.png)
 
 The names stay hidden until you have picked.
+
+</details>
+
+<details>
+<summary><b>Microphone</b></summary>
+
+- The same ordered list as the outputs. Pin the one you want, or let it fall to the next when a headset goes off or won't open.
+- RNNoise removes background noise, with a strength slider. There is a mic volume from -12 to +12 dB (Windows' slider on FreeSeries Mic stays at 100 %), the same slider that evens out loudness, a mic EQ and "Hear yourself".
+- Discord and games read a virtual microphone called FreeSeries Mic.
+
+</details>
+
+<details>
+<summary><b>Tray, shortcuts, backup, headset and AI agent</b></summary>
+
+- FreeSeries can start with Windows. Click the tray icon for the outputs, the channel volumes, the mic and the EQ switch. Right-click it for presets and the rest.
+- Shortcuts for the next or previous Game preset and for the EQ work inside games, on keys you choose.
+- Backup writes your settings to a file and reads them back in, with an undo.
+- The Arctis Nova Pro Wireless base station shows battery, mute and the dial, and its OLED can show the time, the battery and the preset you have on. Other headsets need a [plugin table](docs/headsets.md).
+- A local MCP endpoint, off by default, lets Claude Code read the spectrum (the whole mix, or one channel before or after its EQ), hear the mic as a spectrum, work out and save curves without applying them, run a blind A/B, read your ear test, and set the EQ with you. It can switch spatial sound, even out a channel and clean up Chat too, and `get_state` shows which format is on and the headset's settings.
+
+![Settings: updates, starting with Windows and the keyboard shortcuts](docs/screenshots/settings.png)
+
+</details>
 
 ## How it works
 
@@ -79,6 +156,10 @@ npm run tauri build      # installer under app/src-tauri/target/release/bundle/n
 
 `npm run upgrade` builds and installs a new version over the old one, keeping your settings.
 
+## Contributing
+
+Fixed something, or got another headset to work? Send it, finished or not. [CONTRIBUTING.md](CONTRIBUTING.md) says how, also when your copy has gone its own way. Found a bug? [Open an issue](https://github.com/noxire-dev/freeseries/issues).
+
 ## Develop
 
 ```
@@ -88,13 +169,13 @@ cd app/src-tauri && cargo test --lib  # token auth, elevation, the tray panel's 
 cd app && npm run tauri:dev           # a "FreeSeries dev" build that runs next to the installed app
 ```
 
-[AGENTS.md](AGENTS.md) is the working brief: how to run a change without disturbing the installed app, which surfaces a behaviour lives on, and what finishing one means. `tools/readme-shots.mjs` re-shoots this README's screenshots from a production build; its header says how.
+[AGENTS.md](AGENTS.md) is the working brief: how to run a change without disturbing the installed app, which surfaces a behaviour lives on, and what finishing one means. `tools/readme-shots.mjs` re-shoots this README's pictures from a production build; its header says how.
 
 The layout: `src/` is the audio engine crate (`cargo run` is a CLI for it), `app/src-tauri` the Tauri shell, `app/src` the React UI, `examples/` the hardware probes and latency tools, `docs/` the decisions and measurements. Start with [docs/architecture.md](docs/architecture.md), then [docs/roadmap.md](docs/roadmap.md), which is a dated log of what was built and what is still unproven.
 
 ## Status
 
-Used daily on one PC with an Arctis Nova Pro Wireless, a monitor and Realtek speakers. Version 0.4.1, a beta. What changed is in [CHANGELOG.md](CHANGELOG.md). The screenshots show the December 2026 interface. Things that are built but not yet proven on hardware are marked in the roadmap. Other headsets need a plugin table; see [docs/headsets.md](docs/headsets.md) for how to add one.
+Used daily on one PC with an Arctis Nova Pro Wireless, a monitor and Realtek speakers. Version 0.4.1, a beta. What changed is in [CHANGELOG.md](CHANGELOG.md). The screenshots show the interface of 28 December 2026, with example settings and an Arctis Nova Pro Wireless as the headset. Things that are built but not yet proven on hardware are marked in the roadmap. Any headset plays; showing another one's battery or dial needs a plugin table, and [docs/headsets.md](docs/headsets.md) says how to add one.
 
 ## License
 
