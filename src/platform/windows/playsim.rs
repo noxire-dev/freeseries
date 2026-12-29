@@ -6,7 +6,7 @@
 //! channel's audio is a ramp, so every sample heard says where it came from. A hole is silence inside a sound,
 //! a cut is samples missing from it. Delay is capture to engine: only differences between rows mean anything.
 
-use crate::wasapi::{Cushion, Feed, Playback, Tuning, CUSHION_MS, SILENT_AFTER_MS};
+use super::{Cushion, Feed, Playback, Tuning, CUSHION_MS, SILENT_AFTER_MS};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};

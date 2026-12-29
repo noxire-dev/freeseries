@@ -6,10 +6,15 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 pub mod apps;
+mod idle;
 pub mod mic;
 pub mod permission;
 pub mod taps;
 pub mod watch;
+
+pub use apps::MacRouting as Routing;
+pub use idle::idle_for;
+pub use taps::{Native, Native as Devices, look as wake};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -93,6 +98,11 @@ pub(crate) unsafe fn samples<'a>(buffer: &AudioBuffer) -> &'a mut [f32] {
 /// A device by the id we give out, which is its UID.
 pub(crate) fn device(uid: &str) -> Option<AudioObjectID> {
     unsafe { list::<AudioObjectID>(SYSTEM, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal).ok()?.into_iter().find(|&d| text(d, kAudioDevicePropertyDeviceUID).as_deref() == Some(uid)) }
+}
+
+/// macOS has one device per interface with every collection in it: the one opened for commands brings the events too.
+pub(crate) fn hid_path(info: &hidapi::DeviceInfo) -> String {
+    format!("mi_{:02}&col01", info.interface_number())
 }
 
 /// The devices with an output or an input side, but for our own.

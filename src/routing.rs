@@ -1,12 +1,5 @@
 //! Which app plays into which channel. On Windows that is the per-app "Output device" setting of the volume
-//! mixer (`routing/windows.rs`), on macOS a list of ours that decides which tap hears the app (`mac/apps.rs`).
-
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-pub use windows::WindowsRouting;
-#[cfg(windows)]
-pub(crate) use windows::interface_path;
+//! mixer, on macOS a list of ours that decides which tap hears the app (`platform/`).
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

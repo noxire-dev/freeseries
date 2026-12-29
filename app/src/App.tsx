@@ -16,7 +16,7 @@ import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps
 import type { NamedPreset, Saved, SavedChannel, SavedMic, SavedOutput, SettingsStore, UndoStep } from "./store";
 import { levelMatch } from "./eqmath";
 import { spaced, watch } from "./pace";
-import { MAC, OS } from "./platform";
+import { OS, SYSTEM } from "./platform/index";
 import { OFF, spatialError, spatialName } from "./spatial";
 import type { Spatial } from "./spatial";
 import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
@@ -140,7 +140,7 @@ export default function App(p: {
   const [appPresets, setAppPresets] = useState(saved.appPresets);
   const [held, setHeld] = useState(saved.held);
   const [outputHeld, setOutputHeld] = useState(saved.outputHeld);
-  const [appSpatial, setAppSpatial] = useState(MAC ? {} : saved.appSpatial) /* none there, and a settings file from Windows can bring some */;
+  const [appSpatial, setAppSpatial] = useState(SYSTEM.spatial ? saved.appSpatial : {}) /* none there, and a settings file from Windows can bring some */;
   const [heldSpatial, setHeldSpatial] = useState(saved.heldSpatial);
   /** Windows spatial sound by device id, for the channels and the outputs. Windows owns it: this is what it last said. */
   const [spatial, setSpatial] = useState<Record<string, Spatial>>({});
@@ -275,7 +275,7 @@ export default function App(p: {
   // A cable that was there and isn't listed is one that fails: the shell keeps trying it while the mic is on, and says so.
   const cableId = cable?.id ?? mic.cable;
   /** The microphone apps pick to get the voice. macOS doesn't let us name it. */
-  const cableName = MAC ? (cable?.name ?? "the virtual cable") : "FreeSeries Mic";
+  const cableName = SYSTEM.micName ?? cable?.name ?? "the virtual cable";
   // A cable still under VB-Audio's names gets ours: "FreeSeries Mic" to pick, "FreeSeries Mic Feed - do not pick" the other end.
   useEffect(() => {
     if (!cable || !isCableUnnamed(cable)) return;
@@ -429,7 +429,7 @@ export default function App(p: {
   // Windows can move its default to another device at any time, and then apps play past us. Said, not taken back: it can be
   // the user's choice. Devices and Setup ask by themselves, and a development build never has the default.
   // On a Mac nothing can play past us.
-  const ours = !MAC && findVirtualDevice(devices, channelDevices) ? channels.map((c) => c.device.id) : [];
+  const ours = SYSTEM.ownDevice && findVirtualDevice(devices, channelDevices) ? channels.map((c) => c.device.id) : [];
   const watchDefault = audioOn && ours.length > 0 && p.autoStart && view !== "devices" && view !== "setup";
   useEffect(() => (watchDefault ? watch(3000, p.setup.defaultOutput, setWindowsDefault) : undefined), [p.setup, watchDefault]);
   const pastNow = audioOn && p.autoStart && !starting && playsPast(windowsDefault, ours);
@@ -1001,7 +1001,7 @@ export default function App(p: {
   );
 
   return (
-    <div className={`window${MAC ? " is-mac" : ""}`}>
+    <div className={`window${SYSTEM.windowButtons ? "" : " is-mac"}`}>
       <aside className="sidebar">
         <h1 className="brand" data-tauri-drag-region>
           FreeSeries
@@ -1107,7 +1107,7 @@ export default function App(p: {
             </label>
           )}
           {/* A Mac window has its own, over the brand. */}
-          {!MAC && (
+          {SYSTEM.windowButtons && (
             <div className="window-controls">
               <button onClick={p.win.minimize} aria-label="Minimize">
                 <svg viewBox="0 0 10 10"><path d="M1 5h8" /></svg>
@@ -1193,7 +1193,7 @@ export default function App(p: {
             levels={engine.levels}
             output={editing && { id: activeId ?? editing.id, name: nameOf(activeId ?? editing.id), correction: editing.correction ?? null, playing: activeId !== undefined }}
             headset={headset?.online && headset.model && nameOf(activeId ?? editing?.id ?? "").includes(headset.model.replace(/ Wireless$/, "")) ? headset : undefined}
-            channels={channels.map((c) => ({ key: c.key, label: c.label, deviceId: c.device.id, device: MAC ? "\u00a0" : c.device.name.replace(/ \(.*\)$/, ""), ...(mixer[c.key] ?? DEFAULT_CHANNEL) }))} // the name to look for in an app's device list, where a Mac has none
+            channels={channels.map((c) => ({ key: c.key, label: c.label, deviceId: c.device.id, device: !SYSTEM.ownDevice ? "\u00a0" : c.device.name.replace(/ \(.*\)$/, ""), ...(mixer[c.key] ?? DEFAULT_CHANNEL) }))} // the name to look for in an app's device list, where a system without devices of ours has none
             balance={balance}
             balanceWith={other?.key}
             onBalanceWith={setBalanceWith}

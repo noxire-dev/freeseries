@@ -9,7 +9,7 @@
 
 use crate::engine::{AudioBackend, ChannelDsp, DeviceInfo, Dsp, Mix, Source};
 use crate::strip::{fit, ramp, Master, Strip};
-use crate::wasapi::{join_pro_audio, Playback, SETTLED_AFTER_MS};
+use super::wasapi::{join_pro_audio, Playback, SETTLED_AFTER_MS};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Instant;

@@ -5,7 +5,7 @@
 //!   cargo run --release -j 4 --example feedsim play 96  # the same with more runs of 4 minutes per row (24 if not said)
 //!   cargo run --release -j 4 --example feedsim play 200 "a packet a minute"   # only the rows called that
 //!
-//! That one is `src/playsim.rs`, which the unit tests run too. The rest is what `Playback` was chosen from on
+//! That one is `src/platform/windows/playsim.rs`, which the unit tests run too. The rest is what `Playback` was chosen from on
 //! 2026-12-27, and the mic path: `Feed` and `Cushion` are the product's, the loops around them copies of the
 //! ones in `mic.rs` and in `native.rs` as it was ("today" is that day's).
 //!
@@ -25,9 +25,9 @@ mod engine;
 mod eq;
 #[path = "../src/level.rs"]
 mod level;
-#[path = "../src/native.rs"]
+#[path = "../src/platform/windows/native.rs"]
 mod native;
-#[path = "../src/playsim.rs"]
+#[path = "../src/platform/windows/playsim.rs"]
 mod playsim;
 #[path = "../src/probe.rs"]
 mod probe;
@@ -37,7 +37,7 @@ mod spectrum;
 mod strip;
 #[path = "../src/voice.rs"]
 mod voice;
-#[path = "../src/wasapi.rs"]
+#[path = "../src/platform/windows/wasapi.rs"]
 mod wasapi;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -45,7 +45,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use wasapi::{Cushion, Feed, Tuning, CUSHION_MS};
+use wasapi::{Cushion, Feed, Playback, Tuning, CUSHION_MS, SILENT_AFTER_MS};
 
 struct Counting;
 static ALLOCS: AtomicU64 = AtomicU64::new(0);

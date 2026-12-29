@@ -4,7 +4,7 @@ import type { FlyoutState, TrayItem } from "./tray";
 import type { HotkeyAction } from "./shortcuts";
 import { OFF } from "./spatial";
 import type { Spatial } from "./spatial";
-import { MAC } from "./platform";
+import { MAC } from "./platform/index";
 export type { TrayItem } from "./tray";
 // Everything the UI needs from outside the webview goes through these interfaces. The Tauri
 // implementations are built in main.tsx; a browser preview (plain `npm run dev`) gets the mocks.

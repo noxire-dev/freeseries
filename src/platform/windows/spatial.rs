@@ -6,7 +6,7 @@
 //! (measured 2026-12-27, `docs/roadmap.md`). A format shows up as available once its app
 //! (Dolby Access, DTS Sound Unbound) is installed; whether it is paid for only shows on switching.
 
-use crate::native::ID_PREFIX;
+use super::native::ID_PREFIX;
 use windows::core::HSTRING;
 use windows::Media::Audio::{SetDefaultSpatialAudioFormatStatus as Status, SpatialAudioDeviceConfiguration, SpatialAudioFormatSubtype};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -58,7 +58,7 @@ fn open(device: &str) -> Result<SpatialAudioDeviceConfiguration, String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    SpatialAudioDeviceConfiguration::GetForDeviceId(&HSTRING::from(crate::routing::interface_path(raw))).map_err(|e| e.to_string())
+    SpatialAudioDeviceConfiguration::GetForDeviceId(&HSTRING::from(super::routing::interface_path(raw))).map_err(|e| e.to_string())
 }
 
 impl SpatialSound for WindowsSpatial {

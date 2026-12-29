@@ -6,7 +6,7 @@
 //! methods we don't use, then Set / Get / ClearAll. Windows 10 before 21H2 has the same layout
 //! under a different IID. Windows remembers a pin per app, across restarts, by itself.
 
-use super::{AppRouting, AudioApp, Icon};
+use crate::routing::{AppRouting, AudioApp, Icon};
 use std::ffi::c_void;
 use windows::core::{Interface, GUID, HRESULT, HSTRING, PWSTR};
 use windows::Win32::Foundation::CloseHandle;

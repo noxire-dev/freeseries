@@ -1,13 +1,8 @@
 //! The microphone side: capture the real mic, clean it up, play it into a virtual cable's input
 //! so that every app can pick the cable's output as its microphone. What is here is the same on every system; the
-//! streams are in `mic/windows.rs` and `mac/mic.rs`. Noise suppression is RNNoise (`nnnoiseless`), 10 ms frames.
+//! streams are in `platform/`. Noise suppression is RNNoise (`nnnoiseless`), 10 ms frames.
 
-#[cfg(windows)]
-mod windows;
-#[cfg(target_os = "macos")]
-pub use crate::mac::mic::{mics, opens, start};
-#[cfg(windows)]
-pub use self::windows::{mics, opens, start};
+pub use crate::platform::mic::{mics, opens, start};
 
 use crate::engine::{PeakMeter, PresetCell};
 use crate::eq::{self, Eq};

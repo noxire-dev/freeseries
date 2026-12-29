@@ -134,7 +134,7 @@ safely later is data that can't hurt anything: display skins.
 only while the dial turns), a FreeSeries screen (time, battery, the main channel's sound), or dark.
 Burn-in protection, for the modes where we are the one drawing: the screen moves along a small
 orbit, one pixel a minute; it goes dark after the user has been away from keyboard and mouse for
-a chosen time (`src/idle.rs`). The device's knobs are ours to show: the dial draws the balance, the
+a chosen time (`src/platform/`). The device's knobs are ours to show: the dial draws the balance, the
 volume knob (`07 25`, counted down from 0x38) draws the volume, each for two seconds. Anything
 else the device says by itself that the table can't read (`State::activity`) means someone is in
 its own menu, which is drawn on the same display, so it gets the screen back for ten seconds.

@@ -1,11 +1,6 @@
 //! Hearing from the system that an audio device came, went, or was switched on or off.
 
-#[cfg(windows)]
-mod windows;
-#[cfg(target_os = "macos")]
-pub use crate::mac::watch::{Watch, devices};
-#[cfg(windows)]
-pub use self::windows::{Watch, devices};
+pub use crate::platform::watch::{Watch, devices};
 
 /// Passes a burst of calls on as one, `pause` after its first: Windows says a device's arrival several times over, and
 /// its list isn't complete at the first. A call that comes while `act` runs is another burst. Never blocks its caller.

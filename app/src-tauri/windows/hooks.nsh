@@ -1,4 +1,4 @@
-; freeseries registers a logon task for "Start with Windows" (src/autostart.rs). It has to go when
+; freeseries registers a logon task for "Start with Windows" (src/platform/windows/autostart.rs). It has to go when
 ; the app goes, or Windows keeps trying to start an exe that no longer exists.
 ;
 ; Not during an update: the installer runs this uninstaller first, and deleting the task there

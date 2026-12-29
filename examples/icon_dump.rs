@@ -1,10 +1,11 @@
 //! Writes an executable's icon as a BMP, to eyeball what `routing::icon` returns.
 //! cargo run --release --example icon_dump -- <exe path> <out.bmp>
-use freeseries::routing::{AppRouting, WindowsRouting};
+use freeseries::platform::Routing;
+use freeseries::routing::AppRouting;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let icon = WindowsRouting.icon(&args[1]).ok_or("no icon")?;
+    let icon = Routing.icon(&args[1]).ok_or("no icon")?;
     let (w, h) = (icon.width, icon.height);
     let mut bmp = Vec::new();
     bmp.extend(b"BM");

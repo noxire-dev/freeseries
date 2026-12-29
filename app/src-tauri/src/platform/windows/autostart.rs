@@ -4,7 +4,7 @@
 //! (measured: 38 s after the desktop appeared), which for an audio pipeline is 38 s of silence.
 //! A per-user logon task needs no admin rights and fires as soon as the user logs on.
 
-use super::{escape, Autostart};
+use crate::autostart::{escape, Autostart};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 

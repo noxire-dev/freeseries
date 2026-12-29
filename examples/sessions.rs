@@ -2,7 +2,8 @@
 //! each one got over three seconds, next to the device the app is pinned to. A pin is a wish: an app that picks its own
 //! device, or opens the communications default, plays somewhere else.
 //! cargo run --example sessions
-use freeseries::routing::{AppRouting, WindowsRouting};
+use freeseries::platform::Routing;
+use freeseries::routing::AppRouting;
 use windows::core::Interface;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
@@ -10,7 +11,7 @@ use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
 
 fn main() -> windows::core::Result<()> {
-    let apps = WindowsRouting.apps().unwrap_or_default();
+    let apps = Routing.apps().unwrap_or_default();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;

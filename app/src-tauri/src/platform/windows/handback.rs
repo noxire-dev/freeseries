@@ -7,7 +7,7 @@
 //! `--watchdog <pid> <state file>`. It shares nothing with the app but the state file, and a lock beside it that says
 //! whether a FreeSeries is running.
 
-use freeseries::default_output::{hand_back, refuge, take_all_back, take_back, DefaultOutput, Level, Role, Volumes, ROLES};
+use freeseries::platform::default_output::{hand_back, refuge, take_all_back, take_back, DefaultOutput, Level, Role, Volumes, ROLES};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!((&windows).get(Role::Console).as_deref(), Some("virtual"));
 
         app.away(&ours, &both, 1.0); // quit while on the headset, which is then unplugged: Windows picks the speakers
-        for role in freeseries::default_output::ROLES {
+        for role in freeseries::platform::default_output::ROLES {
             (&windows).set(role, "speakers").unwrap();
         }
         app.running("speakers", Some("virtual"), &speakers);
@@ -373,7 +373,7 @@ mod tests {
     }
 
     fn all_on(device: &str) -> Windows {
-        Windows(Mutex::new(freeseries::default_output::ROLES.map(|r| (format!("{r:?}"), device.to_string())).into()))
+        Windows(Mutex::new(freeseries::platform::default_output::ROLES.map(|r| (format!("{r:?}"), device.to_string())).into()))
     }
 
     #[test]

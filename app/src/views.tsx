@@ -8,7 +8,7 @@ import type { ExtraChannel, ListState } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
 import type { EarAnswer, EarPoint } from "./eartest";
 import { watch } from "./pace";
-import { MAC, OS, PC } from "./platform";
+import { OS, PC, SYSTEM } from "./platform/index";
 import { freeName, reservedName } from "./store";
 import type { Correction, NamedPreset, SavedChannel, SavedMic, SavedOutput } from "./store";
 import { OFF, spatialLabel, spatialMissing } from "./spatial";
@@ -18,8 +18,8 @@ import type { HotkeyAction, Shortcuts } from "./shortcuts";
 import type { ScreenMode, ScreenSettings } from "./screen";
 import type { UpdateState } from "./updates";
 
-const undoKey = (e: { ctrlKey: boolean; metaKey: boolean }) => (MAC ? e.metaKey : e.ctrlKey);
-const UNDO = MAC ? "⌘Z" : "Ctrl+Z";
+const undoKey = (e: { ctrlKey: boolean; metaKey: boolean }) => (SYSTEM.macKeys ? e.metaKey : e.ctrlKey);
+const UNDO = SYSTEM.undoKeys;
 
 const KINDS: { kind: Kind; label: string }[] = [
   { kind: "lowShelf", label: "Low shelf" },
@@ -655,7 +655,7 @@ export function Equalizer(p: {
               label="Remove noise"
               title="Takes fans, keys and room noise out of the other people's voices."
               {...p.noise}
-              unavailable={p.noise.rate === 48000 ? undefined : MAC ? `Chat runs at ${p.noise.rate / 1000} kHz. Set your output to 48 kHz in Audio MIDI Setup to use this.` : `FreeSeries Chat runs at ${p.noise.rate / 1000} kHz. Set it to 48 kHz in Windows' Sound settings to use this.`}
+              unavailable={p.noise.rate === 48000 ? undefined : SYSTEM.chatRate(p.noise.rate / 1000)}
             />
           )}
         </div>
@@ -864,7 +864,7 @@ export function PresetPicker(p: {
           )}
           <div className="popover-head">
             <h3 className="cap">Built in</h3>
-            <button className="link" aria-label={p.hideBuiltin ? "Show built-in presets" : "Hide built-in presets"} title={`Here, in the ${MAC ? "menu bar" : "tray menu"} and for the preset shortcuts`} onClick={() => p.onHideBuiltin(!p.hideBuiltin)}>
+            <button className="link" aria-label={p.hideBuiltin ? "Show built-in presets" : "Hide built-in presets"} title={`Here, in the ${SYSTEM.trayMenu} and for the preset shortcuts`} onClick={() => p.onHideBuiltin(!p.hideBuiltin)}>
               {p.hideBuiltin ? "Show" : "Hide"}
             </button>
           </div>
@@ -886,7 +886,7 @@ export function PresetPicker(p: {
                           <option key={n.name}>{n.name}</option>
                         ))}
                       </select>
-                      {!MAC && (
+                      {SYSTEM.spatial && (
                         <select aria-label={`Spatial sound for ${app}`} value={spatial ?? ""} onChange={(e) => p.onAppRule(app, { spatial: e.target.value || null })}>
                           <option value="" disabled={!preset}>Same spatial</option>
                           {[...new Set([OFF, ...p.apps.formats, ...(spatial ? [spatial] : [])])].map((format) => (
@@ -1265,8 +1265,8 @@ export function Devices(p: {
 
   return (
     <div className="page">
-      <h2>{MAC ? "Your apps" : "Your Windows output"}</h2>
-      {MAC ? (
+      <h2>{SYSTEM.outputHeading}</h2>
+      {!SYSTEM.ownDevice ? (
         p.detected || !p.list.known ? (
           <p className="hint">
             {!p.detected && p.list.late
@@ -1547,7 +1547,7 @@ function ShortcutRow(p: { label: string; keys: string | null; off: boolean; refu
         }}
         onBlur={() => setPress(null)}
       >
-        {press ? (press.held ? `${showKeys(press.held)}${MAC ? "" : "+"}…` : "Press keys") : p.keys ? showKeys(p.keys) : "None"}
+        {press ? (press.held ? `${showKeys(press.held)}${SYSTEM.macKeys ? "" : "+"}…` : "Press keys") : p.keys ? showKeys(p.keys) : "None"}
       </button>
       <button className="icon-button is-danger" disabled={!p.keys} onClick={() => p.onKeys(null)} aria-label={`No shortcut for ${p.label}`} title="No shortcut">
         <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
@@ -1591,7 +1591,7 @@ function UpdateRow(p: { version: string; update: UpdateState; check(): void; ins
   );
 }
 
-const START = MAC ? "Start at login" : "Start with Windows";
+const START = SYSTEM.start;
 
 export function Settings(p: {
   startup: StartupApi;
@@ -1680,7 +1680,7 @@ export function Settings(p: {
           </label>
         </li>
       </ul>
-      <p className="hint hint-below">Starts in the {MAC ? "menu bar" : "tray"} and picks up your devices and EQ from last time, so your audio works before you open anything.</p>
+      <p className="hint hint-below">Starts in the {SYSTEM.tray} and picks up your devices and EQ from last time, so your audio works before you open anything.</p>
       {error && <p className="notice">{error}</p>}
 
       <h2>Keyboard shortcuts</h2>
@@ -1705,7 +1705,7 @@ export function Settings(p: {
         ))}
       </ul>
       <p className="hint hint-below">
-        Click the keys to change them.{MAC && " A MacBook keyboard needs Fn for the F keys."}{" "}
+        Click the keys to change them.{SYSTEM.shortcutsHint}{" "}
         <button className="link" disabled={ACTIONS.every(({ action }) => p.shortcuts[action] === DEFAULT_SHORTCUTS[action])} onClick={() => p.onShortcuts(DEFAULT_SHORTCUTS)}>
           Reset to default
         </button>
@@ -1787,10 +1787,10 @@ export function Settings(p: {
       <p className="hint hint-below">Presets, outputs, mixer, app rules and mic. The agent's token is left out. Loading a file cuts the sound out for a moment.</p>
       {backupError && <p className="notice">{backupError}</p>}
 
-      <h2>{MAC ? "Setup" : "Audio device"}</h2>
+      <h2>{SYSTEM.setupHeading}</h2>
       <ul className="group">
         <li className="row">
-          <span className="row-title">{MAC ? "Permission to hear your apps, and your output" : "The FreeSeries audio device"}</span>
+          <span className="row-title">{SYSTEM.setupRow}</span>
           <button className="button" onClick={p.onSetup}>
             Open setup
           </button>
@@ -1798,31 +1798,10 @@ export function Settings(p: {
       </ul>
 
       <h2>Removing FreeSeries</h2>
-      {MAC ? (
-        <p className="hint">
-          Switch off “Start at login” above and quit from the menu bar: macOS plays your apps by itself again. Then move FreeSeries from Applications to the Trash.
-          A virtual cable you installed for the mic stays until you remove it too.
-        </p>
-      ) : (
-        <p className="hint">
-          Quit from the tray first: Windows gets back the output it had before. Then uninstall FreeSeries under Installed apps in Windows Settings. The audio device
-          stays until you remove it too: in Device Manager, under Sound, video and game controllers, uninstall each “FxSound Audio Enhancer”. That is the driver behind
-          the FreeSeries device and its channels.
-        </p>
-      )}
+      <p className="hint">{SYSTEM.removing}</p>
 
       <h2>Closing the window</h2>
-      {MAC ? (
-        <p className="hint">
-          Closing the window leaves FreeSeries in the menu bar and your audio keeps running. Click its icon there for the output, the
-          volumes and the mic. Right-click it to open the app, for presets, and for Quit, which stops FreeSeries completely.
-        </p>
-      ) : (
-        <p className="hint">
-          Closing FreeSeries hides it in the tray next to the clock and your audio keeps running. Click the tray icon for the output, the
-          volumes and the mic. Double-click it to open the app. Right-click it for presets, and for Quit, which stops FreeSeries completely.
-        </p>
-      )}
+      <p className="hint">{SYSTEM.closing}</p>
 
       <h2>Log</h2>
       <ul className="group">
@@ -1851,7 +1830,7 @@ export function Settings(p: {
         </li>
       </ul>
       <p className="hint hint-below">
-        No account and no telemetry. FreeSeries only goes online for a headphone correction you search for{MAC ? "" : " and, if you let it, to ask GitHub for a new version"}.
+        No account and no telemetry. FreeSeries only goes online for a headphone correction you search for{SYSTEM.online}.
       </p>
     </div>
   );
@@ -1897,7 +1876,7 @@ export function Setup(p: {
 
   const installed = p.detected !== undefined;
   const isDefault = installed && defaultId === p.detected!.id;
-  const past = !MAC && p.playing && p.list.known && !isDefault && !starting;
+  const past = SYSTEM.ownDevice && p.playing && p.list.known && !isDefault && !starting;
   const outputs = p.devices.filter((d) => !isVirtualDevice(d) && !isCable(d));
   // What Windows plays on now is what they are listening to. Kept from before we became the default.
   const wasDefault = useRef<string>(undefined);
@@ -1933,26 +1912,22 @@ export function Setup(p: {
       <ol className="steps">
         {step(
           installed,
-          MAC ? "Let FreeSeries hear your apps" : "Install the FreeSeries audio device",
+          SYSTEM.setupStep,
           <>
-            {MAC ? (
-              <p className="hint">FreeSeries picks up what your apps play and passes it on with your EQ. macOS calls that System Audio Recording and asks you once. FreeSeries doesn't keep any of the sound.</p>
-            ) : (
-              <p className="hint">Your apps play into it, and FreeSeries passes the sound on with your EQ. The driver is signed by Microsoft. Windows asks for permission once.</p>
-            )}
+            <p className="hint">{SYSTEM.setupWhy}</p>
             {installed ? (
-              <p className="step-state">{MAC ? "Allowed" : `Installed as ${p.detected!.name}`}</p>
+              <p className="step-state">{SYSTEM.setupDone(p.detected!.name)}</p>
             ) : !p.list.known ? (
               <p className="step-state">{p.list.late && NO_LIST}</p>
             ) : (
               <button className="button button-primary" onClick={p.onInstall} disabled={p.installing}>
-                {p.installing ? `Waiting for ${OS}…` : MAC ? "Allow" : "Install"}
+                {p.installing ? `Waiting for ${OS}…` : SYSTEM.setupButton}
               </button>
             )}
           </>,
         )}
         {step(
-          p.playing && (MAC || isDefault),
+          p.playing && (!SYSTEM.ownDevice || isDefault),
           "Choose what you listen on",
           !p.listening || p.problem ? (
             <>
@@ -1972,7 +1947,7 @@ export function Setup(p: {
               )}
               <label className="choice">
                 <input type="checkbox" checked={withWindows} disabled={!installed} onChange={(e) => setWithWindows(e.target.checked)} />
-                <span>{START}, in the {MAC ? "menu bar" : "tray"}</span>
+                <span>{START}, in the {SYSTEM.tray}</span>
               </label>
               <button className={`button${installed ? " button-primary" : ""}`} onClick={start} disabled={!installed || !choice}>
                 Start
@@ -2239,7 +2214,7 @@ export function Mixer(p: {
   if (p.channels.length === 0) {
     return (
       <div className="page">
-        <p className="hint">{p.list.known ? MAC ? "The mixer shows up once macOS lets FreeSeries hear your apps. Settings, Open setup asks for that." : "The mixer shows up once the FreeSeries audio device is installed." : p.list.late && NO_LIST}</p>
+        <p className="hint">{p.list.known ? SYSTEM.noMixer : p.list.late && NO_LIST}</p>
       </div>
     );
   }
@@ -2279,7 +2254,7 @@ export function Mixer(p: {
   const other = p.channels.find((c) => c.key === p.balanceWith);
   // A column keeps its place whether its channel exists yet or not. The output comes last.
   const slot = (key: string) => ({ main: 0, media: 1, chat: 2 })[key] ?? 3;
-  const missing = MAC ? [] : EXTRA_CHANNELS.filter(({ key }) => !p.channels.some((c) => c.key === key)); // a Mac always has all three
+  const missing = !SYSTEM.ownDevice ? [] : EXTRA_CHANNELS.filter(({ key }) => !p.channels.some((c) => c.key === key)); // without devices to install all three are there
 
   return (
     <div className={`console${p.bypass ? " is-bypassed" : ""}`}>
@@ -2324,12 +2299,12 @@ export function Mixer(p: {
                   <EqThumb preset={c.preset} />
                 </button>
                 {p.presetPicker(strip)}
-                {!MAC && <SpatialSelect channel={label} spatial={p.spatial[strip.deviceId]} onPick={(format) => p.onSpatial(strip.deviceId, format)} />}
+                {SYSTEM.spatial && <SpatialSelect channel={label} spatial={p.spatial[strip.deviceId]} onPick={(format) => p.onSpatial(strip.deviceId, format)} />}
               </div>
 
               <ul className="strip-apps">
                 {mine.map((name) => {
-                  const stray = pinsCount && !MAC ? straysInto(name, apps, p.channels, strip) : undefined;
+                  const stray = pinsCount && SYSTEM.ownDevice ? straysInto(name, apps, p.channels, strip) : undefined;
                   const loads = [p.appPresets[name], p.appSpatial[name] && spatialLabel(p.appSpatial[name])].filter(Boolean).join(", ");
                   return (
                   <li
@@ -2439,7 +2414,7 @@ export function Mixer(p: {
                 <button className="link strip-twice" onClick={p.onOutput} title="A channel and this output both have spatial sound on. Devices can turn it off here.">
                   Spatial sound twice
                 </button>
-              ) : !MAC && (
+              ) : SYSTEM.spatial && (
                 <span className="strip-correction strip-spatial-out">{p.spatial[p.output.id] && spatialLabel(p.spatial[p.output.id].format)}</span>
               )}
             </div>
@@ -2696,8 +2671,6 @@ function MicMeter(p: { level(): Promise<number>; running: boolean; /** What it s
   );
 }
 
-const GET_CABLE = MAC ? "Get BlackHole" : "Get VB-CABLE";
-
 /** Where the voice goes: a real microphone, background noise removed, into VB-CABLE, which apps see as a microphone. */
 export function Mic(p: {
   mics: Device[];
@@ -2747,17 +2720,17 @@ export function Mic(p: {
       <div className="page">
         <h2>Virtual microphone</h2>
         <p className="hint">
-          FreeSeries cleans up your microphone and hands the result to Discord, Teams and your games as a microphone of its own. That needs a virtual audio cable: {MAC ? "BlackHole, by Existential Audio, from existential.audio/blackhole. The 2ch version is all it takes, and it is free. VB-Cable works too." : "VB-CABLE, by VB-Audio Software, from www.vb-cable.com. VB-CABLE is donationware; all participations are welcome."}
+          FreeSeries cleans up your microphone and hands the result to Discord, Teams and your games as a microphone of its own. That needs a virtual audio cable: {SYSTEM.cableAbout}
         </p>
         <div className="actions">
           <button className="button button-primary" onClick={p.onCableSite}>
-            {GET_CABLE}
+            {SYSTEM.getCable}
           </button>
           <button className="button" onClick={() => (setChecked(true), p.onRefresh())}>
             Check again
           </button>
         </div>
-        <p className="hint hint-below" role="status">{p.cableList.late ? NO_LIST : MAC ? (checked ? "Not there yet. Restart the Mac if you have installed it already." : "Install it, restart the Mac if it asks for that, then come back here.") : checked ? "Not there yet. After installing it, Windows has to restart before it shows up." : "Install it, restart Windows, then come back here."}</p>
+        <p className="hint hint-below" role="status">{p.cableList.late ? NO_LIST : checked ? SYSTEM.cableMissing : SYSTEM.cableInstall}</p>
       </div>
     );
   }
@@ -2866,7 +2839,7 @@ export function Mic(p: {
             <label className="row">
               <span className="row-title">
                 Mic volume
-                <small>{MAC ? "How loud apps hear you" : "Use this, not Windows' slider"}</small>
+                <small>{SYSTEM.micVolume}</small>
               </span>
               <input
                 type="range"
@@ -2912,14 +2885,14 @@ export function Mic(p: {
               <>
                 Apps that use {p.cableName} hear silence until this works. Meanwhile, pick your real one in the app.{" "}
                 <button className="link" onClick={p.onCableSite}>
-                  {GET_CABLE}
+                  {SYSTEM.getCable}
                 </button>
               </>
             ) : why ? (
               `Apps that use ${p.cableName} hear silence until this works. Meanwhile, add another microphone above, or pick your real one in the app.`
             ) : p.mic.on ? (
               <>
-                Talk as you normally do: the loudest parts should reach “Good”. In Discord, Teams and your games, pick <strong>{p.cableName}</strong> as the microphone.{!MAC && " “FreeSeries Mic Feed” is the cable's other end, not a microphone."}
+                Talk as you normally do: the loudest parts should reach “Good”. In Discord, Teams and your games, pick <strong>{p.cableName}</strong> as the microphone.{SYSTEM.micOtherEnd}
               </>
             ) : p.inUse ? (
               `While this is off, apps that use ${p.cableName} hear silence. Switch it on at the top, or pick your real microphone in the app.`

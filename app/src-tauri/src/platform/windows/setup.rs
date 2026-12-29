@@ -3,7 +3,7 @@
 //! The work happens in `resources/setup.ps1`. Installing a driver needs admin rights, so that run
 //! goes through a UAC prompt; naming the endpoint doesn't, so it runs quietly.
 
-use super::Setup;
+use crate::setup::Setup;
 use std::collections::BTreeMap;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -93,7 +93,7 @@ impl ScriptSetup {
 
 impl Setup for ScriptSetup {
     fn install_device(&self) -> Result<Vec<String>, String> {
-        crate::windows_default::keeping_the_default(|| self.run(true, &[]))
+        super::default::keeping_the_default(|| self.run(true, &[]))
     }
 
     fn name_device(&self, known: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
@@ -102,7 +102,7 @@ impl Setup for ScriptSetup {
 
     fn add_channel_device(&self, channel: &str) -> Result<Vec<String>, String> {
         let channel = channel_name(channel)?;
-        crate::windows_default::keeping_the_default(|| self.run(true, &["-AddInstance", "-Channel", channel]))
+        super::default::keeping_the_default(|| self.run(true, &["-AddInstance", "-Channel", channel]))
     }
 }
 
@@ -200,7 +200,7 @@ class Endpoint {
     static [string] Hide([int]$flow, [string]$driver, [string]$name, [bool]$apply) { return '' }
 }
 "#;
-        let real = include_str!("../../resources/setup.ps1").replace("\r\n", "\n");
+        let real = include_str!("../../../resources/setup.ps1").replace("\r\n", "\n");
         let (before, rest) = real.split_once("Add-Type -TypeDefinition @'").unwrap();
         let (_, after) = rest.split_once("\n'@\n").unwrap();
         let start = "$ErrorActionPreference = 'Stop'\n";

@@ -2,21 +2,22 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use super::*;
+use crate::mic::*;
 use crate::engine::DeviceInfo;
-use crate::native::{at_rate, device, enumerator, format_of, id_of, CAPTURE_BUFFER_HNS, ID_PREFIX};
-use crate::voice::RATE as RNNOISE_RATE;
-use crate::wasapi::{join_pro_audio, Feed, Tuning};
+use super::native::{at_rate, device, enumerator, format_of, id_of, CAPTURE_BUFFER_HNS, ID_PREFIX};
+use crate::voice::{FRAME, RATE as RNNOISE_RATE};
+use super::wasapi::{join_pro_audio, Feed, Tuning};
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use ::windows::core::{Interface, PCWSTR};
-use ::windows::Win32::Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_FriendlyName};
-use ::windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use ::windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-use ::windows::Win32::Media::Audio::*;
-use ::windows::Win32::System::Com::{CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
-use ::windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::core::{Interface, PCWSTR};
+use windows::Win32::Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_FriendlyName};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::{CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 /// "Hear yourself" plays the cleaned-up voice on the user's own output. Its buffer is kept this
 /// far ahead (three 10 ms periods); more than this much voice waiting for it is dropped.
@@ -165,7 +166,7 @@ unsafe fn delivers(reader: &IAudioCaptureClient, second_ms: u32) -> bool {
 }
 
 /// The microphone, set up and not started, and whether it is an output's loopback. What goes wrong here starts with "mic: ": another microphone may work.
-unsafe fn open_source(from: &str) -> Result<(IAudioClient, crate::native::Format, bool), String> {
+unsafe fn open_source(from: &str) -> Result<(IAudioClient, super::native::Format, bool), String> {
     let wrong = |e: String| format!("mic: {e}");
     let source = device(from).map_err(wrong)?;
     let capture: IAudioClient = source.Activate(CLSCTX_ALL, None).map_err(|e| wrong(e.to_string()))?;
@@ -525,8 +526,9 @@ mod tests {
 /// Sessions on fake WASAPI objects: no device is opened.
 mod stall {
     use super::*;
-    use ::windows::core::{implement, GUID, Result as R};
-    use ::windows::Win32::System::Threading::SetEvent;
+    use std::sync::atomic::AtomicU32;
+    use windows::core::{implement, GUID, Result as R};
+    use windows::Win32::System::Threading::SetEvent;
     #[implement(IAudioClient)]
     struct Client;
     impl IAudioClient_Impl for Client_Impl {
@@ -534,8 +536,8 @@ mod stall {
         fn GetBufferSize(&self) -> R<u32> { Ok(1920) }
         fn GetStreamLatency(&self) -> R<i64> { Ok(0) }
         fn GetCurrentPadding(&self) -> R<u32> { Ok(0) }
-        fn IsFormatSupported(&self, _: AUDCLNT_SHAREMODE, _: *const WAVEFORMATEX, _: *mut *mut WAVEFORMATEX) -> ::windows::core::HRESULT { ::windows::core::HRESULT(0) }
-        fn GetMixFormat(&self) -> R<*mut WAVEFORMATEX> { Err(::windows::core::Error::empty()) }
+        fn IsFormatSupported(&self, _: AUDCLNT_SHAREMODE, _: *const WAVEFORMATEX, _: *mut *mut WAVEFORMATEX) -> windows::core::HRESULT { windows::core::HRESULT(0) }
+        fn GetMixFormat(&self) -> R<*mut WAVEFORMATEX> { Err(windows::core::Error::empty()) }
         fn GetDevicePeriod(&self, _: *mut i64, _: *mut i64) -> R<()> { Ok(()) }
         fn Start(&self) -> R<()> { Ok(()) }
         fn Stop(&self) -> R<()> { Ok(()) }
@@ -574,7 +576,7 @@ mod stall {
     fn session(reader: IAudioCaptureClient, loopback: bool, wakes: u32) -> (Option<Result<(), String>>, bool, u32) {
         let (writes, stop, held) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let event = unsafe { CreateEventW(None, false, false, PCWSTR::null()).unwrap() };
-        let (raw, reader) = (event.0 as usize, ::windows::core::AgileReference::new(&reader).unwrap());
+        let (raw, reader) = (event.0 as usize, windows::core::AgileReference::new(&reader).unwrap());
         let (w, st, h) = (writes.clone(), stop.clone(), held.clone());
         let t = std::thread::spawn(move || unsafe {
             let writer = Cable(std::cell::UnsafeCell::new(vec![0.0; 1920 * 2]), w).into();

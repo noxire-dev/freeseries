@@ -1,11 +1,12 @@
 //! The Windows default output while FreeSeries runs, and handing it back when it doesn't: which devices are ours, what
 //! `handback.rs` decides applied to this PC, and the watchdog that outlives a crash.
 
-use crate::{handback, resume, App, HANDBACK_FILE, RESUME_FILE};
-use freeseries::default_output::{DefaultOutput, Role, WindowsDefaults, ROLES};
+use super::handback;
+use crate::{resume, App, HANDBACK_FILE, RESUME_FILE};
+use freeseries::platform::default_output::{DefaultOutput, Role, WindowsDefaults, ROLES};
 use freeseries::engine::{AudioBackend, DeviceInfo, Status};
-use freeseries::routing::{AppRouting, WindowsRouting};
-use freeseries::wasapi::Wasapi;
+use freeseries::platform::{routing::WindowsRouting, wasapi::Wasapi};
+use freeseries::routing::AppRouting;
 use std::os::windows::process::CommandExt;
 use std::time::Instant;
 use tauri::Manager;
@@ -45,7 +46,7 @@ fn ids(devices: Vec<DeviceInfo>) -> Vec<String> {
 
 /// Runs an installation of ours without letting Windows move its default onto the new device.
 pub fn keeping_the_default<T>(install: impl FnOnce() -> T) -> T {
-    use freeseries::default_output::undo_grab;
+    use freeseries::platform::default_output::undo_grab;
     let before: Vec<_> = ROLES.into_iter().filter_map(|role| Some((role, WindowsDefaults.get(role)?))).collect();
     let result = install();
     undo_grab(&WindowsDefaults, &ids(virtual_devices()), &before);
@@ -130,7 +131,7 @@ impl Follow {
             match &target {
                 Some(output) => {
                     let done = listed.is_some_and(|(ours, others)| handback.running(output, main_virtual_device(&ours).as_deref(), &others));
-                    if freeseries::default_output::calls_off_cable(&handback.defaults, &cables()) {
+                    if freeseries::platform::default_output::calls_off_cable(&handback.defaults, &cables()) {
                         log::info!("the Windows device for calls was the mic cable: calls play where everything else does now");
                     }
                     done
@@ -195,7 +196,7 @@ fn hand_back_once(state_file: &std::path::Path, slider: f32) -> bool {
 /// one's. Process 0 is the installer, which waits for us.
 fn watchdog(pid: &str, state_file: &str) {
     let (pid, state_file) = (pid.parse().unwrap_or(0), std::path::Path::new(state_file));
-    freeseries::default_output::wait_for_exit(pid);
+    freeseries::platform::default_output::wait_for_exit(pid);
     let slider = last_main_slider(state_file);
     if pid == 0 {
         hand_back_now(state_file, slider);

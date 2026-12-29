@@ -1,9 +1,9 @@
 //! `IMMNotificationClient`: Windows calls it on a thread of its own.
 
-use crate::native::enumerator;
-use ::windows::Win32::Foundation::PROPERTYKEY;
-use ::windows::Win32::Media::Audio::*;
-use ::windows::core::{PCWSTR, Result, implement};
+use super::native::enumerator;
+use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Media::Audio::*;
+use windows::core::{PCWSTR, Result, implement};
 
 #[implement(IMMNotificationClient)]
 struct Listener(Box<dyn Fn() + Send + Sync>);

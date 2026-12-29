@@ -1,7 +1,7 @@
 //! macOS needs no device of ours: hearing the apps takes a permission, and asking for that is the whole setup.
 
-use super::Setup;
-use freeseries::mac::permission::{SYSTEM_AUDIO, allowed, ask, Allowed};
+use crate::setup::Setup;
+use freeseries::platform::permission::{SYSTEM_AUDIO, allowed, ask, Allowed};
 use std::collections::BTreeMap;
 
 pub struct Permission;

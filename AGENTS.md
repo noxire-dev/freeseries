@@ -6,14 +6,26 @@ A free Sonar alternative for Windows: parametric EQ that sits after the user's o
 
 | Where | What |
 |---|---|
-| `src/` | The audio engine crate. WASAPI, EQ, mixing, routing, mic, headset protocol. `cargo run` is a CLI for it. |
-| `src/mac/` | The macOS engine: one Core Audio process tap per channel instead of a virtual device, plus the mic, the permissions and what replaces WASAPI. `routing.rs`, `mic.rs` and `watch.rs` hold what both systems share, their `windows.rs` the rest. |
+| `src/` | The audio engine crate. EQ, mixing, routing, mic, headset protocol. `cargo run` is a CLI for it. |
+| `src/platform/`, `app/src-tauri/src/platform/`, `app/src/platform/` | What each system does its own way: sound, the shell, the interface's words. See [Core and platforms](#core-and-platforms). |
 | `app/src-tauri/` | The Tauri 2 shell: commands, setup, autostart, the MCP server, handing the Windows default back. |
 | `app/src/` | The React UI. `App.tsx` holds the state, `views.tsx` the pages, `Flyout.tsx` the panel over the tray icon, `backup.ts` the settings file, `api.ts` the Tauri and mock backends. |
 | `examples/` | Hardware probes and measurement tools (`latency.rs`, `soak.rs`, `wakes.rs`, `miclatency.rs`). `dspbench.rs` (cost of the sound maths) and `feedsim.rs` (playback delay under load) open no device. |
 | `tools/` | PowerShell for load and stall tests, `readme-shots.mjs` for the README screenshots, `fresh-pc/` for the install test in CI. |
 | `site/` | The landing page for `freeseries.mirako.computer`: plain HTML, CSS and one script, no build. Look at it with `python -m http.server 5210 -d site`. Its claims come from the README, so change both. Deploying is public: ask the owner first. |
 | `docs/roadmap.md` | A dated log of what was built, what was measured and what is still unproven. Read it before trusting a number. |
+
+## Core and platforms
+
+The core is everything outside the `platform/` folders and is the same for everyone. It never asks which system it runs on: no `cfg(windows)`, `cfg(target_os)` or `MAC` there. Each `platform/` has one folder or file per system with the same names in it, and one `mod.rs` or `index.ts` that picks. A new system is one more of each.
+
+| Part | What a system provides |
+|---|---|
+| `src/platform/` | `Native` (plays the mix), `Devices`, `Routing`, `mic`, `watch`, `idle_for`, `hid_path`, `wake` |
+| `app/src-tauri/src/platform/` | setup, start at login, the default output, what the window needs, a few texts |
+| `app/src/platform/` | `SYSTEM`: the words, and what there is to offer (`spatial`, `ownDevice`, ...) |
+
+Exceptions: the engine's CLI (`src/main.rs`) has two Windows-only commands, one test in `files.rs` has a Windows path, and `MAC` stays for the preview's made-up devices (`api.ts`) and the missing updater (`main.tsx`).
 
 ## Trying a change without touching the live setup
 
@@ -51,7 +63,7 @@ CI (`.github/workflows/build.yml`) runs the tests on every push to master and bu
 
 `./check.sh` is `check.ps1` without the `examples/`, which build only on Windows; the commit hook picks the right one. It needs macOS 14.4 and Rust. In the preview, `/?mac` shows the Mac app. CI builds the `.dmg` but doesn't release it.
 
-- `windows_default.rs` in the shell (default output, hand-back, watchdog) is Windows only. A Mac needs none of it: when FreeSeries is gone, macOS plays the apps normally.
+- `platform/windows/default.rs` in the shell (default output, hand-back, watchdog) has no Mac counterpart. It needs none: when FreeSeries is gone, macOS plays the apps normally.
 - The system audio permission belongs to the program that started the engine: in a terminal that is the terminal. Without it a tap gives silence and no error, so `permission.rs` asks first.
 - A change in shared code can break the Windows build unseen. `rustup target add x86_64-pc-windows-msvc`, then `cargo check --target x86_64-pc-windows-msvc --all-targets` checks the engine's types from here. CI does the rest.
 
@@ -94,7 +106,7 @@ A behaviour is usually reachable from more than one place. When you change one, 
 - Saved settings in `app/src/store.ts`, including a migration when the shape changes, and the check for it in `backup.ts` (a new field makes older files miss it unless it has a default).
 - `docs/roadmap.md` for what was measured, and `README.md` when the user-visible behaviour or a published number changes.
 
-A fork, `freeseries-linux` on branch `linux-port`, consumes the engine code and the settings shape. Shared files in `src/` now have a second reader; Windows-only paths are cfg-gated there.
+A fork, `freeseries-linux` on branch `linux-port`, consumes the engine code and the settings shape. Shared files in `src/` have a second reader. Its Linux code belongs in the `platform/` folders when it comes back here.
 
 ## Finishing a change
 

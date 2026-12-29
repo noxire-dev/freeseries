@@ -454,7 +454,9 @@ The same app on macOS 14.4 or later, in this repository. Not released.
 - Added delay: 24.5 ms, the same for 12 clicks. One tap listened to the app and one to FreeSeries' output. That is with Apple's default 512-frame buffer; a smaller one was not tried.
 - CPU of the engine: 0.95 % of one core playing, 0.30 % resting. The sleep assertion was gone 14 s after the last sound.
 
-**Windows was not run for this.** The Windows code moved into `windows.rs` files. Engine and shell pass the type check for `x86_64-pc-windows-msvc` from the Mac; their tests need a PC or CI.
+**One core, a folder per system (same day).** Everything that differs between systems is in three `platform/` folders: the engine's, the shell's and the interface's. The shell's `lib.rs` had 32 places that asked for the system and has none now. Older entries and `docs/qa` name the files by their old places (`src/native.rs` is `src/platform/windows/native.rs`).
+
+**Windows** was not run by hand for this. Its tests are the same 94 and 41 as before and pass in CI. 36 pages of the interface in the preview are the same as before the Mac version, apart from the made-up mic level, and so are the agent's texts.
 
 **Not proven on hardware:** the mic path (no virtual cable was installed), Bluetooth and USB headphones, another output or an unplug while it plays, sleep and wake, outputs at 44.1 kHz, the Arctis plugin (its interface is now found by number), start at login, Intel Macs, and the setup, tray and panel clicked through in the real app. The new CI job has not run.
 

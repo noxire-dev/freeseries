@@ -1,7 +1,7 @@
 //! Start at login, as a LaunchAgent of the user's: a file that launchd reads at the next login. No rights needed, and
 //! System Settings lists it under Login Items, where it can be switched off as well.
 
-use super::{escape, Autostart};
+use crate::autostart::{escape, Autostart};
 use std::path::{Path, PathBuf};
 
 pub struct LaunchAgent {

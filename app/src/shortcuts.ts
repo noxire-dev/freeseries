@@ -1,6 +1,6 @@
 // Global shortcuts: which keys can be one, and what a key press in Settings means. Written the way the Rust side reads
 // them ("Ctrl+Shift+F9"), which is also how they are shown. A Mac shows its own signs, `showKeys`.
-import { MAC } from "./platform.ts";
+import { SYSTEM } from "./platform/index.ts";
 
 export type HotkeyAction = "next-sound" | "previous-sound" | "bypass";
 /** Null: that action has no shortcut. */
@@ -29,7 +29,7 @@ const keyName = (code: number) =>
  * What was pressed: the keys to use, the modifiers held so far, or why it can't be a shortcut. A shortcut is taken from
  * every app on the PC, so nothing that types, copies or closes a window is let through.
  */
-export function readPress(e: KeyPress, mac = MAC): { keys: string } | { held: string } | { problem: string } {
+export function readPress(e: KeyPress, mac = SYSTEM.macKeys): { keys: string } | { held: string } | { problem: string } {
   const held = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", mac && e.metaKey && "Super"].filter(Boolean).join("+");
   if (MODIFIER_KEYS.includes(e.keyCode) || (mac && e.keyCode === 93)) return { held }; // 93: the right Command key
   // macOS registers the place of a key and not its letter. shortcut: on a layout that isn't QWERTY the letter shown is
@@ -48,7 +48,7 @@ export function readPress(e: KeyPress, mac = MAC): { keys: string } | { held: st
 
 const SIGNS: Record<string, string> = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Super: "⌘" };
 /** Keys, or only the modifiers held, as people know them: "⌃⇧F9" on a Mac. */
-export const showKeys = (keys: string, mac = MAC): string => (mac ? keys.split("+").map((k) => SIGNS[k] ?? k).join("") : keys);
+export const showKeys = (keys: string, mac = SYSTEM.macKeys): string => (mac ? keys.split("+").map((k) => SIGNS[k] ?? k).join("") : keys);
 
 /** Keys as `readPress` writes them on either system, for a settings file someone may have edited or brought from the other one. */
 export const isShortcut = (keys: unknown): boolean => {

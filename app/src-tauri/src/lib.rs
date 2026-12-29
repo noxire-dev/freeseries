@@ -2,26 +2,19 @@ mod agent;
 mod autostart;
 mod files;
 mod flyout;
-#[cfg(windows)]
-mod handback;
-#[cfg(windows)]
-mod windows_default;
+mod platform;
 mod resume;
 mod setup;
 mod update;
 
 use autostart::Autostart;
+use platform::SYSTEM;
 use setup::Setup;
 use freeseries::headset::{Headset, Usb};
 use freeseries::engine::{AudioBackend, DeviceInfo, Engine, Plan, Status};
 use freeseries::eq::Preset;
 use freeseries::routing::{AppRouting, AudioApp, Icon};
-#[cfg(target_os = "macos")]
-use freeseries::mac::{apps::MacRouting, taps::Native};
-#[cfg(windows)]
-use freeseries::{native::Native, routing::WindowsRouting, spatial::{Spatial, SpatialSound, WindowsSpatial}, wasapi::Wasapi};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+use freeseries::platform::Native;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State, WindowEvent};
@@ -29,17 +22,14 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 use tauri_plugin_opener::OpenerExt;
 
-/// Who the user knows as the one that opens devices.
-const SYSTEM: &str = if cfg!(target_os = "macos") { "macOS" } else { "Windows" };
-
 struct App {
     engine: Engine,
     autostart: Box<dyn Autostart>,
     /// The MCP endpoint, while the user has agent access switched on.
     agent: std::sync::Mutex<Option<agent::Server>>,
     /// Says on the way out that `follow_engine` must not take back what `let_go` hands back.
-    #[cfg(windows)]
-    default_turn: handback::Turn,
+    #[allow(dead_code)] // only where there is something to hand back
+    default_turn: platform::Turn,
 }
 
 /// A development build runs next to the installed app, so it listens next door.
@@ -165,8 +155,7 @@ fn spectrum(app: State<App>, bands: usize) -> Option<Vec<f32>> {
 #[tauri::command]
 fn set_probe(app: State<App>, tone: Option<freeseries::probe::Tone>) {
     app.engine.dsp.set_probe(tone);
-    #[cfg(target_os = "macos")]
-    freeseries::mac::taps::look(); // it may be resting
+    freeseries::platform::wake(); // it may be resting
 }
 
 /// The same for one channel, before its own EQ or after it (before its volume).
@@ -192,32 +181,6 @@ fn save_download(app: tauri::AppHandle, name: String, text: String) -> Result<st
 fn show_in_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
     app.opener().reveal_item_in_dir(path).map_err(|e| e.to_string())
 }
-
-/// The output Windows plays to by default, so setup can tell when the virtual device has taken over.
-#[cfg(windows)]
-#[tauri::command(async)]
-fn default_output() -> Option<String> {
-    Wasapi.default_output_id()
-}
-
-/// The channels take the sound from the apps wherever macOS plays it, so while we may listen, that is into us.
-#[cfg(target_os = "macos")]
-#[tauri::command(async)]
-fn default_output() -> Option<String> {
-    use freeseries::mac::taps::{allowed, default_output, MAIN};
-    if allowed() { Some(MAIN.into()) } else { default_output() }
-}
-
-/// Points Windows at our device: the last step of setup, once the engine is there to play what arrives.
-#[cfg(windows)]
-#[tauri::command(async)]
-fn make_default() -> Result<(), String> {
-    windows_default::make_ours()
-}
-
-#[cfg(target_os = "macos")]
-#[tauri::command]
-fn make_default() {}
 
 /// Installs the virtual audio device. Shows a UAC prompt; blocks until setup is done.
 #[tauri::command(async)]
@@ -277,7 +240,7 @@ fn display_draw(headset: State<Headset>, bits: Vec<u8>) -> Result<(), String> {
 /// Seconds since the keyboard or mouse was last touched.
 #[tauri::command]
 fn idle_seconds() -> u64 {
-    freeseries::idle::idle_for().as_secs()
+    freeseries::platform::idle_for().as_secs()
 }
 
 #[tauri::command]
@@ -303,39 +266,9 @@ fn assign_app(routing: State<Box<dyn AppRouting>>, pid: u32, device: Option<Stri
     routing.assign(pid, device.as_deref())
 }
 
-/// Spatial sound of these devices. One that can't be asked is left out.
-#[cfg(windows)]
-#[tauri::command(async)]
-fn spatial_sound(spatial: State<Box<dyn SpatialSound>>, devices: Vec<String>) -> std::collections::HashMap<String, Spatial> {
-    devices.into_iter().filter_map(|id| spatial.read(&id).ok().map(|s| (id, s))).collect()
-}
-
-/// macOS has none of its own to switch.
-#[cfg(target_os = "macos")]
-#[tauri::command]
-fn spatial_sound(devices: Vec<String>) -> std::collections::HashMap<String, ()> {
-    let _ = devices;
-    Default::default()
-}
-
-#[cfg(target_os = "macos")]
-#[tauri::command]
-fn set_spatial_sound() -> Result<(), String> {
-    Err("unsupported".into())
-}
-
-#[cfg(windows)]
-#[tauri::command(async)]
-fn set_spatial_sound(spatial: State<Box<dyn SpatialSound>>, device: String, format: String) -> Result<(), String> {
-    let result = spatial.set(&device, &format);
-    log::info!("spatial sound of {device} to {format}: {result:?}");
-    result
-}
-
 #[tauri::command]
 fn open_sound_settings(app: tauri::AppHandle) -> Result<(), String> {
-    let page = if cfg!(target_os = "macos") { "x-apple.systempreferences:com.apple.Sound-Settings.extension" } else { "ms-settings:sound" };
-    app.opener().open_url(page, None::<&str>).map_err(|e| e.to_string())
+    app.opener().open_url(platform::SOUND_SETTINGS, None::<&str>).map_err(|e| e.to_string())
 }
 
 /// The global shortcuts we hold, and what each one does. They work while a game has the keyboard.
@@ -435,7 +368,7 @@ struct MicSnapshot {
 /// Which part of the mic path an error is about. The engine starts those of the microphone with "mic: ".
 fn mic_why(error: &str) -> &'static str {
     match error.strip_prefix("mic: ") {
-        // The Mac's own words (`mac/mic.rs`).
+        // The Mac's own words (`platform/macos/mic.rs` in the engine).
         Some(e) if e.contains("the device is gone") => "missing",
         Some(e) if e.starts_with("not allowed") => "blocked",
         // AUDCLNT_E_DEVICE_INVALIDATED, "element not found": the device under its saved id is gone.
@@ -452,11 +385,9 @@ fn mic_why(error: &str) -> &'static str {
 fn mic_problem(error: &str) -> &'static str {
     match mic_why(error) {
         "missing" => "Mic failed: your microphone isn't plugged in. It goes live again when it is back.",
-        "blocked" if cfg!(target_os = "macos") => "Mic failed: macOS blocks it. In System Settings, open Privacy & Security, Microphone, and switch on FreeSeries.",
-        "blocked" => "Mic failed: Windows blocks it. In Windows Settings, open Privacy & security, Microphone, and switch on \"Let desktop apps access your microphone\".",
+        "blocked" => platform::MIC_BLOCKED,
         "refused" => "Mic failed: no sound comes from your microphone. Replug it, or switch it off and on.",
-        _ if cfg!(target_os = "macos") => "Mic failed: the virtual cable doesn't open. Restart the Mac, or install the cable again.",
-        _ => "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again.",
+        _ => platform::CABLE_FAILED,
     }
 }
 
@@ -614,8 +545,7 @@ fn mic_level(mic: State<Mic>) -> f32 {
 /// VB-CABLE's home: the virtual microphone comes from there.
 #[tauri::command]
 fn open_cable_site(app: tauri::AppHandle) -> Result<(), String> {
-    let page = if cfg!(target_os = "macos") { "https://existential.audio/blackhole/" } else { "https://vb-audio.com/Cable/" };
-    app.opener().open_url(page, None::<&str>).map_err(|e| e.to_string())
+    app.opener().open_url(platform::CABLE_SITE, None::<&str>).map_err(|e| e.to_string())
 }
 
 /// Passed by the start-with-Windows entry so a boot launch stays in the tray.
@@ -678,12 +608,7 @@ fn set_starts_with_windows(app: State<App>, enabled: bool) -> Result<(), String>
         return Err(format!("Start with {SYSTEM} only works in the installed app, not in a development build."));
     }
     app.autostart.set_enabled(enabled)?;
-    #[cfg(windows)]
-    // 0.1.0 registered a Run-key entry instead; left behind it would launch a second time, late.
-    let _ = std::process::Command::new("reg.exe")
-        .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "freeseries", "/f"])
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output();
+    platform::drop_old_autostart();
     Ok(())
 }
 
@@ -723,14 +648,10 @@ impl Failing {
 /// tray's tooltip and once as a Windows notification.
 /// A development build leaves the default and the apps alone: they belong to the installed app.
 fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
-    #[cfg(windows)]
-    windows_default::start_watchdog(&state_file);
+    platform::start_watchdog(&state_file);
     std::thread::spawn(move || {
         use tauri_plugin_notification::NotificationExt;
-        #[cfg(windows)]
-        let mut default = windows_default::Follow::start(state_file);
-        #[cfg(not(windows))]
-        drop(state_file); // nothing to hand back: macOS plays the apps itself when we don't
+        let mut default = platform::Follow::start(state_file);
         let (mut output, mut better, mut mic) = (Failing::default(), Failing::default(), Failing::default());
         let mut mic_wrong: Option<String> = None;
         let mut tooltip = String::new();
@@ -756,10 +677,7 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
             mic_wrong = mic_error(&app.state::<Mic>().0, mic_wrong); // set only while the mic is on
             let (mic_problem, tell_mic) = mic.update(mic_wrong.as_deref().map(|e| mic_problem(e).into()), now);
 
-            #[cfg(windows)]
             let past_us = default.follow(&app, &status, output_problem.is_some(), now);
-            #[cfg(not(windows))]
-            let past_us = None::<String>;
 
             for (problem, tell) in [(&output_problem, tell_output), (&better_problem, tell_better), (&mic_problem, tell_mic)] {
                 if let (true, Some(problem)) = (tell, problem) {
@@ -785,8 +703,7 @@ fn follow_engine(app: tauri::AppHandle, state_file: std::path::PathBuf) {
 /// go back to where they were. The default first: at a shutdown there may be no time for the rest, and a PC that comes up
 /// with our device as its default is silent until somebody starts us.
 fn let_go(app: &tauri::AppHandle) {
-    #[cfg(windows)]
-    windows_default::let_go(app);
+    platform::let_go(app);
     app.state::<Headset>().stop();
 }
 
@@ -880,37 +797,16 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn autostart() -> Box<dyn Autostart> {
-    #[cfg(windows)]
-    return Box::new(autostart::TaskScheduler { task: "freeseries", args: MINIMIZED });
-    #[cfg(target_os = "macos")]
-    return Box::new(autostart::LaunchAgent { label: "dev.freeseries.app", args: MINIMIZED });
-}
-
-/// The page draws its own title bar. macOS' three buttons sit on it; ours are for Windows.
-/// In the config, because decorations switched on later undo the overlay.
-#[cfg(target_os = "macos")]
-fn traffic_lights(context: &mut tauri::Context) {
-    for window in &mut context.config_mut().app.windows {
-        window.decorations = true;
-        window.title_bar_style = tauri::TitleBarStyle::Overlay;
-        window.hidden_title = true;
-    }
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 const HANDBACK_FILE: &str = "handback.json";
 const RESUME_FILE: &str = "last.json";
 
 pub fn run() {
-    #[cfg(windows)]
-    if windows_default::was_watchdog() {
+    if platform::did_another_job() {
         return;
     }
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut context = tauri::generate_context!();
-    #[cfg(target_os = "macos")]
-    traffic_lights(&mut context);
+    platform::prepare(&mut context);
     // The headset watcher starts before the app exists (the engine needs it to know which outputs
     // are switched on), so its events wait for the handle.
     let events: std::sync::Arc<std::sync::OnceLock<tauri::AppHandle>> = Default::default();
@@ -962,7 +858,7 @@ pub fn run() {
                 .rotation_strategy(RotationStrategy::KeepSome(3))
                 .build(),
         )
-        .manage(App { engine: Engine::start(Native, headset.clone()), autostart: autostart(), agent: Default::default(), #[cfg(windows)] default_turn: Default::default() })
+        .manage(App { engine: Engine::start(Native, headset.clone()), autostart: platform::autostart(MINIMIZED), agent: Default::default(), default_turn: Default::default() })
         .manage(headset)
         .manage(Mic::default())
         .manage(flyout::Flyout::default())
@@ -990,8 +886,8 @@ pub fn run() {
             open_log_folder,
             starts_with_windows,
             set_starts_with_windows,
-            default_output,
-            make_default,
+            platform::default_output,
+            platform::make_default,
             update::check_update,
             update::install_update,
             install_device,
@@ -1002,8 +898,8 @@ pub fn run() {
             levels,
             assign_app,
             open_sound_settings,
-            spatial_sound,
-            set_spatial_sound,
+            platform::spatial_sound,
+            platform::set_spatial_sound,
             about,
             set_hotkeys,
             set_tray_menu,
@@ -1058,18 +954,7 @@ pub fn run() {
             let bridge = std::sync::Arc::new(UiBridge::default());
             let _ = bridge.app.set(app.handle().clone());
             app.manage(bridge);
-            #[cfg(windows)]
-            {
-                let resources = app.path().resource_dir()?.join("resources");
-                app.manage(Box::new(WindowsRouting) as Box<dyn AppRouting>);
-                app.manage(Box::new(WindowsSpatial) as Box<dyn SpatialSound>);
-                app.manage(Box::new(setup::ScriptSetup { script: resources.join("setup.ps1"), package: resources.join("fxvad") }) as Box<dyn Setup>);
-            }
-            #[cfg(target_os = "macos")]
-            {
-                app.manage(Box::new(MacRouting) as Box<dyn AppRouting>);
-                app.manage(Box::new(setup::Permission) as Box<dyn Setup>);
-            }
+            platform::manage(app)?;
             tray(app)?;
             // The window is created hidden; a boot launch leaves it that way, webview included,
             // or it paints for the life of the app without ever being on screen.
@@ -1099,13 +984,10 @@ pub fn run() {
         .expect("error while running tauri application")
         .run(|app, event| {
             // Quit ends up here, and so does Windows signing out or shutting down.
-            match event {
-                tauri::RunEvent::Exit => let_go(app),
-                // The Dock icon, or the app opened again while its window is closed.
-                #[cfg(target_os = "macos")]
-                tauri::RunEvent::Reopen { .. } => show_main(app),
-                _ => {}
+            if let tauri::RunEvent::Exit = event {
+                let_go(app);
             }
+            platform::on_event(app, &event);
         });
 }
 

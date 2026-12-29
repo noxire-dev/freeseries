@@ -4,7 +4,7 @@ import "./styles.css";
 import App from "./App";
 import Flyout from "./Flyout";
 import { githubAutoEq, mockAgent, mockFiles, mockFlyout, tauriFiles, tauriFlyout, mockHeadset, mockApps, mockEngine, mockHotkeys, mockInfo, mockLog, mockMic, mockSetup, mockSpatial, mockStartup, mockTray, mockUpdates, mockWindow, tauriAgent, tauriHeadset, tauriApps, tauriEngine, tauriHotkeys, tauriInfo, tauriLog, tauriMic, tauriSetup, tauriSpatial, tauriStartup, tauriTray, tauriUpdates, tauriWindow } from "./api";
-import { MAC } from "./platform";
+import { MAC } from "./platform/index";
 import { localSettings } from "./store";
 import type { Saved } from "./store";
 

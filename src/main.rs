@@ -3,10 +3,7 @@
 use freeseries::engine::{AlwaysOn, AudioBackend, Channel, Engine, Output, Plan};
 use freeseries::eq;
 use freeseries::routing::AppRouting;
-#[cfg(target_os = "macos")]
-use freeseries::mac::{apps::MacRouting as Routing, taps::{Native, Native as Devices}};
-#[cfg(windows)]
-use freeseries::{native::Native, routing::WindowsRouting as Routing, wasapi::Wasapi as Devices};
+use freeseries::platform::{Devices, Native, Routing};
 use std::error::Error;
 use std::time::Duration;
 
@@ -49,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     #[cfg(windows)]
     // `default`: what Windows plays to, per role. `default <device#>`: point all three roles at a device.
     if args.first().map(String::as_str) == Some("default") {
-        use freeseries::default_output::{DefaultOutput, WindowsDefaults, ROLES};
+        use freeseries::platform::default_output::{DefaultOutput, WindowsDefaults, ROLES};
         if let Some(target) = args.get(1) {
             let id = device_id(&devices, target)?;
             for role in ROLES {

@@ -1,14 +1,5 @@
 //! First-run setup: what it takes until there is a FreeSeries for apps to play into.
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(windows)]
-mod windows;
-#[cfg(target_os = "macos")]
-pub use macos::Permission;
-#[cfg(windows)]
-pub use self::windows::ScriptSetup;
-
 use std::collections::BTreeMap;
 
 pub trait Setup: Send + Sync {

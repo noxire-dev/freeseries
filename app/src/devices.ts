@@ -1,5 +1,5 @@
 import type { Device, MicSnapshot } from "./api";
-import { MAC } from "./platform.ts";
+import { SYSTEM } from "./platform/index.ts";
 
 // freeseries only works through a virtual device apps can play into: the FxSound driver it
 // installs. Found by name so nobody has to pick it. A Mac has no driver: "FreeSeries (App Audio)" and the like stand for the
@@ -33,10 +33,9 @@ export const isFxSounds = (device: Device, known: Record<string, string>): boole
 /**
  * "Headphones (8- Arctis Nova Pro Wireless)" -> "Arctis Nova Pro Wireless": the bracketed part tells devices apart.
  * Except over HDMI and DisplayPort, where it is the graphics driver and the part before it is the monitor.
- * A Mac puts nothing there: brackets are part of the name someone gave it.
  */
 export const shortName = (name: string): string => {
-  if (MAC) return name;
+  if (!SYSTEM.bracketedNames) return name;
   const [, before, inside] = name.match(/^(.*?) ?\((?:\d+- )?(.+)\)$/) ?? [];
   return !inside ? name : before && /high definition audio|display audio/i.test(inside) ? before : inside;
 };
@@ -96,13 +95,11 @@ export function pickMic(mic: { list: { id: string; name: string }[]; chosen: str
 
 /** Why the mic path fails, in the width of the sidebar and in a sentence for the page. */
 export function micProblem(why: NonNullable<MicSnapshot["why"]>, name: string): { short: string; long: string } {
-  if (why === "cable" && MAC) return { short: "The cable doesn't open", long: "Mic failed: the virtual cable doesn't open. Restart the Mac, or install the cable again." };
-  if (why === "cable") return { short: "VB-CABLE doesn't open", long: "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again." };
+  if (why === "cable") return SYSTEM.cableFails;
   if (why === "missing") return { short: "Not plugged in", long: `Mic failed: ${name} isn't plugged in. It goes live again when it is back.` };
   if (why === "off") return { short: "Headset is off", long: `${name} is switched off. It goes live when you switch it on.` };
-  if (why === "blocked" && MAC) return { short: "Blocked by macOS", long: "Mic failed: macOS blocks it. In System Settings, open Privacy & Security, Microphone, and switch on FreeSeries." };
   // The privacy switch is for all desktop apps, so another microphone wouldn't open either.
-  if (why === "blocked") return { short: "Blocked by Windows", long: "Mic failed: Windows blocks it. In Windows Settings, open Privacy & security, Microphone, and switch on \"Let desktop apps access your microphone\"." };
+  if (why === "blocked") return SYSTEM.micBlocked;
   return { short: "No sound from it", long: `Mic failed: no sound comes from ${name}. Replug it, or switch it off and on.` };
 }
 
