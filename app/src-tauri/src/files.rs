@@ -66,7 +66,9 @@ mod tests {
         let second = save_new(&dir, "a b.json", "two").unwrap();
         assert_eq!(second.file_name().unwrap(), "a b 2.json");
         assert_eq!((std::fs::read_to_string(first).unwrap(), std::fs::read_to_string(second).unwrap()), ("one".into(), "two".into()));
-        assert!(save_new(&dir, "..\\out.json", "x").is_err() && save_new(&dir, "C:\\out.json", "x").is_err() && save_new(&dir, "..", "x").is_err());
+        assert!(save_new(&dir, "../out.json", "x").is_err() && save_new(&dir, "/out.json", "x").is_err() && save_new(&dir, "..", "x").is_err());
+        #[cfg(windows)] // elsewhere a backslash is a letter like any other
+        assert!(save_new(&dir, "..\\out.json", "x").is_err() && save_new(&dir, "C:\\out.json", "x").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

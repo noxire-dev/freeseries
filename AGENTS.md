@@ -7,6 +7,7 @@ A free Sonar alternative for Windows: parametric EQ that sits after the user's o
 | Where | What |
 |---|---|
 | `src/` | The audio engine crate. WASAPI, EQ, mixing, routing, mic, headset protocol. `cargo run` is a CLI for it. |
+| `src/mac/` | The macOS engine: one Core Audio process tap per channel instead of a virtual device, plus the mic, the permissions and what replaces WASAPI. `routing.rs`, `mic.rs` and `watch.rs` hold what both systems share, their `windows.rs` the rest. |
 | `app/src-tauri/` | The Tauri 2 shell: commands, setup, autostart, the MCP server, handing the Windows default back. |
 | `app/src/` | The React UI. `App.tsx` holds the state, `views.tsx` the pages, `Flyout.tsx` the panel over the tray icon, `backup.ts` the settings file, `api.ts` the Tauri and mock backends. |
 | `examples/` | Hardware probes and measurement tools (`latency.rs`, `soak.rs`, `wakes.rs`, `miclatency.rs`). `dspbench.rs` (cost of the sound maths) and `feedsim.rs` (playback delay under load) open no device. |
@@ -45,6 +46,14 @@ cd app/src-tauri && cargo test --lib  # the shell: token auth, elevation, defaul
 `.githooks/pre-commit` runs it. In a new clone: `git config core.hooksPath .githooks`, then `npm ci` in `app/`.
 
 CI (`.github/workflows/build.yml`) runs the tests on every push to master and builds the NSIS installer. A manual run (`gh workflow run build`) also puts it on a fresh PC: `tools/fresh-pc` installs the real app, clicks through setup, updates it from an older version, kills it, uninstalls it, and checks each time what Windows plays into. Those scripts refuse to run outside CI.
+
+## On a Mac
+
+`./check.sh` is `check.ps1` without the `examples/`, which build only on Windows; the commit hook picks the right one. It needs macOS 14.4 and Rust. In the preview, `/?mac` shows the Mac app. CI builds the `.dmg` but doesn't release it.
+
+- `windows_default.rs` in the shell (default output, hand-back, watchdog) is Windows only. A Mac needs none of it: when FreeSeries is gone, macOS plays the apps normally.
+- The system audio permission belongs to the program that started the engine: in a terminal that is the terminal. Without it a tap gives silence and no error, so `permission.rs` asks first.
+- A change in shared code can break the Windows build unseen. `rustup target add x86_64-pc-windows-msvc`, then `cargo check --target x86_64-pc-windows-msvc --all-targets` checks the engine's types from here. CI does the rest.
 
 ## Releasing
 

@@ -16,6 +16,7 @@ import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps
 import type { NamedPreset, Saved, SavedChannel, SavedMic, SavedOutput, SettingsStore, UndoStep } from "./store";
 import { levelMatch } from "./eqmath";
 import { spaced, watch } from "./pace";
+import { MAC, OS } from "./platform";
 import { OFF, spatialError, spatialName } from "./spatial";
 import type { Spatial } from "./spatial";
 import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
@@ -55,7 +56,7 @@ export default function App(p: {
   autoEq: AutoEqApi;
   settings: SettingsStore;
   files: FilesApi;
-  /** Null: a development build, which isn't updated. */
+  /** Null: a development build or a Mac, which isn't updated. */
   updates: UpdateApi | null;
   /** A settings file has just taken over (`undo` brings the old ones back), or the old ones are back (`undo` is null). */
   replaced: { undo: (() => void) | null } | null;
@@ -139,7 +140,7 @@ export default function App(p: {
   const [appPresets, setAppPresets] = useState(saved.appPresets);
   const [held, setHeld] = useState(saved.held);
   const [outputHeld, setOutputHeld] = useState(saved.outputHeld);
-  const [appSpatial, setAppSpatial] = useState(saved.appSpatial);
+  const [appSpatial, setAppSpatial] = useState(MAC ? {} : saved.appSpatial) /* none there, and a settings file from Windows can bring some */;
   const [heldSpatial, setHeldSpatial] = useState(saved.heldSpatial);
   /** Windows spatial sound by device id, for the channels and the outputs. Windows owns it: this is what it last said. */
   const [spatial, setSpatial] = useState<Record<string, Spatial>>({});
@@ -273,6 +274,8 @@ export default function App(p: {
   useEffect(() => void (cable && setMicSettings((m) => (m.cable === cable.id ? m : { ...m, cable: cable.id }))), [cable?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // A cable that was there and isn't listed is one that fails: the shell keeps trying it while the mic is on, and says so.
   const cableId = cable?.id ?? mic.cable;
+  /** The microphone apps pick to get the voice. macOS doesn't let us name it. */
+  const cableName = MAC ? (cable?.name ?? "the virtual cable") : "FreeSeries Mic";
   // A cable still under VB-Audio's names gets ours: "FreeSeries Mic" to pick, "FreeSeries Mic Feed - do not pick" the other end.
   useEffect(() => {
     if (!cable || !isCableUnnamed(cable)) return;
@@ -425,7 +428,8 @@ export default function App(p: {
 
   // Windows can move its default to another device at any time, and then apps play past us. Said, not taken back: it can be
   // the user's choice. Devices and Setup ask by themselves, and a development build never has the default.
-  const ours = findVirtualDevice(devices, channelDevices) ? channels.map((c) => c.device.id) : [];
+  // On a Mac nothing can play past us.
+  const ours = !MAC && findVirtualDevice(devices, channelDevices) ? channels.map((c) => c.device.id) : [];
   const watchDefault = audioOn && ours.length > 0 && p.autoStart && view !== "devices" && view !== "setup";
   useEffect(() => (watchDefault ? watch(3000, p.setup.defaultOutput, setWindowsDefault) : undefined), [p.setup, watchDefault]);
   const pastNow = audioOn && p.autoStart && !starting && playsPast(windowsDefault, ours);
@@ -852,7 +856,7 @@ export default function App(p: {
     },
     mic: async () => {
       const list = (await p.mic.listMics().catch(() => [])).filter((d) => !isCable(d));
-      return { cable: !!cableId, on: mic.on, running: micStatus.running, error: micStatus.error, device: list.find((d) => d.id === micInUse)?.name ?? null, devices: list.map((d) => d.name), strength, evenOut: mic.evenOut, eq: mic.eq };
+      return { cable: !!cableId, cableName, on: mic.on, running: micStatus.running, error: micStatus.error, device: list.find((d) => d.id === micInUse)?.name ?? null, devices: list.map((d) => d.name), strength, evenOut: mic.evenOut, eq: mic.eq };
     },
     setMic: (change) => {
       if (change.eq) remember("mic", { presetName: "", preset: now.current.settings.mic.eq }, true);
@@ -881,8 +885,8 @@ export default function App(p: {
 
   const statusHead = status.state === "running" ? (past ? "Playing, EQ not heard" : eqOff ? "Playing, EQ off" : "Playing on") : status.state === "reconnecting" ? "Reconnecting" : "Playback stopped";
   const wontOpen = Object.keys(outputsRefused).map(nameOf)[0];
-  const outputProblem = status.state !== "reconnecting" ? null : wontOpen ? `Windows won't open ${wontOpen}` : status.error;
-  const statusLine = status.state === "running" ? nameOf(status.output) : outputProblem ? outputProblem : !virtual ? (outputList.known ? "Finish setup" : "Waiting for Windows") : outputs.length ? "Press Start in Devices" : "Pick your outputs to start";
+  const outputProblem = status.state !== "reconnecting" ? null : wontOpen ? `${OS} won't open ${wontOpen}` : status.error;
+  const statusLine = status.state === "running" ? nameOf(status.output) : outputProblem ? outputProblem : !virtual ? (outputList.known ? "Finish setup" : `Waiting for ${OS}`) : outputs.length ? "Press Start in Devices" : "Pick your outputs to start";
   // Playing, but on second best: the better output is there and Windows won't open it.
   const notOpening = status.state === "running" ? wontOpen : undefined;
   const charge = status.state === "running" ? batteryOf(status.output) : null;
@@ -997,7 +1001,7 @@ export default function App(p: {
   );
 
   return (
-    <div className="window">
+    <div className={`window${MAC ? " is-mac" : ""}`}>
       <aside className="sidebar">
         <h1 className="brand" data-tauri-drag-region>
           FreeSeries
@@ -1036,7 +1040,7 @@ export default function App(p: {
         </button>
         {/* The voice has a state of its own: it goes out whether or not anything is playing. */}
         {mic.on && cableId && (
-          <button className={`status${micStatus.error ? " status-alert" : ""}`} onClick={() => setView("mic")} title={micFails?.long ?? `Going out as FreeSeries Mic: ${micName}`}>
+          <button className={`status${micStatus.error ? " status-alert" : ""}`} onClick={() => setView("mic")} title={micFails?.long ?? `Going out as ${cableName}: ${micName}`}>
             <span className="cap">
               <span className={`status-dot is-${micLive && !micStatus.error ? (micMuted ? "bypassed" : "running") : "reconnecting"}`} />
               {micState === "waiting" ? "Mic waiting" : micStatus.error ? "Mic failed" : micLive ? (micMuted ? "Muted on the headset" : "Mic live") : "Mic starting"}
@@ -1097,22 +1101,25 @@ export default function App(p: {
             <label className="toolbar-switch">
               <span className={`cap${micState === "on" && micStatus.running ? " is-live" : ""}`}>
                 {micState === "on" && micStatus.running && <i className="swatch" style={{ background: channelColor("mic") }} aria-hidden="true" />}
-                {micState === "on" && micStatus.running ? (micMuted ? "Muted on the headset" : "Live in FreeSeries Mic") : micState === "waiting" ? "Waiting for the headset" : micState === "error" ? "Mic failed" : micState === "on" ? "Starting" : "Mic off"}
+                {micState === "on" && micStatus.running ? (micMuted ? "Muted on the headset" : `Live in ${cableName}`) : micState === "waiting" ? "Waiting for the headset" : micState === "error" ? "Mic failed" : micState === "on" ? "Starting" : "Mic off"}
               </span>
               <input type="checkbox" role="switch" className="switch" aria-label="Mic on" checked={mic.on} disabled={!micInUse} onChange={(e) => setMicSettings((m) => ({ ...m, on: e.target.checked }))} />
             </label>
           )}
-          <div className="window-controls">
-            <button onClick={p.win.minimize} aria-label="Minimize">
-              <svg viewBox="0 0 10 10"><path d="M1 5h8" /></svg>
-            </button>
-            <button onClick={p.win.toggleMaximize} aria-label="Maximize">
-              <svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" /></svg>
-            </button>
-            <button className="is-close" onClick={p.win.close} aria-label="Close to tray" title="Close to tray. Audio keeps running.">
-              <svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7m0-7l-7 7" /></svg>
-            </button>
-          </div>
+          {/* A Mac window has its own, over the brand. */}
+          {!MAC && (
+            <div className="window-controls">
+              <button onClick={p.win.minimize} aria-label="Minimize">
+                <svg viewBox="0 0 10 10"><path d="M1 5h8" /></svg>
+              </button>
+              <button onClick={p.win.toggleMaximize} aria-label="Maximize">
+                <svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" /></svg>
+              </button>
+              <button className="is-close" onClick={p.win.close} aria-label="Close to tray" title="Close to tray. Audio keeps running.">
+                <svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7m0-7l-7 7" /></svg>
+              </button>
+            </div>
+          )}
         </header>
 
         {unreadable !== null && (
@@ -1186,7 +1193,7 @@ export default function App(p: {
             levels={engine.levels}
             output={editing && { id: activeId ?? editing.id, name: nameOf(activeId ?? editing.id), correction: editing.correction ?? null, playing: activeId !== undefined }}
             headset={headset?.online && headset.model && nameOf(activeId ?? editing?.id ?? "").includes(headset.model.replace(/ Wireless$/, "")) ? headset : undefined}
-            channels={channels.map((c) => ({ key: c.key, label: c.label, deviceId: c.device.id, device: c.device.name.replace(/ \(.*\)$/, ""), ...(mixer[c.key] ?? DEFAULT_CHANNEL) }))} // the name to look for in an app's device list
+            channels={channels.map((c) => ({ key: c.key, label: c.label, deviceId: c.device.id, device: MAC ? "\u00a0" : c.device.name.replace(/ \(.*\)$/, ""), ...(mixer[c.key] ?? DEFAULT_CHANNEL) }))} // the name to look for in an app's device list, where a Mac has none
             balance={balance}
             balanceWith={other?.key}
             onBalanceWith={setBalanceWith}
@@ -1307,6 +1314,7 @@ export default function App(p: {
           <Mic
             mics={mics}
             cable={!!cableId}
+            cableName={cableName}
             cableList={outputList}
             list={micList}
             mic={mic}

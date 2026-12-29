@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "resources": null,
+    "macOS": {
+      "minimumSystemVersion": "14.4",
+      "signingIdentity": "-",
+      "entitlements": "./macos/entitlements.plist"
+    }
+  }
+}

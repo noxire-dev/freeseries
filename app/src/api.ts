@@ -4,6 +4,7 @@ import type { FlyoutState, TrayItem } from "./tray";
 import type { HotkeyAction } from "./shortcuts";
 import { OFF } from "./spatial";
 import type { Spatial } from "./spatial";
+import { MAC } from "./platform";
 export type { TrayItem } from "./tray";
 // Everything the UI needs from outside the webview goes through these interfaces. The Tauri
 // implementations are built in main.tsx; a browser preview (plain `npm run dev`) gets the mocks.
@@ -479,8 +480,16 @@ export const mockSetup = (): SetupApi => ({
   },
   makeDefault: async () => void (preview.isDefault = true),
   openSoundSettings: async () => void wait(2500).then(() => (preview.isDefault = true)), // "the user" picks it
-  defaultOutput: async () => ((window as any).defaultAsked = ((window as any).defaultAsked ?? 0) + 1, preview.installed && preview.isDefault ? "wasapi:fx" : "wasapi:rtk"),
+  defaultOutput: async () => ((window as any).defaultAsked = ((window as any).defaultAsked ?? 0) + 1, MAC ? (preview.installed ? "tap:main" : "mac:speakers") : preview.installed && preview.isDefault ? "wasapi:fx" : "wasapi:rtk"),
 });
+
+/** `?mac`: the taps on what apps play, once that is allowed, and the outputs of a MacBook. */
+const macOutputs = () => [
+  ...(preview.installed ? [["tap:main", "FreeSeries (App Audio)"], ["tap:media", "FreeSeries Media (App Audio)"], ["tap:chat", "FreeSeries Chat (App Audio)"]] : []),
+  ["mac:airpods", "AirPods Pro (2)"],
+  ["mac:speakers", "MacBook Pro Speakers"],
+  ...(location.search.includes("nocable") ? [] : [["mac:cable", "BlackHole 2ch"]]),
+].map(([id, name]) => ({ id, name, channels: 2, sampleRate: 48000 }));
 
 /** Browser preview: a fake engine with the devices of a typical setup. `?resumed`: the shell is already playing what played last. */
 export function mockEngine(): EngineApi {
@@ -495,7 +504,7 @@ export function mockEngine(): EngineApi {
       deviceNews.add(listener);
       return () => void deviceNews.delete(listener);
     },
-    listOutputs: async () => listed([
+    listOutputs: async () => listed(MAC ? macOutputs() : [
       ...(preview.installed ? [{ id: "wasapi:fx", name: "FreeSeries (FxSound Audio Enhancer)", channels: 2, sampleRate: 48000, spatial: true }] : []),
       ...(preview.installed && preview.media ? [{ id: "wasapi:fx2", name: preview.lost ? "Speakers (2- FxSound Audio Enhancer)" : "FreeSeries Media (2- FxSound Audio Enhancer)", channels: 2, sampleRate: 48000 }] : []),
       ...(preview.installed && preview.chat ? [{ id: "wasapi:fx3", name: "FreeSeries Chat (3- FxSound Audio Enhancer)", channels: 2, sampleRate: location.search.includes("chat44") ? 44100 : 48000 }] : []),
@@ -671,7 +680,7 @@ export const mockFlyout = (): FlyoutApi => ({
   pick: async (id) => localStorage.setItem(PICK, JSON.stringify({ id, at: performance.now() })), // the same click twice is two changes
   fit: async () => {},
   hide: async () => {},
-  openApp: async () => location.assign("/"),
+  openApp: async () => location.assign(MAC ? "/?mac" : "/"),
 });
 
 export async function tauriFiles(): Promise<FilesApi> {
@@ -683,7 +692,7 @@ export async function tauriFiles(): Promise<FilesApi> {
 export const mockFiles = (): FilesApi => ({
   save: async (name, text) => {
     (window as any).files = { ...(window as any).files, [name]: text };
-    return `C:\\Users\\you\\Downloads\\${name}`;
+    return MAC ? `/Users/you/Downloads/${name}` : `C:\\Users\\you\\Downloads\\${name}`;
   },
   show: async () => {},
 });
@@ -699,7 +708,7 @@ export function mockSpatial(): SpatialApi {
   const free = location.search.includes("sonic");
   const formats: Record<string, string> = free ? {} : { "wasapi:fx": atmos, "wasapi:hdmi": atmos, ...JSON.parse(sessionStorage.getItem("spatial") ?? "{}") };
   return {
-    read: async (devices) => Object.fromEntries(devices.map((id) => [id, { format: formats[id] ?? OFF, available: free ? [sonic] : [sonic, atmos, dts] }])),
+    read: async (devices) => MAC ? {} : Object.fromEntries(devices.map((id) => [id, { format: formats[id] ?? OFF, available: free ? [sonic] : [sonic, atmos, dts] }])),
     set: async (device, format) => {
       await new Promise((done) => setTimeout(done, 200));
       if (format === dts) throw "license";
@@ -713,9 +722,9 @@ export function mockApps(): AppsApi {
   const apps: AudioApp[] = [
     { pid: 101, name: "Discord", path: "", device: null, playing: [] },
     { pid: 102, name: "Discord", path: "", device: null, playing: [] },
-    { pid: 201, name: "chrome", path: "", device: null, playing: [] },
+    { pid: 201, name: MAC ? "Google Chrome" : "chrome", path: "", device: null, playing: [] },
     { pid: 301, name: "Spotify", path: "", device: null, playing: [] },
-    { pid: 401, name: "VALORANT-Win64-Shipping", path: "", device: null, playing: [] },
+    { pid: 401, name: MAC ? "Baldur's Gate 3" : "VALORANT-Win64-Shipping", path: "", device: null, playing: [] },
   ];
   // `apps.close("Spotify")` and `apps.open("Spotify")` in the preview's console. `apps.fail(true)`: Windows doesn't answer. `apps.slow(200)`: it takes that long.
   const closed = new Set<string>();
@@ -739,7 +748,7 @@ export function mockApps(): AppsApi {
 
 export const mockLog = (): LogApi => ({
   subscribe: async (onEntry) => {
-    onEntry({ level: "info", message: "[preview] opening FxSound Audio Enhancer (2 ch) -> Arctis Nova Pro Wireless (2 ch) at 48000 Hz" });
+    onEntry({ level: "info", message: `[preview] opening ${MAC ? "FreeSeries (App Audio)" : "FxSound Audio Enhancer"} (2 ch) -> Arctis Nova Pro Wireless (2 ch) at 48000 Hz` });
     onEntry({ level: "info", message: "[preview] engine Running" });
     onEntry({ level: "warn", message: "[preview] capture glitch: A buffer underrun or overrun occurred." });
     onEntry({ level: "error", message: "[preview] capture stream died: device invalidated" });
@@ -784,7 +793,11 @@ export function mockMic(): MicApi {
   (window as any).unstick = () => (stuck = false);
   let from: string | undefined;
   return {
-    listMics: async () => listed([
+    listMics: async () => listed(MAC ? [
+      ...(location.search.includes("nocable") ? [] : [{ id: "mic:cable", name: "BlackHole 2ch", channels: 2, sampleRate: 48000 }]),
+      { id: "mic:built-in", name: "MacBook Pro Microphone", channels: 1, sampleRate: 48000 },
+      { id: "mic:airpods", name: "AirPods Pro (2)", channels: 1, sampleRate: 24000 },
+    ] : [
       { id: "mic:cable", name: "FreeSeries Mic (VB-Audio Virtual Cable)", channels: 2, sampleRate: 48000 },
       { id: "mic:arctis", name: "Microphone (7- Arctis Nova Pro Wireless)", channels: 1, sampleRate: 48000 },
       { id: "mic:rtk", name: "Microphone Array (Realtek(R) Audio)", channels: 2, sampleRate: 48000 },
@@ -808,6 +821,6 @@ export function mockMic(): MicApi {
       return gone ? { running: false, error: `${gone === "cable" ? "virtual mic" : "mic"}: Element not found. (0x80070490)`, why: gone } : { running, error, why };
     },
     level: async () => (running ? 0.03 + 0.6 * Math.abs(Math.sin(performance.now() / 300)) * Math.abs(Math.sin(performance.now() / 1700)) : 0),
-    openCableSite: async () => void window.open("https://vb-audio.com/Cable/", "_blank"),
+    openCableSite: async () => void window.open(MAC ? "https://existential.audio/blackhole/" : "https://vb-audio.com/Cable/", "_blank"),
   };
 }

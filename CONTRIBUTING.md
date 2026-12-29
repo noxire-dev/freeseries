@@ -24,7 +24,7 @@ You stay the author of your commits. If we have to adapt one, your name stays on
 
 ## Build and try it
 
-You need Windows 11, Rust (stable), Node 24 and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
+On a Mac see [the README](README.md#on-a-mac-experimental); the commands below are the same, with `./check.sh` as the check. On Windows you need Windows 11, Rust (stable), Node 24 and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```
 git config core.hooksPath .githooks

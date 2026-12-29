@@ -408,6 +408,16 @@ a,
   stroke: #fff;
 }
 
+/* The traffic lights of a Mac window lie over the brand, and nothing of ours is at the other end. */
+.is-mac .brand {
+  align-items: center;
+  padding: 0 10px 0 78px;
+}
+
+.is-mac .toolbar {
+  padding-right: 28px;
+}
+
 /* Controls */
 
 .button {
@@ -2601,6 +2611,10 @@ select.cell {
 
   .window-controls button {
     width: 38px;
+  }
+
+  .is-mac .brand small {
+    display: none; /* the traffic lights have its place */
   }
 
   .strips {

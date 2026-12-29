@@ -429,7 +429,11 @@ impl HidTransport for Usb {
     type Link = UsbLink;
     fn open(&mut self, models: &'static [&'static Model]) -> Option<(&'static Model, UsbLink)> {
         let api = hidapi::HidApi::new().ok()?;
+        #[cfg(windows)]
         let path_of = |info: &hidapi::DeviceInfo| info.path().to_string_lossy().to_ascii_lowercase();
+        // macOS has one device per interface with every collection in it: the one opened for commands brings the events too.
+        #[cfg(not(windows))]
+        let path_of = |info: &hidapi::DeviceInfo| format!("mi_{:02}&col01", info.interface_number());
         for model in models {
             let ours = |info: &&hidapi::DeviceInfo| model.vendor == info.vendor_id() && model.products.contains(&info.product_id());
             let Some(command) = api.device_list().filter(ours).find(|info| path_of(info).contains(model.interface)) else { continue };

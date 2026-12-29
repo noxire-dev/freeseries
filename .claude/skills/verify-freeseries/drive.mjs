@@ -7,7 +7,7 @@
 //
 // Steps (a selector may end in ::text to pick the element containing that text):
 //   go <path> | click <sel> | rclick <sel> | hover <sel> | drag <sel> >> <sel>
-//   type <text> | key <Name or Ctrl+Name> | shot <name>
+//   type <text> | key <Name, Ctrl+Name or Cmd+Name> | shot <name>
 //   wait <ms> | value <sel> >> <text>  (what a field holds)
 //   pick <sel> >> <option>  (in a select) | call <js>  (a hook the mock puts on window)
 //   wheel <sel> >> <pixels>  (down is positive) | file <sel> >> <name> >> <text>  (into a file input)
@@ -53,7 +53,7 @@ const server = await app.start({ root, serve });
 const base = server.url.replace(/\/$/, "");
 
 const profile = mkdtempSync(join(tmpdir(), "verify-chrome-"));
-const chrome = spawn(process.env.CHROME ?? "C:/Program Files/Google/Chrome/Application/chrome.exe",
+const chrome = spawn(process.env.CHROME ?? (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "C:/Program Files/Google/Chrome/Application/chrome.exe"),
   ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
 let targets = null;
 for (let i = 0; i < 75 && !targets; i++) {
@@ -148,7 +148,7 @@ const steps = {
   type: (text) => send("Input.insertText", { text }),
   async key(combo) {
     const parts = combo.split("+"), key = parts.pop();
-    const modifiers = (parts.includes("Alt") && 1) + (parts.includes("Ctrl") && 2) + (parts.includes("Shift") && 8);
+    const modifiers = (parts.includes("Alt") && 1) + (parts.includes("Ctrl") && 2) + (parts.includes("Cmd") && 4) + (parts.includes("Shift") && 8);
     const p = { key, modifiers, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: CODES[key] ?? key.toUpperCase().charCodeAt(0) };
     await send("Input.dispatchKeyEvent", { type: key.length === 1 || key === "Enter" ? "keyDown" : "rawKeyDown", ...p, ...(key.length === 1 && !modifiers ? { text: key } : key === "Enter" ? { text: "\r" } : {}) });
     await send("Input.dispatchKeyEvent", { type: "keyUp", ...p });

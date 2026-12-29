@@ -1,17 +1,19 @@
 import type { Device, MicSnapshot } from "./api";
+import { MAC } from "./platform.ts";
 
 // freeseries only works through a virtual device apps can play into: the FxSound driver it
-// installs. Found by name so nobody has to pick it.
-const VIRTUAL = /fxsound/i;
+// installs. Found by name so nobody has to pick it. A Mac has no driver: "FreeSeries (App Audio)" and the like stand for the
+// taps on what apps play, and are listed once macOS allows those.
+const VIRTUAL = /fxsound|app audio/i;
 
 /** Something apps play into, not something you can listen on. */
 export const isVirtualDevice = (device: Device): boolean => VIRTUAL.test(device.name);
 
-/** An end of VB-CABLE, the virtual microphone, under VB-Audio's name ("CABLE Input") or ours ("FreeSeries Mic"). */
-export const isCable = (device: Device): boolean => /vb-audio virtual cable/i.test(device.name);
+/** An end of VB-CABLE, the virtual microphone, under VB-Audio's name ("CABLE Input") or ours ("FreeSeries Mic"). On a Mac it is one device, BlackHole or VB-Cable. */
+export const isCable = (device: Device): boolean => /vb-audio virtual cable|^blackhole\b|^vb-cable\b/i.test(device.name);
 
-/** The end the cleaned-up mic goes into (Mic page). Not an output to listen on, not a channel. Its 16-channel twin is hidden by setup. */
-export const isCableInput = (device: Device): boolean => isCable(device) && !/16ch/i.test(device.name);
+/** The end the cleaned-up mic goes into (Mic page). Not an output to listen on, not a channel. Its 16-channel twin is hidden by setup; BlackHole 16ch is a cable like the others. */
+export const isCableInput = (device: Device): boolean => isCable(device) && (/^blackhole/i.test(device.name) || !/16ch/i.test(device.name));
 
 /** Still under VB-Audio's names: setup hasn't named the cable yet. */
 export const isCableUnnamed = (device: Device): boolean => /^cable /i.test(device.name);
@@ -31,8 +33,10 @@ export const isFxSounds = (device: Device, known: Record<string, string>): boole
 /**
  * "Headphones (8- Arctis Nova Pro Wireless)" -> "Arctis Nova Pro Wireless": the bracketed part tells devices apart.
  * Except over HDMI and DisplayPort, where it is the graphics driver and the part before it is the monitor.
+ * A Mac puts nothing there: brackets are part of the name someone gave it.
  */
 export const shortName = (name: string): string => {
+  if (MAC) return name;
   const [, before, inside] = name.match(/^(.*?) ?\((?:\d+- )?(.+)\)$/) ?? [];
   return !inside ? name : before && /high definition audio|display audio/i.test(inside) ? before : inside;
 };
@@ -92,9 +96,11 @@ export function pickMic(mic: { list: { id: string; name: string }[]; chosen: str
 
 /** Why the mic path fails, in the width of the sidebar and in a sentence for the page. */
 export function micProblem(why: NonNullable<MicSnapshot["why"]>, name: string): { short: string; long: string } {
+  if (why === "cable" && MAC) return { short: "The cable doesn't open", long: "Mic failed: the virtual cable doesn't open. Restart the Mac, or install the cable again." };
   if (why === "cable") return { short: "VB-CABLE doesn't open", long: "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again." };
   if (why === "missing") return { short: "Not plugged in", long: `Mic failed: ${name} isn't plugged in. It goes live again when it is back.` };
   if (why === "off") return { short: "Headset is off", long: `${name} is switched off. It goes live when you switch it on.` };
+  if (why === "blocked" && MAC) return { short: "Blocked by macOS", long: "Mic failed: macOS blocks it. In System Settings, open Privacy & Security, Microphone, and switch on FreeSeries." };
   // The privacy switch is for all desktop apps, so another microphone wouldn't open either.
   if (why === "blocked") return { short: "Blocked by Windows", long: "Mic failed: Windows blocks it. In Windows Settings, open Privacy & security, Microphone, and switch on \"Let desktop apps access your microphone\"." };
   return { short: "No sound from it", long: `Mic failed: no sound comes from ${name}. Replug it, or switch it off and on.` };

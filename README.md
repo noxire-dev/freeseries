@@ -156,6 +156,23 @@ npm run tauri build      # installer under app/src-tauri/target/release/bundle/n
 
 `npm run upgrade` builds and installs a new version over the old one, keeping your settings.
 
+### On a Mac (experimental)
+
+There is no download yet: build it yourself. It needs macOS 14.4 or later, Rust, Node 24 and the Xcode command line tools.
+
+```
+cd app
+npm install
+CI=true npm run tauri build   # without CI=true it asks to control Finder. .app and .dmg under app/src-tauri/target/release/bundle
+```
+
+The Mac version installs no driver and never changes your output. macOS asks once whether FreeSeries may record system audio; that is how it reads each app's sound, puts the EQ and volume on it and plays it on your output. Quit it and the apps play normally again.
+
+- **The same as on Windows:** the mixer with an app per channel, EQ, presets, headphone correction, evening out, noise removal on Chat, the ear test, the blind A/B and the AI agent.
+- **Different:** there is no spatial sound switch and no update from inside the app. The mic needs [BlackHole](https://github.com/ExistentialAudio/BlackHole) or VB-CABLE, and Discord lists it under that name.
+- **Added latency:** 24.5 ms, measured on a MacBook Air's speakers.
+- **Not tried on a real Mac yet:** the mic, Bluetooth and USB headphones, switching outputs, sleep, and the Arctis plugin.
+
 ## Contributing
 
 Fixed something, or got another headset to work? Send it, finished or not. [CONTRIBUTING.md](CONTRIBUTING.md) says how, also when your copy has gone its own way. Found a bug? [Open an issue](https://github.com/noxire-dev/freeseries/issues).

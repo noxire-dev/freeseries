@@ -361,6 +361,11 @@ impl Dsp {
         self.probe.lock().unwrap().0 = tone.map(Tone::clamped);
     }
 
+    /// Whether the ear test's signal is on.
+    pub fn probing(&self) -> bool {
+        self.probe.lock().unwrap().0.is_some()
+    }
+
     /// For the output callback, before the output EQ: while a tone is set, the mix is swapped for it.
     /// Never blocks; a block that arrives while the UI is changing it plays as it was.
     pub fn probe_into(&self, data: &mut [f32], channels: usize, rate: f32) {

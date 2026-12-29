@@ -78,6 +78,33 @@ jobs:
           path: app/src-tauri/target/release/bundle/nsis/*-setup.exe
           retention-days: 3
 
+  # The Mac app builds and passes its checks. It isn't in a release: it is not notarized and has no updates yet.
+  mac:
+    if: ${{ !inputs.installers }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            app/src-tauri -> target
+      - run: npm ci
+        working-directory: app
+      - run: ./check.sh
+      - run: npx tauri build --bundles app,dmg
+        working-directory: app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeSeries-mac
+          path: app/src-tauri/target/release/bundle/dmg/*.dmg
+
   fresh-pc:
     needs: windows
     if: ${{ !failure() && !cancelled() && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}

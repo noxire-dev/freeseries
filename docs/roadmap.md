@@ -436,3 +436,26 @@ The installer over a playing app is proven on a clean Windows Server in CI (run 
 **The level stays when FreeSeries lets go (playback, finding 1; the owner said yes).** The volume keys move our device, so after a quit, a stop or a crash apps used to play at the output's own Windows volume, often 100 %. Now the output is turned down first, to its own volume plus FreeSeries' plus the Game slider, and muted stays muted. The old volume is noted in `handback.json` and put back when FreeSeries takes over again. If you moved the volume in between, FreeSeries starts at the level you moved it to. Not in it: what an EQ or a correction takes off. After an uninstall the output stays at the level you last heard. Proven on a clean Windows Server in CI (run 52301452012) for a crash, the next start and an uninstall: speakers at -3 dB and FreeSeries at -20 gave -23, and -3 again afterwards. Not tried on a real headset.
 
 **Not proven on hardware:** all of it was built on fakes and the mock backend. A real sleep, unplug, shutdown and crash, the microphone switch, and the real tray are untested.
+
+## macOS version (2026-12-29)
+
+The same app on macOS 14.4 or later, in this repository. Not released.
+
+- **No virtual device.** Each channel is a Core Audio process tap that mutes the apps it reads. The taps and the real output sit in one private aggregate device, so the output's clock drives everything and the taps are drift-corrected. Main takes every app that no other channel has. The Windows default, hand-back and watchdog code has no counterpart: with FreeSeries gone, macOS plays the apps normally.
+- **Routing** goes by the app a process belongs to, so a browser's helpers follow the browser. The table lives in the engine's memory and the UI restores it at start.
+- **Rest.** With no app playing for 10 s the session goes back to waiting for the first sound, and the Mac may sleep.
+- **Permission.** A tap without permission gives silence and no error, so the app asks and checks first. It uses the private `TCCAccessPreflight` and `TCCAccessRequest`, because macOS has no public call for system audio. That rules out the Mac App Store, and a macOS update could break it.
+- **Mic** through BlackHole or VB-CABLE, in one aggregate with the microphone.
+- The interface says Mac words where it said Windows, and the preview shows it with `/?mac`.
+
+**Measured** on a MacBook Air's own speakers with two quiet test tones, one app per channel, reading the level at the output:
+
+- Level: two apps on Main gave 0.0199. One moved to Chat gave 0.0100 on each channel and 0.0200 together. Chat at half gave 0.0050, and -12 dB at 1 kHz on top gave 0.0025. An app that was restarted stayed on its channel.
+- Added delay: 24.5 ms, the same for 12 clicks. One tap listened to the app and one to FreeSeries' output. That is with Apple's default 512-frame buffer; a smaller one was not tried.
+- CPU of the engine: 0.95 % of one core playing, 0.30 % resting. The sleep assertion was gone 14 s after the last sound.
+
+**Windows was not run for this.** The Windows code moved into `windows.rs` files. Engine and shell pass the type check for `x86_64-pc-windows-msvc` from the Mac; their tests need a PC or CI.
+
+**Not proven on hardware:** the mic path (no virtual cable was installed), Bluetooth and USB headphones, another output or an unplug while it plays, sleep and wake, outputs at 44.1 kHz, the Arctis plugin (its interface is now found by number), start at login, Intel Macs, and the setup, tray and panel clicked through in the real app. The new CI job has not run.
+
+**Missing before a release:** an Apple Developer ID and notarization (without them Gatekeeper blocks a download), a Mac entry in `latest.json` for updates, and a universal or Intel build.

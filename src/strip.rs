@@ -23,6 +23,15 @@ pub fn fit(frame: &[f32], out_ch: usize) -> impl Iterator<Item = f32> + '_ {
     }).map(sound)
 }
 
+/// Scales interleaved `samples`, moving from `from` to `to` across them so a change never clicks.
+pub(crate) fn ramp(samples: &mut [f32], frame: usize, from: f32, to: f32) {
+    let frames = (samples.len() / frame).max(1) as f32;
+    for (i, f) in samples.chunks_mut(frame).enumerate() {
+        let g = from + (to - from) * (i + 1) as f32 / frames;
+        f.iter_mut().for_each(|x| *x *= g);
+    }
+}
+
 pub struct Strip {
     settings: Arc<ChannelDsp>,
     rate: f32,

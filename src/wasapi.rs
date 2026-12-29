@@ -531,7 +531,7 @@ fn open(mix: &Mix, dsp: Arc<Dsp>, on_lost: Arc<dyn Fn() + Send + Sync>) -> Resul
                 strip.process(&mut scratch, &shared, waking);
                 let volume = channel.volume();
                 if volume != 1.0 || heard != 1.0 {
-                    crate::native::ramp(&mut scratch, out_ch, heard, volume);
+                    crate::strip::ramp(&mut scratch, out_ch, heard, volume);
                     heard = volume;
                 }
                 channel.meter.feed(&scratch);

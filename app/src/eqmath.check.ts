@@ -3,9 +3,9 @@ import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, peakDb, tota
 import { EMPTY, FLAT, offered, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, renewPreset, reservedName } from "./store.ts";
 import { spaced, watch } from "./pace.ts";
 import { muteId, pickedVolume, trayMenu, trayPick, volumeId } from "./tray.ts";
-import { DEFAULT_SHORTCUTS, isShortcut, readPress } from "./shortcuts.ts";
+import { DEFAULT_SHORTCUTS, isShortcut, readPress, showKeys } from "./shortcuts.ts";
 import { exportSettings, importSettings } from "./backup.ts";
-import { adoptRenamed, balanceChannel, balancePull, channelOfApp, deviceReader, isThere, lostNames, micProblem, pickMic, playsPast, rememberNames, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
+import { adoptRenamed, balanceChannel, balancePull, channelOfApp, deviceReader, isCable, isCableInput, isFxSounds, isThere, isVirtualDevice, lostNames, micProblem, pickMic, playsPast, rememberNames, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
 import { migrateMic } from "./store.ts";
 import { OFF, spatialByName, spatialError, spatialMissing } from "./spatial.ts";
 
@@ -213,7 +213,7 @@ const host = {
   setDevicePreset: (channel: string, name: string | null) => void rules.push([channel, name]),
   setAppRule: (app: string, rule: unknown) => void appRules.push([app, rule]),
   setSpatial: async (channel: string, format: string) => void switched.push(`${channel} ${format}`),
-  mic: async () => ({ cable: true, on: true, running: true, error: null, device: "Arctis", devices: ["Arctis"], ...mic }),
+  mic: async () => ({ cable: true, cableName: "FreeSeries Mic", on: true, running: true, error: null, device: "Arctis", devices: ["Arctis"], ...mic }),
   setCleanup: (channel: string, change: unknown) => void cleaned.push([channel, change]),
   setMic: (change: Partial<typeof mic>) => void (mic = { ...mic, ...change }),
   spectrum: async (bands: number, channel?: { key: string; afterEq: boolean }) => (listened.push(channel), new Array(bands).fill(channel?.afterEq === false ? -30 : -20)),
@@ -347,6 +347,12 @@ for (const [full, short] of [
   ["Headphones (8- Arctis Nova Pro Wireless)", "Arctis Nova Pro Wireless"],
   ["Hoparlör (Realtek(R) Audio)", "Realtek(R) Audio"],
 ]) if (shortName(full) !== short) throw new Error(`shortName("${full}") = "${shortName(full)}"`);
+// A Mac's taps are the channels, and BlackHole in any size is the cable, as is VB-Cable. Real outputs are neither.
+const macs = ["MacBook Pro Speakers", "FreeSeries Chat (App Audio)", "AirPods Pro", "FreeSeries (App Audio)", "FreeSeries Media (App Audio)", "BlackHole 2ch", "BlackHole 16ch", "VB-Cable"].map((name) => ({ id: name, name, channels: 2, sampleRate: 48000 }));
+if (virtualChannels(macs).map((c) => `${c.key} ${c.label}`).join() !== "main Game,media Media,chat Chat") throw new Error(`Mac channels: ${JSON.stringify(virtualChannels(macs))}`);
+if (virtualChannels(macs.filter((d) => !isVirtualDevice(d))).length || macs.some((d) => isFxSounds(d, {}))) throw new Error("no taps, no channels, and none of them is FxSound's");
+if (macs.filter(isCable).map((d) => d.name).join() !== "BlackHole 2ch,BlackHole 16ch,VB-Cable" || macs.filter(isCableInput).length !== 3) throw new Error("the cables of a Mac");
+if (["CABLE Input (VB-Audio Virtual Cable)", "CABLE In 16ch (VB-Audio Virtual Cable)"].map((name) => isCableInput({ id: "", name, channels: 2, sampleRate: 48000 })).join() !== "true,false") throw new Error("the cables of Windows");
 // The mic in use: the first one that is there, the pinned one before the order, a switched-off headset's
 // mic skipped although Windows still lists it, and the preferred one (so it is retried) when none is there.
 const arctisMic = { id: "a", name: "Microphone (7- Arctis Nova Pro Wireless)" };
@@ -566,6 +572,14 @@ const pressed: [string, RegExp][] = [
 ];
 for (const [got, want] of pressed) if (!want.test(got)) throw new Error(`shortcut: ${got}, not ${want}`);
 if (!Object.values(DEFAULT_SHORTCUTS).every(isShortcut) || ["Shift+Ctrl+F9", "F9", "", "Ctrl+Shift+", null].some(isShortcut)) throw new Error("isShortcut");
+// On a Mac Command counts too, Option types characters, and a letter is the key's place: Y on a German keyboard is Z here.
+const macPress = (keyCode: number, held = "", code = "") => JSON.stringify(readPress({ keyCode, code, ctrlKey: held.includes("C"), shiftKey: held.includes("S"), altKey: held.includes("A"), metaKey: held.includes("W") }, true));
+for (const [got, want] of [
+  [macPress(120, "CS"), /"Ctrl\+Shift\+F9"/], [macPress(75, "CW"), /"Ctrl\+Super\+K"/], [macPress(75, "CA"), /"Ctrl\+Alt\+K"/], [macPress(89, "CS", "KeyZ"), /"Ctrl\+Shift\+Z"/], [macPress(93, "W"), /"held":"Super"/],
+  [macPress(120), /problem/], [macPress(67, "W"), /problem/], [macPress(75, "AS"), /problem/], [macPress(75, "C"), /problem/], [macPress(90, "SW"), /problem/],
+] as const) if (!want.test(got)) throw new Error(`Mac shortcut: ${got}, not ${want}`);
+if (!["Ctrl+Super+K", "Ctrl+Alt+K", "Alt+Shift+K"].every(isShortcut) || isShortcut("Super+K")) throw new Error("a settings file from the other system");
+if (showKeys("Ctrl+Alt+Shift+Super+F9", true) !== "⌃⌥⇧⌘F9" || showKeys("Ctrl+Shift+F9") !== "Ctrl+Shift+F9") throw new Error("showKeys");
 console.log("shortcuts ok");
 
 // Typed values: what a field shows can be typed back into it, and nonsense changes nothing.

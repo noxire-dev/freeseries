@@ -5,6 +5,7 @@
 import type { Band, Kind, Preset } from "./api";
 import { isBroadcast } from "./devices.ts";
 import { reservedName } from "./store.ts";
+import { MAC, OS } from "./platform.ts";
 import { OFF, spatialByName, spatialName } from "./spatial.ts";
 import type { Spatial } from "./spatial.ts";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, frequencies, peakDb, totalGainDb } from "./eqmath.ts";
@@ -60,8 +61,8 @@ export interface AgentHost {
   searchHeadphones(query: string): Promise<string[]>;
   /** Null removes the correction. False: no measurement by that name. */
   useCorrection(name: string | null): Promise<boolean>;
-  /** The microphone path. `cable`: VB-CABLE is installed, so there is one. */
-  mic(): Promise<{ cable: boolean; on: boolean; running: boolean; error: string | null; device: string | null; devices: string[]; strength: number; evenOut: number; eq: Preset }>;
+  /** The microphone path. `cable`: VB-CABLE is installed, so there is one. `cableName`: the microphone apps record from. */
+  mic(): Promise<{ cable: boolean; cableName: string; on: boolean; running: boolean; error: string | null; device: string | null; devices: string[]; strength: number; evenOut: number; eq: Preset }>;
   setMic(change: { strength?: number; evenOut?: number; eq?: Preset }): void;
   /** dBFS per log-spaced band of the voice as it leaves (noise removed, EQ applied). Null while the mic is off. */
   micSpectrum(bands: number): Promise<number[] | null>;
@@ -72,13 +73,14 @@ const KINDS: Record<string, Kind> = { peak: "peak", low_shelf: "lowShelf", high_
 const KIND_NAMES = Object.fromEntries(Object.entries(KINDS).map(([name, kind]) => [kind, name]));
 const MAX_BANDS = 20;
 const LISTEN_BANDS = 30; // about third-octave
+const NO_CABLE = MAC ? "no virtual cable (BlackHole or VB-Cable) is installed" : "VB-CABLE is not installed";
 
-const INSTRUCTIONS = `freeseries is a system-wide equalizer for Windows. Audio is split into channels (Game, and optionally Media and Chat); each channel has its own sound: a parametric EQ that runs after Windows spatial sound (Dolby Atmos, DTS). The output device carries a separate headphone correction (AutoEq measurements).
+const INSTRUCTIONS = `freeseries is a system-wide equalizer for ${OS}. Audio is split into channels (Game, and optionally Media and Chat); each channel has its own sound: a parametric EQ${MAC ? "" : " that runs after Windows spatial sound (Dolby Atmos, DTS)"}. The output device carries a separate headphone correction (AutoEq measurements).
 You cannot hear. Ask what the person listens on and what bothers them, call get_state first, and use listen while their game or music is playing to see where the energy actually is. If they name their headphones and no correction is set, offer search_headphones and use_headphone_correction before shaping the sound: a sound curve on uncorrected headphones is guesswork.
-Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it. Your own unsaved curve is not kept when you replace it, so save_preset the ones worth coming back to. To work out or store curves without the person hearing them, use preview_eq, get_preset and save_preset with bands: none of them touch the live sound. listen with a channel and stage shows that channel alone before or after its own EQ. To settle between two curves, use compare_presets: a blind, level-matched A/B the person runs, because louder nearly always sounds better. ear_test gives a rough response of the headset on this person's ears; read it before shaping a correction, and offer to open it if there is none. If they use more than one output (a headset and speakers), set_device_preset makes an output load its own preset whenever it starts playing. If a sound is meant for one game, save it as a preset and tie it to that game with set_app_preset: it loads when the game opens and the channel goes back when the game closes.
-Spatial sound (Dolby Atmos, DTS, Windows Sonic) is Windows' own, per channel, and comes before the channel's EQ. set_spatial_sound switches it; get_state lists what each channel can have. It is for surround in games and films on headphones: suggest Off for Chat and usually for music. It must be on in one place only, so if the output has it on as well, say so. FreeSeries can't change the settings inside Dolby Access or DTS Sound Unbound.
+Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it. Your own unsaved curve is not kept when you replace it, so save_preset the ones worth coming back to. To work out or store curves without the person hearing them, use preview_eq, get_preset and save_preset with bands: none of them touch the live sound. listen with a channel and stage shows that channel alone before or after its own EQ. To settle between two curves, use compare_presets: a blind, level-matched A/B the person runs, because louder nearly always sounds better. ear_test gives a rough response of the headset on this person's ears; read it before shaping a correction, and offer to open it if there is none. If they use more than one output (a headset and speakers), set_device_preset makes an output load its own preset whenever it starts playing. If a sound is meant for one game, save it as a preset and tie it to that game with set_app_preset: it loads when the game opens and the channel goes back when the game closes.${MAC ? "" : `
+Spatial sound (Dolby Atmos, DTS, Windows Sonic) is Windows' own, per channel, and comes before the channel's EQ. set_spatial_sound switches it; get_state lists what each channel can have. It is for surround in games and films on headphones: suggest Off for Chat and usually for music. It must be on in one place only, so if the output has it on as well, say so. FreeSeries can't change the settings inside Dolby Access or DTS Sound Unbound.`}
 set_channel_cleanup is for loudness and noise, which an EQ can't fix: even_out lifts what is quiet and turns down what is loud (footsteps under explosions, one friend louder than another), remove_noise takes fans and keys out of the other people on Chat. Start at 0.3 to 0.5; both cost some naturalness.
-The microphone is separate: a real mic, RNNoise noise removal (strength 0 to 1), even_out for an uneven voice, a mic EQ, then a virtual microphone ("FreeSeries Mic") that Discord and games record from. get_mic shows it; listen_mic measures the voice as it leaves, so ask the person to speak normally while you listen, and to stay silent for a second measurement if you want to see what noise removal leaves. For a voice, cut below 80 Hz, tame 200 to 400 Hz if it is boomy, and add 2 to 3 dB around 3 kHz for clarity; never boost above 8 kHz on a cheap mic, that is hiss.`;
+The microphone is separate: a real mic, RNNoise noise removal (strength 0 to 1), even_out for an uneven voice, a mic EQ, then a virtual microphone (${MAC ? "a virtual cable the person installed, like BlackHole 2ch" : '"FreeSeries Mic"'}) that Discord and games record from. get_mic shows it; listen_mic measures the voice as it leaves, so ask the person to speak normally while you listen, and to stay silent for a second measurement if you want to see what noise removal leaves. For a voice, cut below 80 Hz, tame 200 to 400 Hz if it is boomy, and add 2 to 3 dB around 3 kHz for clarity; never boost above 8 kHz on a cheap mic, that is hiss.`;
 
 const channelArg = { type: "string", description: 'Channel key or label from get_state, e.g. "main" or "Game".' };
 const bandsArg = {
@@ -99,7 +101,7 @@ export const TOOLS = [
   {
     name: "get_state",
     title: "Read the current setup",
-    description: "Channels with their sound (bands, preamp, loudest point), volume, even_out and remove_noise (0 to 1), spatial sound (Atmos, DTS, Sonic) and the spatial formats they can have; the output device, its headphone correction and its spatial sound; the connected headset and what FreeSeries set on it; the names of all presets.",
+    description: MAC ? "Channels with their sound (bands, preamp, loudest point), volume, even_out and remove_noise (0 to 1); the output device and its headphone correction; the connected headset and what FreeSeries set on it; the names of all presets." : "Channels with their sound (bands, preamp, loudest point), volume, even_out and remove_noise (0 to 1), spatial sound (Atmos, DTS, Sonic) and the spatial formats they can have; the output device, its headphone correction and its spatial sound; the connected headset and what FreeSeries set on it; the names of all presets.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -175,8 +177,8 @@ export const TOOLS = [
   {
     name: "set_app_preset",
     title: "Tie a preset to a game or app",
-    description: "Rule: while this app is open, the channel it plays into loads this preset; when it closes, the channel goes back to the sound it had before, unless the person picked something else meanwhile. If the app is open now, the preset loads now. With several such apps open on one channel, the one opened last wins. name null removes the preset from the rule and changes nothing anyone hears. spatial_sound does the same for spatial sound: leave it out to keep what the rule says. get_state lists the apps and their rules under apps.",
-    inputSchema: { type: "object", required: ["app", "name"], properties: { app: { type: "string", description: "An app name from get_state. An app shows up there once it is open and has made sound." }, name: { type: ["string", "null"], description: 'A preset from get_state, "Flat", or null for none.' }, spatial_sound: { type: ["string", "null"], description: 'A name from the channel\'s spatial_sound_choices, or null for none.' } } },
+    description: `Rule: while this app is open, the channel it plays into loads this preset; when it closes, the channel goes back to the sound it had before, unless the person picked something else meanwhile. If the app is open now, the preset loads now. With several such apps open on one channel, the one opened last wins. name null removes the preset from the rule and changes nothing anyone hears. ${MAC ? "" : "spatial_sound does the same for spatial sound: leave it out to keep what the rule says. "}get_state lists the apps and their rules under apps.`,
+    inputSchema: { type: "object", required: ["app", "name"], properties: { app: { type: "string", description: "An app name from get_state. An app shows up there once it is open and has made sound." }, name: { type: ["string", "null"], description: 'A preset from get_state, "Flat", or null for none.' }, ...(!MAC && { spatial_sound: { type: ["string", "null"], description: 'A name from the channel\'s spatial_sound_choices, or null for none.' } }) } },
   },
   {
     name: "set_spatial_sound",
@@ -211,7 +213,7 @@ export const TOOLS = [
   {
     name: "get_mic",
     title: "Read the microphone setup",
-    description: "Whether the virtual microphone exists (VB-CABLE) and runs, which microphone feeds it, the noise removal strength, even_out and the mic EQ.",
+    description: `Whether the virtual microphone exists (${MAC ? "a virtual cable like BlackHole" : "VB-CABLE"}) and runs, which microphone feeds it, the noise removal strength, even_out and the mic EQ.`,
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -234,7 +236,7 @@ export const TOOLS = [
       },
     },
   },
-];
+].filter((t) => !MAC || t.name !== "set_spatial_sound");
 
 class ToolError extends Error {}
 
@@ -349,15 +351,14 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
           volume_db: c.muted || c.volume <= 0 ? "muted" : tidy(round(40 * Math.log10(c.volume))),
           even_out: c.evenOut ?? 0,
           ...(c.key === "chat" && { remove_noise: c.noiseRemoval ?? 0 }),
-          spatial_sound: spatial(c.spatial?.format),
-          spatial_sound_choices: c.spatial ? [OFF, ...c.spatial.available].map(spatialName) : [],
+          ...(!MAC && { spatial_sound: spatial(c.spatial?.format), spatial_sound_choices: c.spatial ? [OFF, ...c.spatial.available].map(spatialName) : [] }),
         })),
-        output: state.output ? { device: state.output.name, headphone_correction: state.output.correction?.name ?? null, spatial_sound: spatial(state.output.spatial), presets: state.output.presets } : null,
+        output: state.output ? { device: state.output.name, headphone_correction: state.output.correction?.name ?? null, ...(!MAC && { spatial_sound: spatial(state.output.spatial) }), presets: state.output.presets } : null,
         headset: state.headset
           ? { model: state.headset.model, set_by_freeseries: state.headset.settings, own_eq: "unknown: FreeSeries can't read the headset's onboard EQ. Ask the person whether it is flat; with a correction on top it should be." }
           : null,
         presets: ["Flat", ...state.presets],
-        apps: state.apps.map(({ spatial: format, ...app }) => ({ ...app, spatial_sound: format && spatialName(format) })),
+        apps: state.apps.map(({ spatial: format, ...app }) => ({ ...app, ...(!MAC && { spatial_sound: format && spatialName(format) }) })),
         comparison: state.comparison && { ...state.comparison, note: "Blind: which preset is which is told when it ends." },
       };
     case "listen": {
@@ -374,9 +375,9 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
     }
     case "get_mic": {
       const mic = await host.mic();
-      if (!mic.cable) return { virtual_microphone: "not available: VB-CABLE is not installed. The Mic page explains how to get it." };
+      if (!mic.cable) return { virtual_microphone: `not available: ${NO_CABLE}. The Mic page explains how to get it.` };
       return {
-        virtual_microphone: !mic.on ? "off: switch it on in the Mic page" : mic.error ? `failing: ${mic.error}` : mic.running ? "running: apps record from FreeSeries Mic" : "starting",
+        virtual_microphone: !mic.on ? "off: switch it on in the Mic page" : mic.error ? `failing: ${mic.error}` : mic.running ? `running: apps record from ${mic.cableName}` : "starting",
         microphone: mic.device,
         microphones: mic.devices,
         noise_removal_strength: mic.strength,
@@ -394,7 +395,7 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
     }
     case "set_mic": {
       const mic = await host.mic();
-      if (!mic.cable) throw new ToolError("VB-CABLE is not installed, there is no mic path to set");
+      if (!mic.cable) throw new ToolError(`${NO_CABLE}, there is no mic path to set`);
       const change: { strength?: number; evenOut?: number; eq?: Preset } = {};
       const [strength, evenOut] = [amount("strength"), amount("even_out")];
       if (strength !== undefined) change.strength = strength;
@@ -462,7 +463,7 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
       if (!app) throw new ToolError(`no app "${args.app}". ${state.apps.length ? `There are: ${state.apps.map((a) => a.name).join(", ")}. ` : ""}An app shows up once it is open and has made sound while FreeSeries plays.`);
       const wanted = args.name === null ? null : text("name");
       if (wanted !== null && wanted !== "Flat" && !host.preset(wanted)) throw new ToolError(`no preset "${wanted}". There are: Flat, ${state.presets.join(", ")}`);
-      const format = args.spatial_sound === undefined ? undefined : args.spatial_sound === null ? null : formatFor(state.channels.find((c) => c.label === app.channel)?.spatial ?? null, text("spatial_sound"));
+      const format = MAC || args.spatial_sound === undefined ? undefined : args.spatial_sound === null ? null : formatFor(state.channels.find((c) => c.label === app.channel)?.spatial ?? null, text("spatial_sound"));
       host.setAppRule(app.name, { preset: wanted, spatial: format });
       const loads = [wanted, format === undefined ? app.spatial : format].map((what, i) => what && (i ? `spatial sound ${spatialName(what)}` : what)).filter(Boolean);
       return loads.length ? { rule: `${app.channel} loads ${loads.join(" and ")} while ${app.name} is open`, loaded_now: app.open } : { removed: `${app.name} no longer changes ${app.channel}` };

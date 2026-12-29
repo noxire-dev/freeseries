@@ -1,2 +1,4 @@
 #!/bin/sh
-exec pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/check.ps1"
+root="$(git rev-parse --show-toplevel)"
+[ "$(uname)" = Darwin ] && exec "$root/check.sh"
+exec pwsh -NoProfile -File "$root/check.ps1"

@@ -1,5 +1,6 @@
 // Global shortcuts: which keys can be one, and what a key press in Settings means. Written the way the Rust side reads
-// them ("Ctrl+Shift+F9"), which is also how they are shown.
+// them ("Ctrl+Shift+F9"), which is also how they are shown. A Mac shows its own signs, `showKeys`.
+import { MAC } from "./platform.ts";
 
 export type HotkeyAction = "next-sound" | "previous-sound" | "bypass";
 /** Null: that action has no shortcut. */
@@ -16,7 +17,7 @@ export const ACTIONS: { action: HotkeyAction; label: string; alone: string }[] =
 ];
 
 /** What a key event has that matters here. `keyCode` and not `code`: it is the key Windows registers, on any layout. */
-export type KeyPress = Pick<KeyboardEvent, "keyCode" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey">;
+export type KeyPress = Pick<KeyboardEvent, "keyCode" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey"> & { code?: string };
 
 const NAMED: Record<number, string> = { 33: "PageUp", 34: "PageDown", 35: "End", 36: "Home", 37: "Left", 38: "Up", 39: "Right", 40: "Down", 45: "Insert", 46: "Delete" };
 const MODIFIER_KEYS = [16, 17, 18, 91, 92];
@@ -28,12 +29,16 @@ const keyName = (code: number) =>
  * What was pressed: the keys to use, the modifiers held so far, or why it can't be a shortcut. A shortcut is taken from
  * every app on the PC, so nothing that types, copies or closes a window is let through.
  */
-export function readPress(e: KeyPress): { keys: string } | { held: string } | { problem: string } {
-  const held = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift"].filter(Boolean).join("+");
-  if (MODIFIER_KEYS.includes(e.keyCode)) return { held };
-  const name = keyName(e.keyCode);
-  if (!name || e.metaKey) return { problem: "That key can't be used" };
+export function readPress(e: KeyPress, mac = MAC): { keys: string } | { held: string } | { problem: string } {
+  const held = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", mac && e.metaKey && "Super"].filter(Boolean).join("+");
+  if (MODIFIER_KEYS.includes(e.keyCode) || (mac && e.keyCode === 93)) return { held }; // 93: the right Command key
+  // macOS registers the place of a key and not its letter. shortcut: on a layout that isn't QWERTY the letter shown is
+  // the one QWERTY has there, until the keyboard's own can be asked for.
+  const name = (mac && e.code?.match(/^(?:Key|Digit)(.)$/)?.[1]) || keyName(e.keyCode);
+  if (!name || (e.metaKey && !mac)) return { problem: "That key can't be used" };
   const functionKey = /^F\d/.test(name);
+  // Option types characters and Command belongs to the menus, so on a Mac anything but an F key needs Control and one more.
+  if (mac) return (functionKey ? held || Number(name.slice(1)) > 12 : e.ctrlKey && held !== "Ctrl") ? { keys: held ? `${held}+${name}` : name } : { problem: "Hold Control and Shift with it" };
   if (functionKey ? !held && Number(name.slice(1)) <= 12 : !held) return { problem: "Hold Ctrl+Shift with it" };
   if (held === "Alt" && name === "F4") return { problem: "Alt+F4 closes windows" };
   if (!functionKey && e.ctrlKey && e.altKey) return { problem: "Ctrl+Alt types characters" };
@@ -41,13 +46,19 @@ export function readPress(e: KeyPress): { keys: string } | { held: string } | { 
   return { keys: held ? `${held}+${name}` : name };
 }
 
-/** Keys as `readPress` writes them, for a settings file someone may have edited. */
+const SIGNS: Record<string, string> = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Super: "⌘" };
+/** Keys, or only the modifiers held, as people know them: "⌃⇧F9" on a Mac. */
+export const showKeys = (keys: string, mac = MAC): string => (mac ? keys.split("+").map((k) => SIGNS[k] ?? k).join("") : keys);
+
+/** Keys as `readPress` writes them on either system, for a settings file someone may have edited or brought from the other one. */
 export const isShortcut = (keys: unknown): boolean => {
   if (typeof keys !== "string") return false;
   const parts = keys.split("+");
   const name = parts.pop();
   const code = Array.from({ length: 136 }, (_, i) => i).find((i) => keyName(i) === name);
   if (code === undefined) return false;
-  const read = readPress({ keyCode: code, ctrlKey: parts.includes("Ctrl"), altKey: parts.includes("Alt"), shiftKey: parts.includes("Shift"), metaKey: false });
-  return "keys" in read && read.keys === keys;
+  return [false, true].some((mac) => {
+    const read = readPress({ keyCode: code, ctrlKey: parts.includes("Ctrl"), altKey: parts.includes("Alt"), shiftKey: parts.includes("Shift"), metaKey: parts.includes("Super") }, mac);
+    return "keys" in read && read.keys === keys;
+  });
 };

@@ -8,7 +8,7 @@
 #![allow(unsafe_op_in_unsafe_fn)] // whole functions are unsafe here, block by block would say nothing more
 
 use crate::engine::{AudioBackend, ChannelDsp, DeviceInfo, Dsp, Mix, Source};
-use crate::strip::{fit, Master, Strip};
+use crate::strip::{fit, ramp, Master, Strip};
 use crate::wasapi::{join_pro_audio, Playback, SETTLED_AFTER_MS};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -265,15 +265,6 @@ impl Drop for WindowsVolume {
         if let Some(callback) = &self.callback {
             let _ = unsafe { self.endpoint.UnregisterControlChangeNotify(callback) };
         }
-    }
-}
-
-/// Scales interleaved `samples`, moving from `from` to `to` across them so a change never clicks.
-pub(crate) fn ramp(samples: &mut [f32], frame: usize, from: f32, to: f32) {
-    let frames = (samples.len() / frame).max(1) as f32;
-    for (i, f) in samples.chunks_mut(frame).enumerate() {
-        let g = from + (to - from) * (i + 1) as f32 / frames;
-        f.iter_mut().for_each(|x| *x *= g);
     }
 }
 

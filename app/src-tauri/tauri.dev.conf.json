@@ -14,6 +14,7 @@
         "backgroundColor": "#1E1E1E",
         "visible": false,
         "dragDropEnabled": false,
+        "backgroundThrottling": "disabled",
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling --autoplay-policy=no-user-gesture-required"
       }
     ]
