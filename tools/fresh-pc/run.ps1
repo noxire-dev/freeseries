@@ -106,6 +106,8 @@ try {
     Copy-Item $New (Join-Path $feed 'setup.exe')
     @{ version = $Version; platforms = @{ 'windows-x86_64' = @{ signature = (Get-Content "$New.sig" -Raw); url = 'http://127.0.0.1:8123/setup.exe' } } } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $feed 'latest.json')
     $server = Start-Process python -ArgumentList '-m', 'http.server', '8123', '--bind', '127.0.0.1', '--directory', $feed -PassThru -WindowStyle Hidden
+    # On a slow machine the app's own look, 20 s after its start, came before the server was up.
+    Check "the new version is on offer" { try { (Invoke-WebRequest 'http://127.0.0.1:8123/latest.json' -TimeoutSec 2).StatusCode -eq 200 } catch { $false } }
     node "$PSScriptRoot/drive.mjs" update $Out $Version
     if ($LASTEXITCODE) { throw "the update failed" }
     Stop-Process -InputObject $server

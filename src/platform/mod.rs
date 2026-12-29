@@ -3,9 +3,10 @@
 //! channel), `mic`, `watch`, `idle_for`, `hid_path` and `wake`. A port is one more folder with these.
 
 #[cfg(target_os = "macos")]
-#[path = "macos/mod.rs"]
-mod system;
+mod macos;
+#[cfg(target_os = "macos")]
+pub use self::macos::*;
 #[cfg(windows)]
-#[path = "windows/mod.rs"]
-mod system;
-pub use system::*;
+mod windows;
+#[cfg(windows)]
+pub use self::windows::*;

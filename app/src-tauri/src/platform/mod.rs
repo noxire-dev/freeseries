@@ -2,9 +2,10 @@
 //! names, so `lib.rs` never asks. What the engine needs from the system is in the engine's own `platform`.
 
 #[cfg(target_os = "macos")]
-#[path = "macos/mod.rs"]
-mod system;
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::*;
 #[cfg(windows)]
-#[path = "windows/mod.rs"]
-mod system;
-pub(crate) use system::*;
+mod windows;
+#[cfg(windows)]
+pub(crate) use self::windows::*;
