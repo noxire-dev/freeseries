@@ -11,7 +11,7 @@
 
 - Less delay between a game and your ears: about 32 ms instead of 42, measured without spatial sound.
 - A hiccup while the sound starts no longer adds 10 to 30 ms for the next few minutes.
-- **Lowest delay** in Devices, off by default: FreeSeries takes the output for itself. Other apps can't play straight to it meanwhile.
+- **Lowest delay** in Devices, off by default: FreeSeries takes the output for itself. Other apps can't play straight to it meanwhile. It is experimental, tested in simulation and not yet on real headphones, so turn your volume down before the first try.
 - Very loud peaks are turned down without distortion.
 - With nothing playing and nobody at the PC for five minutes, the output stops, so it no longer keeps the PC awake. A microphone that is on still does.
 - A high-pass filter for the EQ.

@@ -649,6 +649,7 @@ unsafe fn rest(s: &mut Running, dsp: &Arc<Dsp>, stop: &AtomicBool, started: &Ins
     s.captures.iter().filter_map(|c| c.awake.as_ref()).for_each(|(silence, ..)| drop(silence.Start()));
     s.render.Reset().map_err(wrong)?;
     begin(&s.render, &s.writer, s.direct.is_some().then_some(s.out_size)).map_err(wrong)?;
+    s.playback.rested();
     log::info!("{why}: the output goes on after {} s", (last - before) / 1000);
     Ok(())
 }

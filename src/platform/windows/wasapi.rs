@@ -385,6 +385,11 @@ impl Playback {
         q.drain(..excess);
     }
 
+    /// The output was stopped for a while and starts anew, empty.
+    pub(crate) fn rested(&mut self) {
+        (self.in_hand, self.played, self.dry, self.seconds) = (0, 0, 0, 0);
+    }
+
     /// How many frames to write at this wake, `gap_ms` after the one before, into an output that still holds
     /// `padding` of the `size` it has room for.
     pub(crate) fn space(&mut self, now_ms: u64, gap_ms: f64, padding: usize, size: usize) -> usize {
@@ -745,6 +750,18 @@ mod tests {
         assert_eq!(second(1), 32);
         assert_eq!((0..59).map(|_| second(0)).last(), Some(32), "one while it runs has a minute");
         assert_eq!(second(0), 22);
+    }
+
+    #[test]
+    fn an_output_that_rested_is_opening_again() {
+        let mut p = Playback::new(1, 48_000, 1, 480, 10, 48 * 60);
+        (0..60).for_each(|_| p.steer(0));
+        (p.in_hand, p.dry) = (960, 1);
+        p.rested();
+        assert_eq!((p.in_hand, p.dry), (0, 0), "what it held is gone");
+        p.dry = 1;
+        p.steer(0);
+        assert_eq!(p.lead.depth / 48, 22, "its first second counts no more than after a start");
     }
 
     #[test]

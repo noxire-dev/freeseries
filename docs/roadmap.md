@@ -547,3 +547,5 @@ Sonar 1.109 in GG 126, the 0.4.1 release and master at f1e601b, on one PC with a
 - **Meters and spectrum** ask at most ten times a second while another window has the focus. What that saves was not measured.
 
 **Not tried:** the notification on Windows, the curves by ear.
+
+**The rest, seen on the owner's PC (2026-12-30):** two rests of 21 and 15 minutes in the log, and the sound came back both times. Each return was counted as a hiccup, 10 ms more for a minute. It now counts as a start (`Playback::rested`).
