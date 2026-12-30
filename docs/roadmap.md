@@ -490,3 +490,32 @@ One core, a tag for everyone (`v0.5.0`) and one per system (`windows-v0.5.1`, `m
 - All of it is in `presets.tsx`. Journeys `mixer-preset` and `preset-tools`.
 
 **Not tried on hardware:** a real sleep, and an app that Windows really refuses to move.
+
+## Measured against Sonar (2026-12-30)
+
+Sonar 1.109 in GG 126, the 0.4.1 release and master at f1e601b, on one PC with an Arctis Nova Pro Wireless. Medians, lowest to highest in brackets.
+
+| | Sonar | 0.4.1 | master |
+|---|---|---|---|
+| Added delay, Game, no spatial | 32 ms (26-43) | engine 42 (36-53) | engine 32 (20-55) |
+| Added delay, Game, spatial on | its own: 33 (23-36) | Atmos: engine 56 (52-60), app 64 (59-68) | Atmos: engine 43 (32-57) |
+| Added delay, Media, no spatial | 36 (32-42) | engine 43 (38-50) | engine 23 (18-33) |
+| Mic, noise removal on | 158 (146-159) | engine 127 (120-143) | engine 132 (124-137) |
+| CPU in silence, % of one core | 1.1 | app 7.2, 9.3 with Atmos | not measured |
+| CPU with sound on Game | 4.6 | app 6.0, 8.1 with Atmos | not measured |
+| Private memory | 678 MB, all of GG | 90 MB | not measured |
+
+**How.** Noise into each device, recorded on the headset's loopback, minus the same noise straight into the headset. The start is the moment Windows takes a sample from the test program, so no driver's clock is trusted. A microphone in the air agreed within about 1 ms on average. `latency.rs` in `render` mode trusts the virtual device's clock: it gave 34 ms where this gives 42, and 59 for Sonar where this gives 32. **Don't compare two products with it.** The 35 ms the README had came from it. CPU includes the Windows audio service. FreeSeries had its mic running and Sonar didn't, which leans against FreeSeries. GG could not be stopped, so it ran throughout.
+
+**Where Sonar is ahead**
+- Game delay with spatial sound: its own costs nothing measurable, Atmos costs us 11 to 14 ms.
+- Steadiness: our delay lands up to 30 ms apart from one start to the next.
+- CPU in silence. FreeSeries keeps playing when nothing does.
+- Peaks 6 dB over full scale: our limiter distorts at -37 dB, Sonar's at -50 dB.
+- Noise removal on what others say adds about 17 ms here and nothing measurable there.
+
+**Where FreeSeries is ahead:** the mic, Media on master, memory, disk, and a flat setting that is bit-exact (Sonar resamples, which nobody hears).
+
+**No winner:** drift (Sonar had no skips of its own in 80 minutes, so the suspicion from reading it was wrong; master none in 10) and dropouts (too few to call).
+
+**Open:** the 0.4.1 app reads 8 ms more than its engine, cause unknown. The app built from master was not measured.

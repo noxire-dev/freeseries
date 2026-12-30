@@ -128,9 +128,16 @@ games and apps → "FreeSeries" virtual device (Atmos / DTS on, if you use it)
 real mic → RNNoise → evening out → EQ → VB-CABLE → "FreeSeries Mic" in Discord
 ```
 
-The virtual device is FxSound's Microsoft-signed driver, unmodified, so there is no test-signing and no driver of our own. The engine is a user-mode Rust process; the window is Tauri and React, and closing it leaves the audio running in the tray. While audio runs FreeSeries is the Windows default output, and it hands the default back when it stops, quits or crashes. Your headphones then play at the level you had in FreeSeries, not at their own volume in Windows, which they get back at the next start.
+The virtual device is FxSound's Microsoft-signed driver, unmodified, so there is no test-signing and no driver of our own. The engine is a user-mode Rust process; the window is Tauri and React, and closing it leaves the audio running in the tray. Pressing Start makes FreeSeries the Windows default output, and it hands the default back when it stops, quits or crashes. If another program took the default in the meantime, FreeSeries says so and leaves it there, because it can be your choice. Your headphones then play at the level you had in FreeSeries, not at their own volume in Windows, which they get back at the next start.
 
-Added latency, measured with `examples/latency.rs` in `render` mode: about 35 ms on every route, headset or monitor, on either backend. That mode's reference is the noise itself rather than a loopback, which flatters some routes by about 25 ms. Roughly 25 ms of the 35 is structural: a second pass through shared-mode WASAPI at its 10 ms period, plus the virtual device's own tap. The rest is what FreeSeries keeps in hand against late packets. That number is from September 2026. The playback side has been shortened since, by about 12 ms in a simulation, and not measured on real outputs again. Opening the output in exclusive mode takes about 31 ms off; that is measured and not shipped, because it locks every other app out of the device. The mic path is about 115 ms, most of it in VB-CABLE.
+Added latency on an Arctis Nova Pro Wireless, measured on 30 December 2026 with noise through the device and checked with a microphone:
+
+| | spatial sound off | Atmos on |
+|---|---|---|
+| 0.4.1 | about 42 ms | about 56 ms |
+| the source on master | about 32 ms | about 43 ms |
+
+These are medians of the engine alone, and it lands up to 30 ms apart from one start to the next. The whole 0.4.1 app, with an EQ, the mic and Atmos on, measured 64 ms. A large part is structural: a second pass through shared-mode WASAPI at its 10 ms period, plus the virtual device's own tap. The rest is what FreeSeries keeps in hand against late packets. Opening the output in exclusive mode takes about 31 ms off; that is measured and not shipped, because it locks every other app out of the device. The mic path is about 130 ms, most of it in VB-CABLE.
 
 ## Install
 
