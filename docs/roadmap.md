@@ -477,10 +477,16 @@ One core, a tag for everyone (`v0.5.0`) and one per system (`windows-v0.5.1`, `m
 
 ## Coming from Sonar (2026-12-30)
 
-- **Import.** "Import from SteelSeries Sonar" in the preset menu lists the user's own presets and the built-in ones they changed, ticked, with what each one loses. `sonar.rs` copies `C:/ProgramData/SteelSeries/GG/apps/sonar/db/database.db` to a temporary folder and reads the copy with Windows' own `winsqlite3.dll`; `sonar.ts` turns a row into a preset. Nothing is written on Sonar's side and nothing goes online. Untouched built-in presets are SteelSeries' work and aren't offered; they are told apart by value, because Sonar writes many of them anew with other spacing and `1` for `1.0`.
+- **Import.** "From Sonar", in "Import or copy" on the channel's page, lists the user's own presets and the built-in ones they changed, ticked, with what each one loses. `sonar.rs` copies `C:/ProgramData/SteelSeries/GG/apps/sonar/db/database.db` to a temporary folder and reads the copy with Windows' own `winsqlite3.dll`; `sonar.ts` turns a row into a preset. Nothing is written on Sonar's side and nothing goes online. Untouched built-in presets are SteelSeries' work and aren't offered; they are told apart by value, because Sonar writes many of them anew with other spacing and `1` for `1.0`.
 - **It sounds the same by calculation.** Sonar's filters use the same formulas as `eq.rs`, Q included. Its bass, voice and treble sliders are peaks at 80, 2000 and 8000 Hz with Q 2.02, 2.84 and 1.66, narrower than its editor draws them. Its Game device can run at 96 kHz, where strong bands above 8 kHz differ by 1 to 2.6 dB. Nobody has compared the two by ear.
 - **High pass** is a fourth band type: engine, graph, table, agent, Equalizer APO text (`HP`, `HPQ`). It has no gain. A settings file with one in it is version 2, so an older FreeSeries asks for an update instead of calling the file damaged.
 - **An app Windows won't move** is marked in the Mixer after three rounds of 5 s, with what to do in the line under the strips. Before, FreeSeries kept trying and said nothing. An app that its own setting sends into another channel is explained in the same line; the text in the list was cut off on a small window.
 - **Waking from sleep** makes the engine look at the outputs at once, not up to 2 s later.
+
+**The preset menu, split up (same day).** The owner found it confusing: a click in the Mixer that should change a preset opened a list of everything there is to do with presets.
+
+- In the Mixer the menu picks a preset and nothing else. One button in it leads to the channel's page.
+- On the channel's page the menu also saves, deletes and hides. What was folded under it is three buttons at the foot of the page, each with a panel of its own: "Auto-load" (apps and the output; the button says what is set), "Compare blind", "Import or copy" (files, text, Sonar).
+- All of it is in `presets.tsx`. Journeys `mixer-preset` and `preset-tools`.
 
 **Not tried on hardware:** a real sleep, and an app that Windows really refuses to move.

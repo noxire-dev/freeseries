@@ -63,6 +63,7 @@ const see = async (expr, what) => {
 };
 
 const shot = async (name, clip) => {
+  if (failed) return; // never over a good picture
   await wait(500);
   const { result } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false, ...(clip && { clip: { x: 0, y: 0, scale: 1, ...clip } }) });
   writeFileSync(join(out, name + ".png"), Buffer.from(result.data, "base64"));
@@ -134,7 +135,8 @@ await evalJs("document.activeElement?.blur()"); // no focus ring
 await shot("presets");
 
 // 4. Blind A/B. The form starts with the preset in use against another one.
-await evalJs(`[...document.querySelectorAll('details.fold')].find(e => e.textContent.includes('Compare two presets blind')).open = true`);
+await evalJs(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))`);
+await evalJs(`[...document.querySelectorAll('button.tool')].find(e => e.textContent.includes('Compare blind')).click()`);
 await wait(200);
 await click("form.compare-form button", "Start");
 await shot("blind");

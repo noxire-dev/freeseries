@@ -712,10 +712,10 @@ export async function tauriSonar(): Promise<SonarApi> {
   return { presets: () => invoke("sonar_presets") };
 }
 
-/** `?sonar=none`: never installed. `?sonar=empty`: nothing of one's own in it. `?sonar=locked`: the first try fails. */
+/** `?sonar=none`: never installed. `?sonar=empty`: nothing of one's own in it. `?sonar=locked`: it fails until asked again. */
 export function mockSonar(): SonarApi {
   const wanted = new URLSearchParams(location.search).get("sonar");
-  let tries = 0;
+  let failedAt: number | undefined; // by time: in development React asks twice at once
   const filter = (type: string, frequency: number, gain: number, qFactor = 1) => ({ enabled: true, type, frequency, gain, qFactor });
   const row = (name: string, channel: number, filters: object[], more: object = {}, active = false): SonarRow => ({
     name, channel, active,
@@ -724,7 +724,7 @@ export function mockSonar(): SonarApi {
   return {
     presets: async () => {
       await wait(400);
-      if (wanted === "locked" && !tries++) throw "database is locked";
+      if (wanted === "locked" && performance.now() - (failedAt ??= performance.now()) < 200) throw "database is locked";
       if (wanted === "none") return null;
       if (wanted === "empty") return [];
       return [

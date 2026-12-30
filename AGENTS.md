@@ -9,7 +9,7 @@ A free Sonar alternative for Windows: parametric EQ that sits after the user's o
 | `src/` | The audio engine crate. EQ, mixing, routing, mic, headset protocol. `cargo run` is a CLI for it. |
 | `src/platform/`, `app/src-tauri/src/platform/`, `app/src/platform/` | What each system does its own way: sound, the shell, the interface's words. See [Core and platforms](#core-and-platforms). |
 | `app/src-tauri/` | The Tauri 2 shell: commands, setup, autostart, the MCP server, handing the Windows default back. |
-| `app/src/` | The React UI. `App.tsx` holds the state, `views.tsx` the pages, `Flyout.tsx` the panel over the tray icon, `backup.ts` the settings file, `api.ts` the Tauri and mock backends. |
+| `app/src/` | The React UI. `App.tsx` holds the state, `views.tsx` the pages, `presets.tsx` the preset menu and what is under the EQ, `Flyout.tsx` the panel over the tray icon, `backup.ts` the settings file, `api.ts` the Tauri and mock backends. |
 | `examples/` | Hardware probes and measurement tools (`latency.rs`, `soak.rs`, `wakes.rs`, `miclatency.rs`). `dspbench.rs` (cost of the sound maths) and `feedsim.rs` (playback delay under load) open no device. |
 | `tools/` | PowerShell for load and stall tests, `readme-shots.mjs` for the README screenshots, `release.mjs` for versions and who gets a release, `fresh-pc/` for the install test in CI. |
 | `site/` | The landing page for `freeseries.mirako.computer`: plain HTML, CSS and one script, no build. Look at it with `python -m http.server 5210 -d site`. Its claims come from the README, so change both. Deploying is public: ask the owner first. |

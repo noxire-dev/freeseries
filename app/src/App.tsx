@@ -19,7 +19,8 @@ import { spaced, watch } from "./pace";
 import { OS, SYSTEM } from "./platform/index";
 import { OFF, spatialError, spatialName } from "./spatial";
 import type { Spatial } from "./spatial";
-import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, PresetPicker, Settings, Setup, channelColor } from "./views";
+import { BlindTest, Devices, EarTest, Equalizer, Log, Mic, Mixer, Plugins, Settings, Setup, channelColor } from "./views";
+import { PresetPicker, PresetTools } from "./presets";
 
 /** "channel" is the EQ page of the channel in `editingKey`: its sound, its presets, its switches. */
 type View = "mixer" | "channel" | "devices" | "ear" | "mic" | "plugins" | "settings" | "log" | "setup";
@@ -910,40 +911,39 @@ export default function App(p: {
     setOpenCorrection(editing?.id);
     setView("devices");
   };
-  /** The preset menu of a channel: the same one on its page and, as `strip`, in the Mixer. */
+  /** The presets, and the way back from the last change to them. */
+  const shelf = (key: string) => ({
+    builtin: BUILTIN,
+    hideBuiltin,
+    library,
+    current: (mixer[key] ?? DEFAULT_CHANNEL).presetName,
+    lost,
+    onLost: (back: boolean) => {
+      if (back) lost?.restore();
+      setLost(null);
+    },
+  });
+  /** The preset menu of a channel: on its page, and as `strip` the short one in the Mixer. */
   const presetPicker = (channel: { key: string; label: string }, strip = false) => {
     const { key } = channel;
     const sound = mixer[key] ?? DEFAULT_CHANNEL;
     return (
       <PresetPicker
+        {...shelf(key)}
         label={channel.label}
-        strip={strip}
+        onEdit={
+          strip
+            ? () => {
+                setPickerOpen(null);
+                openChannel(key);
+              }
+            : undefined
+        }
         open={pickerOpen === key}
         onOpen={(open) => setPickerOpen(open ? key : null)}
-        builtin={BUILTIN}
-        hideBuiltin={hideBuiltin}
         onHideBuiltin={setHideBuiltin}
-        library={library}
-        current={sound.presetName}
-        sound={sound.preset}
         onLoad={(named) => loadPreset(key, named)}
         onFlat={() => loadPreset(key, { name: "Flat", preset: FLAT })}
-        onImport={async (name, text) => {
-          const { preset, skipped } = await engine.parsePreset(text);
-          if (!preset.bands.length && !preset.preampDb) throw new Error(skipped.length ? `FreeSeries has none of the filters in that file (${[...new Set(skipped)].join(", ")}).` : "There is no EQ in that file.");
-          const named = { name: freeName(now.current.settings.library, name), preset };
-          loadPreset(key, named);
-          setLibrary((old) => [...old, named]); // a file someone went to get is theirs to keep
-          return skipped;
-        }}
-        sonar={p.sonar}
-        onAdd={(found) => {
-          let next = library;
-          for (const { name, preset } of found) next = [...next, { name: freeName(next, name), preset }];
-          const added = next.slice(library.length);
-          setLibrary(next);
-          setLost({ text: `Added ${added.length === 1 ? `“${added[0].name}”` : `${added.length} presets`} from Sonar.`, restore: () => setLibrary((now) => now.filter((n) => !added.includes(n))) });
-        }}
         onSave={(name) => {
           const old = library.find((n) => n.name === name);
           // Saving an edit under its own name is what was asked for; only another sound's name takes something away.
@@ -979,10 +979,33 @@ export default function App(p: {
             },
           });
         }}
-        lost={lost}
-        onLost={(back) => {
-          if (back) lost?.restore();
-          setLost(null);
+      />
+    );
+  };
+  /** What there is to do with presets besides picking one: at the foot of the channel's page. */
+  const presetTools = (channel: { key: string; label: string }) => {
+    const { key } = channel;
+    return (
+      <PresetTools
+        key={key}
+        {...shelf(key)}
+        label={channel.label}
+        sound={(mixer[key] ?? DEFAULT_CHANNEL).preset}
+        onImport={async (name, text) => {
+          const { preset, skipped } = await engine.parsePreset(text);
+          if (!preset.bands.length && !preset.preampDb) throw new Error(skipped.length ? `FreeSeries has none of the filters in that file (${[...new Set(skipped)].join(", ")}).` : "There is no EQ in that file.");
+          const named = { name: freeName(now.current.settings.library, name), preset };
+          loadPreset(key, named);
+          setLibrary((old) => [...old, named]); // a file someone went to get is theirs to keep
+          return skipped;
+        }}
+        sonar={p.sonar}
+        onAdd={(found) => {
+          let next = library;
+          for (const { name, preset } of found) next = [...next, { name: freeName(next, name), preset }];
+          const added = next.slice(library.length);
+          setLibrary(next);
+          setLost({ text: `Added ${added.length === 1 ? `“${added[0].name}”` : `${added.length} presets`} from Sonar.`, restore: () => setLibrary((now) => now.filter((n) => !added.includes(n))) });
         }}
         onDevices={toDevices}
         device={activeId ? { name: nameOf(activeId), rule: outputs.find((o) => o.id === activeId)?.presets?.[key] ?? null } : null}
@@ -1191,6 +1214,7 @@ export default function App(p: {
               onEqOn={() => setBypass(false)}
               evenOut={{ value: sound.evenOut ?? 0, onChange: (evenOut) => setChannel(editingChannel.key, { evenOut }) }}
               noise={editingChannel.key === "chat" ? { value: sound.noiseRemoval ?? 0, onChange: (noiseRemoval) => setChannel("chat", { noiseRemoval }), rate: editingChannel.device.sampleRate } : undefined}
+              tools={presetTools(editingChannel)}
             />
           ) : (
             <div className="page">

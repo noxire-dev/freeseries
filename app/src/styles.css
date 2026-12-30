@@ -1139,8 +1139,34 @@ select.cell {
   display: none;
 }
 
+/* The hint on the left gives way; the buttons keep their place whether there are bands or not. */
+.eq-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 20px;
+  min-height: 32px;
+  margin-top: 12px;
+}
+
+.eq-tools {
+  flex: none;
+  display: flex;
+  gap: 8px;
+}
+
+.tool small {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--dim);
+}
+
 .eq-help {
-  margin-top: 10px;
+  flex: 1;
+  margin-right: auto; /* its width ends at 62ch: what is left over goes between it and the buttons */
   font-size: 12px;
   color: var(--faint);
 }
@@ -1155,6 +1181,15 @@ select.cell {
 /* On the window, not in the strip: a strip is narrower than the menu and cuts off what hangs out of it. */
 .picker-anchor.is-strip .popover {
   position: fixed;
+  width: 300px;
+}
+
+.picker-anchor.is-above .popover {
+  top: auto;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: auto;
+  max-height: calc(100vh - 80px);
 }
 
 .preset-trigger {
@@ -1193,8 +1228,33 @@ select.cell {
   font-weight: 400;
 }
 
+.popover:focus {
+  outline: none; /* the panel itself has the keyboard only until the first Tab */
+}
+
 .popover h3 {
   margin: 4px 0 -2px;
+}
+
+.popover h3:not(.cap) {
+  font-size: 13px;
+}
+
+.popover .hint + h3 {
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-2);
+}
+
+/* Stays in sight under a long list. */
+.popover-foot {
+  position: sticky;
+  bottom: -14px;
+  display: grid;
+  margin: 0 -14px -14px;
+  padding: 10px 14px 14px;
+  border-top: 1px solid var(--line-2);
+  background: #1a1b1e;
 }
 
 /* One left edge: a row's highlight reaches past it, its text stays on it. */
@@ -1265,52 +1325,6 @@ select.cell {
 
 .popover-head .link {
   font-size: 12px;
-}
-
-.folds {
-  margin-bottom: -8px;
-}
-
-.fold {
-  border-top: 1px solid var(--line-2);
-}
-
-.fold summary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 38px;
-  list-style: none;
-  font-weight: 500;
-}
-
-.fold summary > span {
-  flex: 1;
-}
-
-.fold summary small {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--dim);
-}
-
-.fold summary:hover .chevron {
-  stroke: var(--ink);
-}
-
-.fold[open] .chevron {
-  rotate: 180deg;
-}
-
-.fold-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  padding: 2px 0 14px;
 }
 
 .compare-form {
@@ -1539,8 +1553,10 @@ select.cell {
 
 /* The presets found in Sonar: a tick, the name, where it is from, and under it what it loses. */
 .sonar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
   min-height: 34px; /* the first line has its place before the answer comes */
-  padding: 0;
 }
 
 .sonar-list {

@@ -205,7 +205,7 @@ A hue appears on: the 10px swatch beside the channel's name (rail, toolbar title
 - **Ground** (#111214): the work area behind the panels.
 - **Rail** (#0d0e10): the sidebar, one step below Ground.
 - **Surface** (#17181b): panels: settings groups, the graph, the band table, mixer strips, the crossfade, the mic level, the setup steps. Also the hover fill for rail entries.
-- **Popover** (#1a1b1e): the preset popover only.
+- **Popover** (#1a1b1e): the preset popovers only.
 - **Raise** (#1f2125): button and select fill, app rows, the current rail entry, readout, hover fill for quiet buttons, icon buttons and preset rows. Hovered buttons and app rows go one step lighter (#272a2f).
 - **Well** (#0c0d0f): inside fields: text inputs, band cells, the segmented control's tray, the mixer EQ thumbnail, meter and fader tracks.
 - **Line** (#26282c): panel borders, row dividers inside panels, rail edge, toolbar base, band-cell border.
@@ -246,7 +246,7 @@ A fixed window frame: a 208px rail on the left (Rail tone, 1px Line on its right
 
 The rail, top to bottom: the wordmark (14px/650) with an amber "dev" tag when applicable, and one 18x5px rounded colour code per set-up channel; Mixer (home). Pages without a hue (Mixer, Devices, Plugins, Settings) carry a 16px line icon in currentColor where the swatch would be, so every row starts with a mark; one entry per channel with its swatch and current preset name right-aligned in Faint; Mic with its swatch and the microphone in use, or off; a 1px rule; Devices and Plugins. Settings sits at the rail bottom. Under a top hairline, the Playing-on status block: a label with an 8px round status dot, then the output name in 13px/500.
 
-Presets are not a page. They live in the channel page's toolbar preset picker; each Mixer strip's preset button opens the same picker in place, floating over the strips and clamped to the window. Under it sits the channel's spatial sound, a 28px select without fill, Dim while off and Ink while on; the output strip shows its own in the same place as text, and in amber when both have it on.
+Presets are not a page. They live in the channel page's toolbar preset picker; each Mixer strip's preset button opens a short one in place, floating over the strips and clamped to the window. Under it sits the channel's spatial sound, a 28px select without fill, Dim while off and Ink while on; the output strip shows its own in the same place as text, and in amber when both have it on.
 
 The work area: pages pad 24px 28px 40px and cap content at 720px; the channel EQ, Mic top section and wide pages cap at 1040px. The channel page is the graph panel filling the height, then the band-table panel. The Mixer is one panel per channel (170px or wider, 16px padding, 12px gaps) plus a 200px Output panel, with the Game/Media crossfade panel beneath; the panels share the whole window, width and height. From 1700px wide everything in them is a step larger (18px names, 40px app rows, 28px level, a curve up to 200px tall), the app list sits beside the fader instead of above it, and the Output is 280px. The Mic page puts its settings panel and the outgoing-level panel side by side (3fr / 2fr), its EQ below. Settings rows are 50px min with 16px gaps inside a panel padded 0 16px; table rows 38px.
 
@@ -254,7 +254,7 @@ Spacing rhythm is 4/8/12/16/20/28px, with 2, 10 and 14px used inside dense compo
 
 ## Elevation & Depth
 
-Tonal, with one shadow. Depth is four steps of tone (Rail, Ground, Surface, Raise) plus a 1px Line border on every panel. The preset popover is the only floating surface and the only thing with a drop shadow.
+Tonal, with one shadow. Depth is four steps of tone (Rail, Ground, Surface, Raise) plus a 1px Line border on every panel. The preset popovers are the only floating surfaces and the only thing with a drop shadow.
 
 ### Shadow Vocabulary
 - **Popover** (`box-shadow: 0 12px 32px rgb(0 0 0 / 0.55)`): the preset popover.
@@ -296,7 +296,7 @@ Surface fill, 1px Line border, 10px radius. Settings groups pad 0 16px with Line
 Rail entries are 34px, inset 10px from the rail edges with 12px padding and a 6px radius, Dim text, 2px apart. Hover: Ink text on Surface. Current: Ink text on Raise. Channel entries carry their 10px swatch and the current preset name in 11px Faint, truncated.
 
 ### Preset picker
-The trigger is a default button reading "Preset" (12px Faint) then the preset name and a chevron. It opens a 380px popover (Popover fill, Line 2 border, 10px radius, 14px padding, the soft shadow): Flat, then the groups "Yours" and "Built in" (with a Hide / Show link), 34px rounded rows with the band count right-aligned, Raise on hover, the current row filled Line 2 with weight 600; the name field with Save closes "Yours". What is needed rarely sits below in 38px folds with a chevron, one open at a time: When an app opens, On this device, Compare two presets blind, Import or copy. A fold says in Dim what is set in it ("1 app"). The Mixer strips use the same trigger at full strip width.
+The trigger is a default button reading "Preset" (12px Faint) then the preset name and a chevron. It opens a 380px popover (Popover fill, Line 2 border, 10px radius, 14px padding, the soft shadow): Flat, then the groups "Yours" and "Built in" (with a Hide / Show link), 34px rounded rows with the band count right-aligned, Raise on hover, the current row filled Line 2 with weight 600; the name field with Save closes "Yours". What a preset can do besides being picked sits at the foot of the page as three buttons, each with a popover of the same make that opens upwards: Auto-load (its button says in Dim what is set, "1 app"), Compare blind, Import or copy. The Mixer strips use the same trigger at full strip width. Their popover is 300px and only picks: no save, delete or hide, and one button at its foot, "Edit the Game EQ".
 
 ### Notice
 Something to act on: an amber-tinted box (0.07 amber fill, 0.3 amber border, 8px radius, 10px 14px padding) with pale amber text and an optional link. No icon.

@@ -20,6 +20,7 @@ Load a preset into a channel, and switch the EQ off for every channel.
 
 Preconditions: audio started (the journeys do this first).
 
+- `journeys preset-tools`: from the Mixer's short menu to the channel's page, and the three buttons under the EQ.
 - `journeys preset`: opens the channel, the Preset menu, picks Footsteps, reloads.
 - `journeys eq-off`: `EQ off`, expects "Playing, EQ off" and the channel's "EQ off", then back on.
 
