@@ -41,10 +41,14 @@ $Result = Plain $Result
 # The main device comes first: until it is named, nothing else may take its place.
 $Names = @($Names[0], "FreeSeries $Channel") + @($Names | Select-Object -Skip 1 | Where-Object { $_ -ne "FreeSeries $Channel" })
 $log = New-Object System.Collections.Generic.List[string]
-function Say([string]$line) { $log.Add($line); Write-Host $line } # not Write-Output: inside a function that would be its answer
+# First line is what the app reads; the rest is detail for the log. Written as it goes: one that dies says how far it came.
+function Report([string]$status) { Set-Content -LiteralPath $Result -Value (@($status) + $log) -Encoding UTF8 }
+function Say([string]$line) { # not Write-Output: inside a function that would be its answer
+    $log.Add($line); Write-Host $line
+    Report "FAILED: Setup stopped halfway. Restart Windows, then try again."
+}
 function Finish([string]$status) {
-    # First line is what the app reads; the rest is detail for the log.
-    Set-Content -LiteralPath $Result -Value (@($status) + $log) -Encoding UTF8
+    Report $status
     if ($status -eq 'OK') { exit 0 } else { exit 1 }
 }
 
@@ -77,6 +81,7 @@ function Install-Cable {
     finally { Remove-Item -LiteralPath $at -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+Say "started"
 try {
     foreach ($f in 'fxvad.sys', 'fxvadntamd64.cat') {
         $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $Pkg $f)

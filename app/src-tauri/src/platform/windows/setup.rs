@@ -94,7 +94,10 @@ impl ScriptSetup {
         }
 
         // The script reports through the file: the elevated run is a different process tree.
-        let report = std::fs::read_to_string(&result).map_err(|_| "Setup didn't finish, and left no report. Nothing may have been changed.".to_string())?;
+        let report = std::fs::read_to_string(&result).map_err(|e| {
+            log::warn!("setup: ended with {status} and no report: {e}");
+            "Setup didn't finish, and left no report. Nothing may have been changed.".to_string()
+        })?;
         let _ = std::fs::remove_file(&result);
         let mut lines = report.trim_start_matches('\u{feff}').lines().map(str::to_string);
         let verdict = lines.next().unwrap_or_default();
@@ -104,7 +107,10 @@ impl ScriptSetup {
         }
         match verdict.strip_prefix("FAILED: ") {
             None if verdict == "OK" => Ok(detail),
-            Some(reason) => Err(reason.to_string()),
+            Some(reason) => {
+                log::warn!("setup: ended with {status}: {reason}");
+                Err(reason.to_string())
+            }
             None => Err(format!("Setup reported something unexpected: {verdict}")),
         }
     }
@@ -215,6 +221,7 @@ function Get-PnpDevice { if ($script:cableThere) { [pscustomobject]@{ HardwareID
 class RootDev {
     static [bool] Install([string]$inf, [string]$id) {
         Add-Content -LiteralPath "$PSScriptRoot\installs.txt" 'one'
+        if ('@ARRIVES@' -eq 'dies') { [Environment]::Exit(3) }
         if ('@ARRIVES@') { [Endpoint]::All += '@ARRIVES@' }
         return $false
     }
@@ -337,6 +344,12 @@ class Endpoint {
         assert!(outcome.unwrap_err().contains("after a restart"));
         assert_eq!(installs, 0);
         assert!(setup_with_cable("alone-ok", "", "", "", "", &["-CableOnly"]).0.is_ok());
+    }
+
+    #[test]
+    fn a_setup_that_dies_halfway_says_so() {
+        let error = setup_on("dies", "", "dies", "", &[]).0.unwrap_err();
+        assert!(error.contains("stopped halfway"), "{error}");
     }
 
     #[test]

@@ -1875,7 +1875,8 @@ select.cell {
 }
 
 .step .notice,
-.steps + .notice {
+.steps + .notice,
+.group + .notice {
   margin-top: 12px;
 }
 
