@@ -206,21 +206,22 @@ mod tests {
     /// is a package that isn't VB-Audio's. Also returns how its installer was called.
     fn setup_with_cable(pc: &str, devices: &str, arrives: &str, pnp: &str, cable: &str, extra: &[&str]) -> (Result<Vec<String>, String>, usize, String, String) {
         const FAKES: &str = r#"
-$env:ProgramFiles = $PSScriptRoot # nobody's FxSound
+$env:FAKE_PC = $PSScriptRoot.Replace('\\?\', '')
+$env:ProgramFiles = $env:FAKE_PC # nobody's FxSound
 function Checkpoint-Computer { }
 function Start-Sleep { }
 $script:cableThere = '@CABLE@' -eq 'there'
 function Start-Process {
     param($FilePath, $ArgumentList, [switch]$PassThru)
     if (-not (Test-Path -LiteralPath $FilePath)) { throw 'not unpacked' }
-    Add-Content -LiteralPath "$PSScriptRoot\cable.txt" "$ArgumentList"
+    Add-Content -LiteralPath "$env:FAKE_PC\cable.txt" "$ArgumentList"
     if ('@CABLE@' -eq '') { [Endpoint]::Cable = $true }
     return [pscustomobject]@{} | Add-Member -PassThru ScriptMethod WaitForExit { $true }
 }
 function Get-PnpDevice { if ($script:cableThere) { [pscustomobject]@{ HardwareID = @('VBAudioVACWDM'); InstanceId = 'ROOT\MEDIA\0009'; Status = 'OK'; Problem = 'CM_PROB_NONE' } }; if ('@PNP@') { [pscustomobject]@{ HardwareID = @('Root\FXVAD'); InstanceId = 'ROOT\MEDIA\0001'; Status = $(if ('@PNP@' -eq 'CM_PROB_NONE') { 'OK' } else { 'Error' }); Problem = '@PNP@' } } }
 class RootDev {
     static [bool] Install([string]$inf, [string]$id) {
-        Add-Content -LiteralPath "$PSScriptRoot\installs.txt" 'one'
+        Add-Content -LiteralPath "$env:FAKE_PC\installs.txt" 'one'
         if ('@ARRIVES@' -eq 'dies') { [Environment]::Exit(3) }
         if ('@ARRIVES@') { [Endpoint]::All += '@ARRIVES@' }
         return $false
@@ -244,7 +245,7 @@ class Endpoint {
             }
             $done += $name
         }
-        Set-Content -LiteralPath "$PSScriptRoot\after.txt" ([Endpoint]::All -join ';') -NoNewline
+        Set-Content -LiteralPath "$env:FAKE_PC\after.txt" ([Endpoint]::All -join ';') -NoNewline
         return $done
     }
     static [string] Name([int]$flow, [string]$driver, [string]$from, [string]$to, [bool]$apply) { return '' }
@@ -271,7 +272,11 @@ class Endpoint {
             zip[1000] ^= 1;
         }
         std::fs::write(dir.0.join(package), zip).unwrap();
-        let outcome = dir.script("setup.ps1", &text).run(false, extra);
+        // Tauri hands out its resource folder as \\?\C:\..., and half of Windows PowerShell can't read that.
+        let mut setup = dir.script("setup.ps1", &text);
+        setup.script = std::fs::canonicalize(&setup.script).unwrap();
+        setup.package = std::fs::canonicalize(&setup.package).unwrap();
+        let outcome = setup.run(false, extra);
         let read = |name: &str| std::fs::read_to_string(dir.0.join(name)).unwrap_or_default();
         (outcome, read("installs.txt").lines().count(), read("after.txt").trim().to_string(), read("cable.txt").trim().to_string())
     }

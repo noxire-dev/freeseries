@@ -54,7 +54,7 @@ function Finish([string]$status) {
 
 $cableDriver = 'VB-Audio Virtual Cable'
 # VB-Audio's package as they publish it. Another one here means someone changed it, and it is not run.
-$cableZip = Join-Path $PSScriptRoot 'vbcable\VBCABLE_Driver_Pack46.zip'
+$cableZip = Join-Path (Plain $PSScriptRoot) 'vbcable\VBCABLE_Driver_Pack46.zip'
 $cableHash = 'BC44E8974191A5A2427D6C979E2DAB08DBB09925F3F435DFA2F0BA3E45B6EB90'
 
 # Installs VB-CABLE. Returns what is wrong, or nothing.
