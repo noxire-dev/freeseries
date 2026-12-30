@@ -98,7 +98,14 @@ try {
     if (-not (Test-Path $exe)) { throw "the installer left no $exe" }
     Start-Process $exe
     node "$PSScriptRoot/drive.mjs" setup $Out
-    if ($LASTEXITCODE) { throw "setup failed" }
+    if ($LASTEXITCODE) {
+        # What the app doesn't see: the script's own output, and whether the virus scanner stopped it.
+        $scripts = "$env:LOCALAPPDATA\FreeSeries\resources"
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$scripts\setup.ps1" -Pkg "$scripts\fxvad" -Result "$env:RUNNER_TEMP\dry.txt" -DryRun -Cable 2>&1 | Out-Host
+        Get-MpThreatDetection -ErrorAction SilentlyContinue | Format-List ThreatID, Resources, ProcessName | Out-Host
+        Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', '.NET Runtime', 'Windows Error Reporting' } -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message | Out-Host
+        throw "setup failed"
+    }
     Check "Windows plays into FreeSeries" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
 
     # The old version finds the new one, downloads it, checks the signature and installs it.
