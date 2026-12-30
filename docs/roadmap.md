@@ -460,4 +460,17 @@ The same app on macOS 14.4 or later, in this repository. Not released.
 
 **Not proven on hardware:** the mic path (no virtual cable was installed), Bluetooth and USB headphones, another output or an unplug while it plays, sleep and wake, outputs at 44.1 kHz, the Arctis plugin (its interface is now found by number), start at login, Intel Macs, and the setup, tray and panel clicked through in the real app. The new CI job has not run.
 
-**Missing before a release:** an Apple Developer ID and notarization (without them Gatekeeper blocks a download), a Mac entry in `latest.json` for updates, and a universal or Intel build.
+**Missing before a release:** an Apple Developer ID and notarization (without them Gatekeeper blocks a download), and a universal or Intel build.
+
+## Releases per system (2026-12-30)
+
+One core, a tag for everyone (`v0.5.0`) and one per system (`windows-v0.5.1`, `macos-v0.5.1`). The rules are in AGENTS.md under Releasing and in `tools/release.mjs`.
+
+- The core is compiled into each app, so there is no core update on its own: a core release is a new version of every app.
+- A tag is refused when the version is one the system already passed, when the core changed under a tag for one system, or when the changelog says nothing.
+- Every release holds every system's newest files. Tried on this PC with the real 0.4.1 and made-up Mac files: the `latest.json` a Mac release carries is byte for byte the one Windows copies ask for today.
+- "What's new" in the app opens the page of the tag the update came from. 0.4.1 and older open `v` and the version, which a release for Windows only doesn't have, so the next release has to be one for everyone.
+- The Mac app has its updater switched on. It asks for `latest-macos.json`, which doesn't exist until its first release: until then "Check now" says that GitHub gave no answer.
+- The check fails when the core asks which system it runs on.
+
+**Not tried:** a real release of one system, a notarized build, and a Mac updating itself.

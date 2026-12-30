@@ -890,6 +890,7 @@ pub fn run() {
             platform::make_default,
             update::check_update,
             update::install_update,
+            update::update_tag,
             install_device,
             name_device,
             add_channel_device,

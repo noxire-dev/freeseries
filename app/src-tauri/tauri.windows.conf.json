@@ -1,0 +1,24 @@
+{
+  "plugins": {
+    "updater": {
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
+  "bundle": {
+    "resources": [
+      "resources/setup.ps1",
+      "resources/fxvad/*"
+    ],
+    "windows": {
+      "nsis": {
+        "template": "./windows/installer.nsi",
+        "customLanguageFiles": {
+          "English": "./windows/English.nsh"
+        },
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    }
+  }
+}

@@ -333,7 +333,10 @@ export async function tauriUpdates(): Promise<UpdateApi> {
       progress.onmessage = onProgress;
       return invoke("install_update", { progress });
     },
-    openNotes: (version) => openUrl(`https://github.com/noxire-dev/freeseries/releases/tag/v${version}`),
+    openNotes: async () => {
+      const tag = await invoke<string | null>("update_tag");
+      return openUrl(`https://github.com/noxire-dev/freeseries/releases${tag ? `/tag/${tag}` : ""}`);
+    },
   };
 }
 
@@ -358,7 +361,7 @@ export function mockUpdates(): UpdateApi {
       location.reload();
       await wait(60_000);
     },
-    openNotes: async (version) => void window.open(`https://github.com/noxire-dev/freeseries/releases/tag/v${version}`, "_blank"),
+    openNotes: async () => void window.open("https://github.com/noxire-dev/freeseries/releases", "_blank"),
   };
 }
 

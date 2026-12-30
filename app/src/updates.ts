@@ -6,7 +6,8 @@ export interface UpdateApi {
   check(): Promise<string | null>;
   /** Downloads and installs what `check` found. The app closes and comes back as the new version, so this only ends by failing. */
   install(onProgress: (part: number) => void): Promise<void>;
-  openNotes(version: string): Promise<void>;
+  /** The release page of what `check` found. */
+  openNotes(): Promise<void>;
 }
 
 export type UpdateState =

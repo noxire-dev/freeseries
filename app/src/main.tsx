@@ -4,7 +4,6 @@ import "./styles.css";
 import App from "./App";
 import Flyout from "./Flyout";
 import { githubAutoEq, mockAgent, mockFiles, mockFlyout, tauriFiles, tauriFlyout, mockHeadset, mockApps, mockEngine, mockHotkeys, mockInfo, mockLog, mockMic, mockSetup, mockSpatial, mockStartup, mockTray, mockUpdates, mockWindow, tauriAgent, tauriHeadset, tauriApps, tauriEngine, tauriHotkeys, tauriInfo, tauriLog, tauriMic, tauriSetup, tauriSpatial, tauriStartup, tauriTray, tauriUpdates, tauriWindow } from "./api";
-import { MAC } from "./platform/index";
 import { localSettings } from "./store";
 import type { Saved } from "./store";
 
@@ -28,11 +27,11 @@ function Root(p: Omit<React.ComponentProps<typeof App>, "replaced" | "onReplace"
   );
 }
 
-/** The backends only the app itself needs. There is no Mac release to update from yet. */
+/** The backends only the app itself needs. */
 async function backends() {
   const [engine, win, log, startup, setup, info, hotkeys, apps, agent, headset, mic, tray, spatial, files, updates] = inTauri
-    ? await Promise.all([tauriEngine(), tauriWindow(), tauriLog(), tauriStartup(), tauriSetup(), tauriInfo(), tauriHotkeys(), tauriApps(), tauriAgent(), tauriHeadset(), tauriMic(), tauriTray(), tauriSpatial(), tauriFiles(), import.meta.env.DEV || MAC ? null : tauriUpdates()])
-    : [mockEngine(), mockWindow(), mockLog(), mockStartup(), mockSetup(), mockInfo(), mockHotkeys(), mockApps(), mockAgent(), mockHeadset(), mockMic(), mockTray(), mockSpatial(), mockFiles(), MAC ? null : mockUpdates()];
+    ? await Promise.all([tauriEngine(), tauriWindow(), tauriLog(), tauriStartup(), tauriSetup(), tauriInfo(), tauriHotkeys(), tauriApps(), tauriAgent(), tauriHeadset(), tauriMic(), tauriTray(), tauriSpatial(), tauriFiles(), import.meta.env.DEV ? null : tauriUpdates()])
+    : [mockEngine(), mockWindow(), mockLog(), mockStartup(), mockSetup(), mockInfo(), mockHotkeys(), mockApps(), mockAgent(), mockHeadset(), mockMic(), mockTray(), mockSpatial(), mockFiles(), mockUpdates()];
   return { engine, win, log, startup, setup, info, hotkeys, apps, agent, headset, mic, tray, spatial, files, updates };
 }
 

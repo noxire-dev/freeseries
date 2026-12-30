@@ -27,8 +27,16 @@ pub async fn check_update(app: AppHandle, found: State<'_, Found>) -> Result<Opt
     Ok(version)
 }
 
-/// Downloads what `check_update` found and runs its installer, which closes this app and starts the new one.
-/// `progress`: how much is here, 0 to 1. Only ever returns with an error.
+/// The release `check_update` found. Not always "v" and the version: one for a single system says so (tools/release.mjs).
+/// Its files are at `releases/download/<tag>/<file>`.
+#[tauri::command]
+pub fn update_tag(found: State<Found>) -> Option<String> {
+    let found = found.0.lock().unwrap();
+    found.as_ref()?.download_url.path_segments()?.rev().nth(1).map(String::from)
+}
+
+/// Downloads what `check_update` found and installs it. On Windows the installer closes this app and starts the new one;
+/// a Mac swaps the app under us, and we start it. `progress`: how much is here, 0 to 1. Only ever returns with an error.
 #[tauri::command]
 pub async fn install_update(app: AppHandle, found: State<'_, Found>, progress: Channel<f64>) -> Result<(), String> {
     let update = found.0.lock().unwrap().clone().ok_or("Look for a new version first.")?;
@@ -45,6 +53,11 @@ pub async fn install_update(app: AppHandle, found: State<'_, Found>, progress: C
             || {},
         )
         .await;
+    if result.is_ok() {
+        log::info!("{} is in place, starting it", update.version);
+        crate::let_go(&app);
+        app.restart();
+    }
     result.map_err(|e| {
         log::warn!("the update to {} failed: {e}", update.version);
         // The installer didn't start (an antivirus, say) and we are still here, with Windows' default handed back and the

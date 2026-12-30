@@ -11,7 +11,7 @@ A free Sonar alternative for Windows: parametric EQ that sits after the user's o
 | `app/src-tauri/` | The Tauri 2 shell: commands, setup, autostart, the MCP server, handing the Windows default back. |
 | `app/src/` | The React UI. `App.tsx` holds the state, `views.tsx` the pages, `Flyout.tsx` the panel over the tray icon, `backup.ts` the settings file, `api.ts` the Tauri and mock backends. |
 | `examples/` | Hardware probes and measurement tools (`latency.rs`, `soak.rs`, `wakes.rs`, `miclatency.rs`). `dspbench.rs` (cost of the sound maths) and `feedsim.rs` (playback delay under load) open no device. |
-| `tools/` | PowerShell for load and stall tests, `readme-shots.mjs` for the README screenshots, `fresh-pc/` for the install test in CI. |
+| `tools/` | PowerShell for load and stall tests, `readme-shots.mjs` for the README screenshots, `release.mjs` for versions and who gets a release, `fresh-pc/` for the install test in CI. |
 | `site/` | The landing page for `freeseries.mirako.computer`: plain HTML, CSS and one script, no build. Look at it with `python -m http.server 5210 -d site`. Its claims come from the README, so change both. Deploying is public: ask the owner first. |
 | `docs/roadmap.md` | A dated log of what was built, what was measured and what is still unproven. Read it before trusting a number. |
 
@@ -25,7 +25,7 @@ The core is everything outside the `platform/` folders and is the same for every
 | `app/src-tauri/src/platform/` | setup, start at login, the default output, what the window needs, a few texts |
 | `app/src/platform/` | `SYSTEM`: the words, and what there is to offer (`spatial`, `ownDevice`, ...) |
 
-Exceptions: the engine's CLI (`src/main.rs`) has two Windows-only commands, one test in `files.rs` has a Windows path, and `MAC` stays for the preview's made-up devices (`api.ts`) and the missing updater (`main.tsx`).
+`npm run check` fails when the core asks. Exceptions, listed in `tools/release.check.mjs`: the engine's CLI (`src/main.rs`) has two Windows-only commands, one test in `files.rs` has a Windows path, and `MAC` stays for the preview's made-up devices (`api.ts`).
 
 ## Trying a change without touching the live setup
 
@@ -50,7 +50,7 @@ It runs, and stops at the first failure:
 
 ```
 cargo test                            # the engine: EQ math, mixing, routing, headset protocol, mic
-cd app && npm run check               # eqmath, agent protocol, tray menu, device order, ear test
+cd app && npm run check               # eqmath, agent protocol, tray menu, device order, ear test, release rules, core and platforms
 cd app && npm run build               # tsc, which is the only type check the UI gets
 cd app/src-tauri && cargo test --lib  # the shell: token auth, elevation, default handback
 ```
@@ -61,7 +61,7 @@ CI (`.github/workflows/build.yml`) runs the tests on every push to master and bu
 
 ## On a Mac
 
-`./check.sh` is `check.ps1` without the `examples/`, which build only on Windows; the commit hook picks the right one. It needs macOS 14.4 and Rust. In the preview, `/?mac` shows the Mac app. CI builds the `.dmg` but doesn't release it.
+`./check.sh` is `check.ps1` without the `examples/`, which build only on Windows; the commit hook picks the right one. It needs macOS 14.4 and Rust. In the preview, `/?mac` shows the Mac app. CI builds the `.dmg`; see Releasing for when it is published.
 
 - `platform/windows/default.rs` in the shell (default output, hand-back, watchdog) has no Mac counterpart. It needs none: when FreeSeries is gone, macOS plays the apps normally.
 - The system audio permission belongs to the program that started the engine: in a terminal that is the terminal. Without it a tap gives silence and no error, so `permission.rs` asks first.
@@ -69,9 +69,23 @@ CI (`.github/workflows/build.yml`) runs the tests on every push to master and bu
 
 ## Releasing
 
-1. The version in `app/src-tauri/tauri.conf.json`, `app/src-tauri/Cargo.toml` (and its lock), `app/package.json` (and its lock), and a `## <version>` section in `CHANGELOG.md`, which becomes the release notes.
-2. Push master, run the workflow by hand, and wait for the fresh-PC job.
-3. `git tag v<version> && git push origin v<version>`. CI repeats all of it and publishes the release with `latest.json`, which installed copies ask for. Publishing is public: ask the owner first.
+The app is one program per system, with the core built into it. So a change to the core is a new version of every system's app, and a change in `platform/` is a new version of that system's app only. The tag says which:
+
+| Tag | Who gets it | When |
+|---|---|---|
+| `v0.5.0` | everyone | the core changed |
+| `windows-v0.5.1`, `macos-v0.5.1` | that system only | nothing but that system's own files changed |
+
+`node tools/release.mjs` says what changed since the last releases and which of the two that needs.
+
+1. `node tools/release.mjs 0.5.0`, or `node tools/release.mjs windows 0.5.1`, writes the version everywhere it stands. The number has to be above every version that system had; systems may skip numbers.
+2. A section in `CHANGELOG.md`, which becomes the release notes: `## 0.5.0`, or `## Windows 0.5.1` / `## macOS 0.5.1`.
+3. Push master, run the workflow by hand, and wait for the fresh-PC job.
+4. Push the tag. CI refuses one that breaks these rules, repeats all checks and publishes. Publishing is public: ask the owner first.
+
+- **Every release holds the newest files of every system.** GitHub has one "latest", and the download links and installed copies ask that one. What a release didn't build is carried over from the one before. Installed copies ask for their own system's file, `latest.json` on Windows and `latest-macos.json` on a Mac, so a Mac release offers nothing to Windows. Never publish a release by hand without them.
+- **The Mac joins a release once the `APPLE_*` secrets are set** (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, from a paid Apple Developer account). Until then a `v` release is Windows only and a `macos-v` tag is refused.
+- What only one system's build needs is in `tauri.windows.conf.json` and `tauri.macos.conf.json`; a release for one system puts its version there.
 
 The installer is built from our copy of Tauri's template (`app/src-tauri/windows/installer.nsi`), one change marked `FreeSeries:`, and of its messages (`English.nsh`), with the three about a running app reworded. Moving the Tauri CLI means fetching both for that version again.
 

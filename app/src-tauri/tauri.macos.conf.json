@@ -1,7 +1,16 @@
 {
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/noxire-dev/freeseries/releases/latest/download/latest-macos.json"
+      ]
+    }
+  },
   "bundle": {
-    "targets": ["app", "dmg"],
-    "resources": null,
+    "targets": [
+      "app",
+      "dmg"
+    ],
     "macOS": {
       "minimumSystemVersion": "14.4",
       "signingIdentity": "-",

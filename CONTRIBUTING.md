@@ -22,6 +22,10 @@ If it doesn't apply any more, open an issue with a link to your commit. That is 
 
 You stay the author of your commits. If we have to adapt one, your name stays on it.
 
+## Where a change goes
+
+What works the same everywhere (EQ, mixing, presets, the pages) is the core. What Windows and macOS do differently is in the three `platform/` folders. The core never asks which system it runs on, and the check fails if it does. A change to the core goes out to everyone, one in `platform/` only to that system. [AGENTS.md](AGENTS.md#core-and-platforms) has the details.
+
 ## Build and try it
 
 On a Mac see [the README](README.md#on-a-mac-experimental); the commands below are the same, with `./check.sh` as the check. On Windows you need Windows 11, Rust (stable), Node 24 and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).

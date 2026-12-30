@@ -1,11 +1,12 @@
-# Every push to master, every pull request and every v* tag: the checks, then the Windows installer.
-# A tag or a manual run also puts that installer on a fresh PC (tools/fresh-pc): install, setup, update, uninstall.
-# A tag that gets through all of it becomes a release, which installed copies then offer as an update.
+# Every push to master, every pull request and every release tag: the checks, then the Windows installer and the Mac app.
+# A tag or a manual run also puts the installer on a fresh PC (tools/fresh-pc): install, setup, update, uninstall.
+# A tag that gets through all of it becomes a release, which installed copies then offer as an update: v1.2.3 to
+# everyone, windows-v1.2.3 and macos-v1.2.3 to that system only and without building the other (tools/release.mjs).
 name: build
 on:
   push:
     branches: [master]
-    tags: ["v*"]
+    tags: ["v*", "windows-v*", "macos-v*"]
   pull_request: # from a fork without our secrets, so its installer is unsigned
   workflow_dispatch:
     inputs:
@@ -17,8 +18,35 @@ permissions:
   contents: read
 
 jobs:
-  windows:
+  # Which systems this is for. A tag that doesn't fit the version, the changelog or what changed stops here.
+  plan:
     if: ${{ !inputs.installers }}
+    runs-on: ubuntu-latest
+    outputs:
+      windows: ${{ steps.plan.outputs.windows }}
+      macos: ${{ steps.plan.outputs.macos }}
+      title: ${{ steps.plan.outputs.title }}
+      notarize: ${{ steps.plan.outputs.notarize }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the tags, and what changed since
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: plan
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        run: |
+          set -e
+          if [ "$GITHUB_REF_TYPE" = tag ]; then node tools/release.mjs tag "$GITHUB_REF_NAME" > plan; else printf 'windows=true\nmacos=true\n' > plan; fi
+          if [ -n "$APPLE_CERTIFICATE" ]; then echo notarize=true >> plan; fi
+          cat plan | tee -a "$GITHUB_OUTPUT"
+          case "$GITHUB_REF" in refs/tags/macos-v*) [ -n "$APPLE_CERTIFICATE" ] || { echo "A Mac release needs the APPLE_* secrets: macOS blocks a download that isn't notarized."; exit 1; } ;; esac
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
     runs-on: windows-latest
     env:
       # Absent in a fork: its installer builds without the signature an update needs.
@@ -26,12 +54,6 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
     steps:
       - uses: actions/checkout@v4
-      - name: The tag is the version
-        if: github.ref_type == 'tag'
-        shell: pwsh
-        run: |
-          $version = (Get-Content app/src-tauri/tauri.conf.json | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "tag $env:GITHUB_REF_NAME, but tauri.conf.json says $version" }
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -62,7 +84,7 @@ jobs:
           # The same name every time, so releases/latest/download/FreeSeries-setup.exe is always the newest one.
           Move-Item $made ../out/FreeSeries-setup.exe
           if ($signed) { Move-Item "$made.sig" ../out/FreeSeries-setup.exe.sig }
-          (Get-FileHash ../out/FreeSeries-setup.exe -Algorithm SHA256).Hash.ToLower() + "  FreeSeries-setup.exe" | Out-File -Encoding ascii ../out/FreeSeries-setup.exe.sha256
+          (Get-FileHash ../out/FreeSeries-setup.exe -Algorithm SHA256).Hash.ToLower() + "  FreeSeries-setup.exe`n" | Out-File -NoNewline -Encoding ascii ../out/FreeSeries-setup.exe.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: FreeSeries-installer
@@ -78,9 +100,11 @@ jobs:
           path: app/src-tauri/target/release/bundle/nsis/*-setup.exe
           retention-days: 3
 
-  # The Mac app builds and passes its checks. It isn't in a release: it is not notarized and has no updates yet.
+  # The Mac app, for Apple silicon. With the APPLE_* secrets it is notarized and goes into a release; without them macOS
+  # would block the download, so it is only built and checked, and a v* release goes out without it.
   mac:
-    if: ${{ !inputs.installers }}
+    needs: plan
+    if: needs.plan.outputs.macos == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -99,15 +123,38 @@ jobs:
         working-directory: app
       - run: ./check.sh
       - run: npx tauri build --bundles app,dmg
+        if: needs.plan.outputs.notarize != 'true'
         working-directory: app
+      - name: Notarized app and update
+        if: needs.plan.outputs.notarize == 'true'
+        working-directory: app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npx tauri build --bundles app,dmg --config src-tauri/tauri.release.conf.json
+      - name: The same names every time
+        run: |
+          mkdir out
+          mv app/src-tauri/target/release/bundle/dmg/*.dmg out/FreeSeries.dmg
+          (cd out && shasum -a 256 FreeSeries.dmg > FreeSeries.dmg.sha256)
+          if [ "${{ needs.plan.outputs.notarize }}" = true ]; then
+            cp app/src-tauri/target/release/bundle/macos/*.app.tar.gz out/FreeSeries.app.tar.gz
+            cp app/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig out/FreeSeries.app.tar.gz.sig
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: FreeSeries-mac
-          path: app/src-tauri/target/release/bundle/dmg/*.dmg
+          path: out/*
 
   fresh-pc:
     needs: windows
-    if: ${{ !failure() && !cancelled() && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !failure() && !cancelled() && (inputs.installers || needs.windows.result == 'success') && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
     permissions:
       actions: read
       contents: read
@@ -129,7 +176,7 @@ jobs:
       - name: Install, set up, update, uninstall
         shell: pwsh
         run: |
-          $version = (Get-Content app/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $version = node tools/release.mjs version windows
           tools/fresh-pc/run.ps1 -Old (Get-ChildItem installers/old-installer/*-setup.exe).FullName -New (Resolve-Path installers/FreeSeries-installer/FreeSeries-setup.exe) -Version $version
       - uses: actions/upload-artifact@v4
         if: always()
@@ -138,27 +185,40 @@ jobs:
           path: fresh-pc/
 
   release:
-    needs: [windows, fresh-pc]
-    if: github.ref_type == 'tag'
+    needs: [plan, windows, mac, fresh-pc]
+    # One system's release skips the other's jobs, which is fine. A job that failed is not.
+    if: ${{ !failure() && !cancelled() && github.ref_type == 'tag' && needs.plan.result == 'success' && needs.windows.result == needs.fresh-pc.result }}
     runs-on: ubuntu-latest
+    concurrency: release # two at once would each carry over what the other replaces
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WINDOWS: ${{ needs.windows.result == 'success' }}
+      MAC: ${{ needs.mac.result == 'success' && needs.plan.outputs.notarize == 'true' }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: actions/download-artifact@v4
+        if: env.WINDOWS == 'true'
         with:
           name: FreeSeries-installer
           path: out
+      - uses: actions/download-artifact@v4
+        if: env.MAC == 'true'
+        with:
+          name: FreeSeries-mac
+          path: out
       - name: Publish
         env:
-          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ needs.plan.outputs.title }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v v="$version" '/^## /{on=($2==v); next} on' CHANGELOG.md > notes.md
-          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md says nothing about $version"; exit 1; }
-          jq -n --arg v "$version" --arg sig "$(cat out/FreeSeries-setup.exe.sig)" \
-            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/FreeSeries-setup.exe" \
-            '{version: $v, platforms: {"windows-x86_64": {signature: $sig, url: $url}}}' > out/latest.json
+          systems=()
+          if [ "$WINDOWS" = true ]; then systems+=(windows); fi
+          if [ "$MAC" = true ]; then systems+=(macos); fi
+          node tools/release.mjs assemble "$GITHUB_REF_NAME" out "${systems[@]}"
+          mv out/notes.md . && rm -f out/*.sig
           # Not marked as a pre-release: GitHub's "latest" skips those, and installed copies ask for latest.
-          gh release create "$GITHUB_REF_NAME" --title "FreeSeries $version (beta)" --notes-file notes.md \
-            out/FreeSeries-setup.exe out/FreeSeries-setup.exe.sha256 out/latest.json
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "$TITLE" --notes-file notes.md out/*

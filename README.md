@@ -169,7 +169,7 @@ CI=true npm run tauri build   # without CI=true it asks to control Finder. .app 
 The Mac version installs no driver and never changes your output. macOS asks once whether FreeSeries may record system audio; that is how it reads each app's sound, puts the EQ and volume on it and plays it on your output. Quit it and the apps play normally again.
 
 - **The same as on Windows:** the mixer with an app per channel, EQ, presets, headphone correction, evening out, noise removal on Chat, the ear test, the blind A/B and the AI agent.
-- **Different:** there is no spatial sound switch and no update from inside the app. The mic needs [BlackHole](https://github.com/ExistentialAudio/BlackHole) or VB-CABLE, and Discord lists it under that name.
+- **Different:** there is no spatial sound switch. The mic needs [BlackHole](https://github.com/ExistentialAudio/BlackHole) or VB-CABLE, and Discord lists it under that name.
 - **Added latency:** 24.5 ms, measured on a MacBook Air's speakers.
 - **Not tried on a real Mac yet:** the mic, Bluetooth and USB headphones, switching outputs, sleep, and the Arctis plugin.
 

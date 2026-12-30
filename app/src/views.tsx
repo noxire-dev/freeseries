@@ -1557,14 +1557,14 @@ function ShortcutRow(p: { label: string; keys: string | null; off: boolean; refu
 }
 
 /** What is known about newer versions, and the one button that goes with it. */
-function UpdateRow(p: { version: string; update: UpdateState; check(): void; install(): void; onNotes(version: string): void }) {
+function UpdateRow(p: { version: string; update: UpdateState; check(): void; install(): void; onNotes(): void }) {
   const u = p.update;
   const says =
     u.state === "checking" ? "Looking…"
     : u.state === "newest" ? `This is the newest version. Checked at ${u.at}`
     : u.state === "found" ? (u.error ?? `${u.version} is out. Sound stops for a few seconds while it installs`)
     : u.state === "installing" ? (u.part < 1 ? `Downloading ${u.version}, ${Math.floor(u.part * 100)} %` : `Installing ${u.version}. FreeSeries comes back by itself`)
-    : u.state === "failed" ? "Couldn't ask GitHub. Are you online?"
+    : u.state === "failed" ? "No answer from GitHub. Check your connection, or try again later"
     : "Not checked yet";
   const version = "version" in u ? u.version : null;
   return (
@@ -1574,7 +1574,7 @@ function UpdateRow(p: { version: string; update: UpdateState; check(): void; ins
         <small className={u.state === "found" && u.error ? "is-problem" : undefined}>{says}</small>
       </span>
       {version && (
-        <button className="link" onClick={() => p.onNotes(version)}>
+        <button className="link" onClick={() => p.onNotes()}>
           {u.state === "found" && u.error ? "Open GitHub" : "What's new"}
         </button>
       )}
@@ -1597,7 +1597,7 @@ export function Settings(p: {
   startup: StartupApi;
   info: InfoApi;
   /** Null: a development build, or a Mac. */
-  updates: { update: UpdateState; check(): void; install(): void; onNotes(version: string): void; look: boolean; onLook(on: boolean): void } | null;
+  updates: { update: UpdateState; check(): void; install(): void; onNotes(): void; look: boolean; onLook(on: boolean): void } | null;
   problems: number;
   hotkeys: boolean;
   onHotkeys(enabled: boolean): void;
