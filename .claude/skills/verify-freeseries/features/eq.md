@@ -27,6 +27,7 @@ Preconditions: audio started (the journeys do this first).
 - `journeys wheel-width`: the wheel over a point changes Q and leaves the page still.
 - `journeys cleanup`: Even out loudness and Chat's Remove noise, across a preset load, small window, and Chat at 44.1 kHz (`?chat44`).
 - `journeys analyser`: it paints about 30 times a second while playing, not at all while stopped or hidden, and starts again by itself.
+- `journeys analyser-channel`: the page of a silent channel shows no spectrum while another one plays.
 - `journeys correction-late`: a slow AutoEq download, with an output added or the correction removed meanwhile.
 - `journeys correction-import`, `correction-offline`: a download that arrives after a settings file took over; the search without a connection.
 - `journeys drag-switch`, `cell-switch`, `morph-start`: a preset that loads from elsewhere while a point or a field is in use, and the first frame of the change.

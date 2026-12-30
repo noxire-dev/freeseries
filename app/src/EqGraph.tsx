@@ -137,7 +137,7 @@ export default function EqGraph({ preset, replaced, base, selected, bypass, acce
         held = [];
         return clear();
       }
-      held = levels.map((db, i) => Math.max(db, (held[i] ?? ANALYSER_BOTTOM_DB) - RELEASE_DB));
+      held = levels.map((db, i) => Math.max(db, (held[i] ?? -Infinity) - RELEASE_DB));
       const points = held.map((db, i) => {
         const hz = F_MIN * (F_MAX / F_MIN) ** ((i + 0.5) / held.length);
         const shown = clamp(db + TILT_DB_PER_OCTAVE * Math.log2(hz / 1000), ANALYSER_BOTTOM_DB, ANALYSER_TOP_DB);

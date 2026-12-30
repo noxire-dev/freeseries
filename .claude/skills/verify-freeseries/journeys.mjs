@@ -255,6 +255,8 @@ export const journeys = {
     hidden(false), "wait 100", analyser("drawn && paints >= 8"), "call (() => { if (!window.analysing) throw new Error('not analysing'); })()",
     tray("running"), "see button.status::Playback stopped", "wait 100", analyser("!drawn && paints === 0"), "shot analyser-stopped", "click button.nav::Mixer", "wait 300", "shot mixer-stopped", "click button.nav::Everything", "wait 100", analyser("!drawn && paints === 0"),
     tray("running"), "see button.status::Playing on", "wait 300", analyser("drawn && paints >= 8")],
+  // Each page shows its own channel: nobody talks in Chat, whatever the others play.
+  "analyser-channel": ["go /?media&chat", ...playing.slice(1), "click button.nav::Chat", analyser("!drawn && paints === 0"), "shot analyser-chat-silent", "click button.nav::Media", "wait 300", analyser("drawn"), "shot analyser-media"],
   // One failed look at the apps left its alert up for good.
   "apps-fail": [...playing, "call apps.fail(true)", "see .notice-float::Windows doesn't say which apps are playing", "shot apps-fail", "call apps.fail(false)", "gone .notice-float",
     // Closed, it stays closed until a look has worked.

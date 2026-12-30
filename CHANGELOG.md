@@ -19,10 +19,11 @@
 **Presets**
 
 - Bring your presets over from SteelSeries Sonar.
-- The preset menu in the Mixer only picks a preset. Importing, copying and saving moved under the EQ.
+- The preset menu in the Mixer only picks a preset. Saving is in the menu on the channel's page; importing, copying, comparing and loading by itself are under the EQ there.
 
 **Fixed**
 
+- The moving spectrum behind an EQ shows that channel alone, not everything that plays.
 - After a PC start, sound is there with FreeSeries, not seconds later with its window.
 - A headset you switch off or plug in is noticed at once.
 - Sleep, an unplugged output or a refused microphone no longer leave you in silence, or with a wrong message.

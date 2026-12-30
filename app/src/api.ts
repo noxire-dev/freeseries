@@ -530,6 +530,17 @@ export function mockEngine(): EngineApi {
   const none = new URLSearchParams(location.search).has("none"); // everything picked is switched off
   const kinds: Record<string, Kind> = { PK: "peak", LSC: "lowShelf", LS: "lowShelf", HSC: "highShelf", HS: "highShelf", HP: "highPass", HPQ: "highPass" };
   let picked: string[] = [];
+  // Something that moves like music: a pink-ish slope, a bass pulse, a wandering presence bump.
+  const music = (bands: number) => {
+    if (state.status.state !== "running") return null;
+    const t = performance.now() / 1000;
+    return Array.from({ length: bands }, (_, i) => {
+      const octave = (i / bands) * 10;
+      const bass = 14 * Math.exp(-((octave - 1.6) ** 2)) * (0.6 + 0.4 * Math.sin(t * 7));
+      const presence = 9 * Math.exp(-((octave - 6.5 - Math.sin(t * 0.7)) ** 2) / 1.5);
+      return -34 - octave * 3.2 + bass + presence + 4 * Math.sin(i * 1.7 + t * 9);
+    });
+  };
   return {
     onDevices: async (onChange) => {
       const listener = { onChange };
@@ -572,22 +583,12 @@ export function mockEngine(): EngineApi {
       const media = Math.sin(t * 0.6) > 0 ? 0.12 + 0.2 * Math.abs(Math.sin(t * 9)) : 0.002;
       return { main, media, chat: 0, out: Math.min(1, main + media) };
     },
-    // Something that moves like music: a pink-ish slope, a bass pulse, a wandering presence bump.
-    spectrum: async (bands) => {
-      if (state.status.state !== "running") return null;
-      const t = performance.now() / 1000;
-      return Array.from({ length: bands }, (_, i) => {
-        const octave = (i / bands) * 10;
-        const bass = 14 * Math.exp(-((octave - 1.6) ** 2)) * (0.6 + 0.4 * Math.sin(t * 7));
-        const presence = 9 * Math.exp(-((octave - 6.5 - Math.sin(t * 0.7)) ** 2) / 1.5);
-        return -34 - octave * 3.2 + bass + presence + 4 * Math.sin(i * 1.7 + t * 9);
-      });
-    },
+    spectrum: async (bands) => music(bands),
     setProbe: async (tone) => void ((window as any).probe = tone),
     channelSpectrum: async (channel, afterEq, bands) => {
       if (state.status.state !== "running" || !["main", "media", "chat"].includes(channel)) return null;
-      const t = performance.now() / 1000;
-      return Array.from({ length: bands }, (_, i) => -40 - (i / bands) * 30 + (afterEq ? 3 : 0) + 4 * Math.sin(i * 1.3 + t * 7));
+      if (channel === "chat") return Array(bands).fill(-120); // nobody talks, as in levels()
+      return music(bands)!.map((db) => db + (afterEq ? 3 : 0));
     },
     parsePreset: async (text) => {
       const preset: Preset = { preampDb: 0, bands: [] };

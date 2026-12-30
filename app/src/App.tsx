@@ -582,9 +582,8 @@ export default function App(p: {
     sound: (mixer.main ?? DEFAULT_CHANNEL).presetName,
   });
 
-  // Stable identities: the graph restarts its analyser loop when these change. Null: nothing is playing, so the graph
-  // clears itself and rests.
-  const spectrum = useMemo(() => (audioOn ? () => engine.spectrum(96) : null), [engine, audioOn]);
+  // Stable identities, here and for `spectrum` below: the graph restarts its analyser loop when these change. Null:
+  // nothing is playing, so the graph clears itself and rests.
   const setAnalysing = useCallback((on: boolean) => void engine.setAnalysing(on), [engine]);
   const micLive = mic.on && micStatus.running; // the status is not asked for while the mic is off, so it goes stale
   const micSpectrum = useMemo(() => (micLive ? () => p.mic.spectrum(96) : null), [p.mic, micLive]);
@@ -598,6 +597,9 @@ export default function App(p: {
   now.current = { settings: current, activeId };
   // The channel whose page is open.
   const editingChannel = channels.find((c) => c.key === editingKey) ?? channels[0];
+  // This channel's own sound, after its EQ: the whole mix would show Media's music on the Game page.
+  const heard = audioOn ? editingChannel?.key : undefined;
+  const spectrum = useMemo(() => (heard ? () => engine.channelSpectrum(heard, true, 96) : null), [engine, heard]);
   const sound = (editingChannel && mixer[editingChannel.key]) ?? DEFAULT_CHANNEL;
   // The hotkeys and the tray work without a window, so they always mean the game's preset, whatever page was open last.
   const mainSound = (channels[0] && mixer[channels[0].key]) ?? DEFAULT_CHANNEL;

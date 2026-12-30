@@ -19,7 +19,7 @@ Drag the points while you listen. The dashed line is the correction for the head
 **Your sound**
 
 - **Mixer.** Game, Media and Chat, each with its own volume, EQ and apps.
-- **Parametric EQ** on a live spectrum. Presets for Equalizer APO, Peace and AutoEq load unchanged, and your own SteelSeries Sonar presets come over with "Import or copy" under the EQ.
+- **Parametric EQ** on a live spectrum of each channel. Presets for Equalizer APO, Peace and AutoEq load unchanged, and your own SteelSeries Sonar presets come over with "Import or copy" under the EQ.
 - **An EQ per game.** It loads when the game opens and goes away when it closes.
 - **Headphone correction** for your model, from the AutoEq database.
 - **Even out loudness.** One slider per channel lifts what is quiet and turns down what is loud.
