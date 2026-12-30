@@ -31,6 +31,8 @@ pub struct DeviceInfo {
 pub struct Mix {
     pub sources: Vec<Source>,
     pub to: String,
+    /// See `Plan::direct`.
+    pub direct: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +75,9 @@ pub struct Plan {
     pub channels: Vec<Channel>,
     /// Real outputs, most preferred first.
     pub outputs: Vec<Output>,
+    /// Take the output for us alone where that is possible: less delay, and no other app can play there meanwhile.
+    #[serde(default)]
+    pub direct: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -104,6 +109,10 @@ pub trait AudioBackend: Send + 'static {
     /// The sources (`Source::from`) this session does without, because they didn't open.
     fn left_out(&self, _: &Self::Session) -> Vec<String> {
         Vec::new()
+    }
+    /// Why this session shares its output although the mix asks for it alone.
+    fn not_direct(&self, _: &Self::Session) -> Option<String> {
+        None
     }
     /// Whether a source left out would open now. Asked before the session is opened again for it, which is a gap in the
     /// sound of the others.
@@ -464,6 +473,7 @@ pub struct Engine {
     pub dsp: Arc<Dsp>,
     status: Arc<Mutex<Status>>,
     refused: Arc<Mutex<HashMap<String, Refused>>>,
+    not_direct: Arc<Mutex<Option<String>>>,
 }
 
 impl Engine {
@@ -476,7 +486,8 @@ impl Engine {
         let dsp = Arc::new(Dsp::default());
         let status = Arc::new(Mutex::new(Status::Stopped));
         let refused = Arc::new(Mutex::new(HashMap::new()));
-        let engine = Engine { cmd: tx.clone(), dsp: dsp.clone(), status: status.clone(), refused: refused.clone() };
+        let not_direct = Arc::new(Mutex::new(None));
+        let engine = Engine { cmd: tx.clone(), dsp: dsp.clone(), status: status.clone(), refused: refused.clone(), not_direct: not_direct.clone() };
 
         std::thread::spawn(move || {
             let mut plan: Option<Plan> = None;
@@ -516,6 +527,11 @@ impl Engine {
                     Some(Cmd::Quit) => return,
                     Some(Cmd::Plan(new)) => {
                         let same_sources = new.as_ref().map(sources) == plan.as_ref().map(sources);
+                        let direct = |p: &Option<Plan>| p.as_ref().is_some_and(|p| p.direct);
+                        let same_way = direct(&new) == direct(&plan);
+                        if !same_way {
+                            session = None; // the two ways can't have the output at the same time
+                        }
                         if !same_sources {
                             session = None; // other virtual devices: nothing of the old session survives
                             unheard = Unheard::none();
@@ -544,7 +560,7 @@ impl Engine {
                                 }
                             }
                         }
-                        if plan.is_some() && same_sources && same_outputs {
+                        if plan.is_some() && same_sources && same_outputs && same_way {
                             continue; // a step of a dragged slider: nothing to open
                         }
                         down = None;
@@ -634,6 +650,9 @@ impl Engine {
                             break;
                         }
                         unheard.tries -= 1;
+                        if p.direct {
+                            session = None; // nobody can open it next to us, not even we
+                        }
                     }
                     // With nothing else playing there is no point in waiting long.
                     let longest = if session.is_some() { timing.watch * 15 } else { timing.watch };
@@ -651,8 +670,9 @@ impl Engine {
                     generation += 1;
                     let (tx, g) = (tx.clone(), generation);
                     let on_lost = Box::new(move || drop(tx.send(Cmd::Lost(g))));
-                    match backend.open(&Mix { sources: sources(p), to: output.id.clone() }, dsp.clone(), on_lost) {
+                    match backend.open(&Mix { sources: sources(p), to: output.id.clone(), direct: p.direct }, dsp.clone(), on_lost) {
                         Ok(s) => {
+                            *not_direct.lock().unwrap() = backend.not_direct(&s);
                             unheard.opened(backend.left_out(&s), listed, timing.again * 5, timing.watch * 15);
                             session = Some((s, output.id.clone())); // ends the old one
                             // Only now: a failed attempt must not touch the EQ of what is playing, and the old session
@@ -747,6 +767,11 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
+    }
+
+    /// Why the output that plays is shared although the plan wants it alone. `None`: it isn't, or nobody asked.
+    pub fn not_direct(&self) -> Option<String> {
+        self.not_direct.lock().unwrap().clone()
     }
 
     /// The outputs that should be playing instead of the one that does, by id, and why they don't.
@@ -844,11 +869,47 @@ mod tests {
 
     fn plan() -> Plan {
         let channel = |id: &str, from: &str| Channel { id: id.into(), from: from.into(), volume: 1.0, preset: Preset::default(), even_out: 0.0, noise_removal: 0.0 };
-        Plan { channels: vec![channel("main", "virtual"), channel("chat", "virtual-chat")], outputs: vec![Output { id: "headset".into(), preset: preset(1.0) }, Output { id: "monitor".into(), preset: preset(2.0) }] }
+        Plan { channels: vec![channel("main", "virtual"), channel("chat", "virtual-chat")], outputs: vec![Output { id: "headset".into(), preset: preset(1.0) }, Output { id: "monitor".into(), preset: preset(2.0) }], direct: false }
     }
 
     fn running(id: &str) -> Status {
         Status::Running { output: id.into() }
+    }
+
+    #[test]
+    fn taking_the_output_alone_lets_go_of_it_first() {
+        /// Says when a session opens and closes.
+        #[derive(Clone, Default)]
+        struct Says(Arc<Mutex<Vec<String>>>);
+        struct Open(Says, bool);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                self.0.0.lock().unwrap().push(format!("closed {}", self.1));
+            }
+        }
+        impl AudioBackend for Says {
+            type Session = Open;
+            fn outputs(&self) -> Result<Vec<DeviceInfo>, String> {
+                Fake::default().outputs()
+            }
+            fn open(&self, mix: &Mix, _: Arc<Dsp>, _: Lost) -> Result<Open, String> {
+                self.0.lock().unwrap().push(format!("open {}", mix.direct));
+                Ok(Open(self.clone(), mix.direct))
+            }
+            fn not_direct(&self, s: &Open) -> Option<String> {
+                s.1.then(|| "in use".into())
+            }
+        }
+        let says = Says::default();
+        let engine = Engine::start_with(says.clone(), AlwaysOn, FAST);
+        engine.set_plan(Some(plan()));
+        wait_for("shared", || says.0.lock().unwrap().len() == 1);
+        assert_eq!(engine.not_direct(), None);
+        engine.set_plan(Some(Plan { direct: true, ..plan() }));
+        wait_for("alone", || says.0.lock().unwrap().len() == 3 && engine.not_direct().is_some());
+        engine.set_plan(Some(plan()));
+        wait_for("shared again", || says.0.lock().unwrap().len() == 5 && engine.not_direct().is_none());
+        assert_eq!(*says.0.lock().unwrap(), ["open false", "closed false", "open true", "closed true", "open false"]);
     }
 
     #[test]

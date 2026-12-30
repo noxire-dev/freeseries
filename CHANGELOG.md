@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.5.0
+
+**Your microphone, in one go**
+
+- Setup installs the virtual microphone (VB-CABLE, by VB-Audio) together with the audio device, under the same permission. Before, you had to fetch it yourself. Already set up? The Mic page has a button for it.
+- The uninstaller removes the audio device and VB-CABLE too, unless you untick them. A VB-CABLE you had before FreeSeries starts unticked.
+
+**Sound**
+
+- Less delay between a game and your ears: about 32 ms instead of 42, measured without spatial sound.
+- A hiccup while the sound starts no longer adds 10 to 30 ms for the next few minutes.
+- **Lowest delay** in Devices, off by default: FreeSeries takes the output for itself. Other apps can't play straight to it meanwhile.
+- Very loud peaks are turned down without distortion.
+- With nothing playing and nobody at the PC for five minutes, the output stops, so it no longer keeps the PC awake. A microphone that is on still does.
+- A high-pass filter for the EQ.
+
+**Presets**
+
+- Bring your presets over from SteelSeries Sonar.
+- The preset menu in the Mixer only picks a preset. Importing, copying and saving moved under the EQ.
+
+**Fixed**
+
+- After a PC start, sound is there with FreeSeries, not seconds later with its window.
+- A headset you switch off or plug in is noticed at once.
+- Sleep, an unplugged output or a refused microphone no longer leave you in silence, or with a wrong message.
+- 44.1 kHz devices no longer tick.
+- An app that Windows won't move to its channel is named.
+- Stopping FreeSeries keeps the volume you had.
+
 ## 0.4.1
 
 - Running the installer over an older version just updates it. It no longer suggests uninstalling first. Your presets, devices and Start with Windows stay.

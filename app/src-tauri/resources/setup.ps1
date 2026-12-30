@@ -1,12 +1,14 @@
 # freeseries setup: installs the Microsoft-signed fxvad virtual audio device and names its endpoint.
-# When VB-CABLE (the virtual microphone) is installed, its two ends get names that say which one to
-# pick, and its unused 16-channel input is hidden.
+# With -Cable it also installs VB-CABLE by VB-Audio (the virtual microphone), from their own unchanged package beside this
+# script. Wherever VB-CABLE is, its two ends get names that say which one to pick, and its unused 16-channel input is hidden.
 # Runs elevated, started by the app. Windows PowerShell 5.1 compatible (that is what every PC has).
 #
 #   -DryRun      check the package and report what would happen; needs no admin rights
 #   -RenameOnly  skip the install, only (re)name the endpoint
 #   -AddInstance install one more instance of the device even though one exists
 #   -Channel     which channel that instance is for: its name is handed out before the others
+#   -Cable       install VB-CABLE too. That failing doesn't fail the rest: a line "cable problem: ..." says why
+#   -CableOnly   nothing but VB-CABLE, and then it does count
 #   -Known       "name=endpoint id;..." from when the names were right: an endpoint that lost its name gets that one back,
 #                and one that isn't in the list (someone's own FxSound) is left alone
 #
@@ -19,6 +21,8 @@ param(
     [switch]$DryRun,
     [switch]$RenameOnly,
     [switch]$AddInstance,
+    [switch]$Cable,
+    [switch]$CableOnly,
     [ValidateSet("Media", "Chat")][string]$Channel = "Media",
     [string]$Known = ""
 )
@@ -37,11 +41,40 @@ $Result = Plain $Result
 # The main device comes first: until it is named, nothing else may take its place.
 $Names = @($Names[0], "FreeSeries $Channel") + @($Names | Select-Object -Skip 1 | Where-Object { $_ -ne "FreeSeries $Channel" })
 $log = New-Object System.Collections.Generic.List[string]
-function Say([string]$line) { $log.Add($line); Write-Output $line }
+function Say([string]$line) { $log.Add($line); Write-Host $line } # not Write-Output: inside a function that would be its answer
 function Finish([string]$status) {
     # First line is what the app reads; the rest is detail for the log.
     Set-Content -LiteralPath $Result -Value (@($status) + $log) -Encoding UTF8
     if ($status -eq 'OK') { exit 0 } else { exit 1 }
+}
+
+$cableDriver = 'VB-Audio Virtual Cable'
+# VB-Audio's package as they publish it. Another one here means someone changed it, and it is not run.
+$cableZip = Join-Path $PSScriptRoot 'vbcable\VBCABLE_Driver_Pack46.zip'
+$cableHash = 'BC44E8974191A5A2427D6C979E2DAB08DBB09925F3F435DFA2F0BA3E45B6EB90'
+
+# Installs VB-CABLE. Returns what is wrong, or nothing.
+function Install-Cable {
+    if (Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' }) { Say "cable: already installed"; return }
+    if ($DryRun) { Say "cable: would install $cableZip"; return }
+    $at = Join-Path ([IO.Path]::GetTempPath()) "freeseries-cable-$([Guid]::NewGuid().ToString('N'))"
+    try {
+        if ((Get-FileHash -LiteralPath $cableZip -Algorithm SHA256).Hash -ne $cableHash) { return "The VB-CABLE package that came with FreeSeries is damaged." }
+        Expand-Archive -LiteralPath $cableZip -DestinationPath $at
+        $setup = Join-Path $at 'VBCABLE_Setup_x64.exe'
+        # Windows likes to make a new device its default, and nothing speaks into this one yet.
+        $before = [Endpoint]::Defaults()
+        $run = Start-Process -FilePath $setup -ArgumentList '-i', '-h' -PassThru
+        if (-not $run.WaitForExit(90000)) { $run.Kill(); return "VB-CABLE's installer didn't finish. Restart Windows, then try again on the Mic page." }
+        for ($i = 0; $i -lt 20; $i++) {
+            if ([Endpoint]::Has(1, $cableDriver) -and [Endpoint]::Has(0, $cableDriver)) { break }
+            Start-Sleep -Seconds 1
+        }
+        if ($i -eq 20) { return "VB-CABLE is installed, but Windows shows it only after a restart." }
+        Say "cable: installed"
+        [Endpoint]::PutBack($before, $cableDriver) | ForEach-Object { Say "cable: $_" }
+    } catch { return "VB-CABLE didn't install: $($_.Exception.Message)" }
+    finally { Remove-Item -LiteralPath $at -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 try {
@@ -96,7 +129,7 @@ public static class RootDev {
 public static class Endpoint {
   [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {}
   [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface IMMDeviceEnumerator { [PreserveSig] int EnumAudioEndpoints(int flow, int stateMask, out IMMDeviceCollection devices); }
+  interface IMMDeviceEnumerator { [PreserveSig] int EnumAudioEndpoints(int flow, int stateMask, out IMMDeviceCollection devices); [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice device); }
   [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
   interface IMMDeviceCollection { [PreserveSig] int GetCount(out int count); [PreserveSig] int Item(int index, out IMMDevice device); }
   [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -202,6 +235,49 @@ public static class Endpoint {
     return found.ToArray();
   }
 
+  /// Whether `driver` has an active endpoint (flow 0 render, 1 capture).
+  public static bool Has(int flow, string driver) {
+    var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+    IMMDeviceCollection devices; Marshal.ThrowExceptionForHR(all.EnumAudioEndpoints(flow, 1, out devices));
+    int count; devices.GetCount(out count);
+    for (int i = 0; i < count; i++) {
+      IMMDevice device; devices.Item(i, out device);
+      if (InterfaceOf(device).IndexOf(driver, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+    }
+    return false;
+  }
+
+  static string InterfaceOf(IMMDevice device) {
+    IPropertyStore read; Marshal.ThrowExceptionForHR(device.OpenPropertyStore(0, out read));
+    return Read(read, InterfaceName);
+  }
+
+  /// The ids of Windows' default devices: three roles of what plays, then three of what records. Empty: there is none.
+  public static string[] Defaults() {
+    var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+    var found = new string[6];
+    for (int i = 0; i < 6; i++) {
+      IMMDevice device; found[i] = "";
+      if (all.GetDefaultAudioEndpoint(i / 3, i % 3, out device) == 0) device.GetId(out found[i]);
+    }
+    return found;
+  }
+
+  /// Every default that has moved onto a device of `driver` since `before` goes back.
+  public static string[] PutBack(string[] before, string driver) {
+    var done = new List<string>();
+    var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+    for (int i = 0; i < 6; i++) {
+      IMMDevice now; string id;
+      if (before[i] == "" || all.GetDefaultAudioEndpoint(i / 3, i % 3, out now) != 0) continue;
+      now.GetId(out id);
+      if (id == before[i] || InterfaceOf(now).IndexOf(driver, StringComparison.OrdinalIgnoreCase) < 0) continue;
+      Marshal.ThrowExceptionForHR(((IPolicyConfig)new PolicyConfigClient()).SetDefaultEndpoint(before[i], i % 3));
+      done.Add("Windows had made it a default device (" + i + "), put back");
+    }
+    return done.ToArray();
+  }
+
   /// Whether `driver` has a render endpoint that is switched off in Windows' sound settings.
   public static bool SwitchedOff(string driver) {
     var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
@@ -275,8 +351,8 @@ public static class Endpoint {
     $all = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\FXVAD' })
     $present = @($all | Where-Object { $_.Status -eq 'OK' })
     $switchedOff = $false
-    if ($RenameOnly) {
-        Say "install skipped (rename only)"
+    if ($RenameOnly -or $CableOnly) {
+        Say "install skipped"
     } elseif ($present.Count -gt 0 -and -not $AddInstance) {
         Say "driver already installed: $($present[0].InstanceId)"
     } elseif ($AddInstance -and $waiting -gt 0) {
@@ -305,21 +381,27 @@ public static class Endpoint {
     # The rename is a nicety: never let it turn a successful install into a failure.
     try {
         $renamed = [Endpoint]::Rename('FxSound', $Names, @($Known -split ';' | Where-Object { $_ }), [string[]]$foreign, (-not $DryRun))
-        if ($renamed.Count -eq 0) { Say "no endpoint to name yet"; $unseen = -not $RenameOnly -and -not $DryRun } else { $renamed | ForEach-Object { Say "endpoint: $_" } }
+        if ($renamed.Count -eq 0) { Say "no endpoint to name yet"; $unseen = -not $RenameOnly -and -not $CableOnly -and -not $DryRun } else { $renamed | ForEach-Object { Say "endpoint: $_" } }
     } catch { Say "endpoint not renamed: $($_.Exception.Message)" }
+
+    # After our own device: that one matters more, and is there whatever happens here.
+    if ($Cable -or $CableOnly) {
+        $wrong = Install-Cable
+        if ($wrong) { Say "cable problem: $wrong" }
+    }
 
     # VB-CABLE's ends are named from the cable's point of view ("CABLE Input" is where sound goes in),
     # which reads backwards to everyone else. Ours say what to pick in Discord and what never to.
     try {
-        $cable = 'VB-Audio Virtual Cable'
-        Say "cable: $([Endpoint]::Name(1, $cable, 'CABLE Output', 'FreeSeries Mic', (-not $DryRun)))"
-        Say "cable: $([Endpoint]::Name(0, $cable, 'CABLE Input', 'FreeSeries Mic Feed - do not pick', (-not $DryRun)))"
-        Say "cable: $([Endpoint]::Hide(0, $cable, 'CABLE In 16ch', (-not $DryRun)))"
+        Say "cable: $([Endpoint]::Name(1, $cableDriver, 'CABLE Output', 'FreeSeries Mic', (-not $DryRun)))"
+        Say "cable: $([Endpoint]::Name(0, $cableDriver, 'CABLE Input', 'FreeSeries Mic Feed - do not pick', (-not $DryRun)))"
+        Say "cable: $([Endpoint]::Hide(0, $cableDriver, 'CABLE In 16ch', (-not $DryRun)))"
     } catch { Say "cable not renamed: $($_.Exception.Message)" }
 
     # The driver is there and Windows lists no device of it that is on.
     if ($unseen -and [Endpoint]::SwitchedOff('FxSound')) { Finish 'FAILED: The FreeSeries device is there but switched off. In Windows Settings, open System, Sound, All sound devices, choose FreeSeries and press Allow.' }
     if ($unseen) { Finish 'FAILED: The driver is installed, but Windows does not show the device yet. Restart the PC, then try again.' }
+    if ($CableOnly -and $wrong) { Finish "FAILED: $wrong" }
     Finish 'OK'
 } catch {
     Finish "FAILED: $($_.Exception.Message)"

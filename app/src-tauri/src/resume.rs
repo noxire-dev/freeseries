@@ -102,7 +102,7 @@ mod tests {
 
     fn plan(volume: f32) -> Option<Plan> {
         let channel: Channel = serde_json::from_value(serde_json::json!({ "id": "main", "from": "fx", "volume": volume, "preset": { "preampDb": -3.0, "bands": [{ "kind": "peak", "fc": 100.0, "gainDb": 3.0, "q": 1.0 }] }, "evenOut": 0.0, "noiseRemoval": 0.0 })).unwrap();
-        Some(Plan { channels: vec![channel], outputs: vec![Output { id: "headset".into(), preset: Default::default() }] })
+        Some(Plan { channels: vec![channel], outputs: vec![Output { id: "headset".into(), preset: Default::default() }], direct: false })
     }
 
     fn written(store: &Fake, times: usize) {

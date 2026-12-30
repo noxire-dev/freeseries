@@ -101,6 +101,8 @@ pub(crate) enum Way {
     Before,
     /// `wasapi::Playback`, with this much room in the output.
     Product { room_ms: usize },
+    /// The same on an output that is ours alone, 5 ms at a time.
+    Direct,
 }
 
 #[derive(Default, Clone)]
@@ -215,8 +217,12 @@ pub(crate) fn simulate(way: Way, scene: &Scene, seed: u64, seconds: usize) -> Sc
         c.arrives = c.arrival(scene, &mut rng);
         c
     }).collect();
+    let pull = if let Way::Direct = way { 5 * MS } else { scene.pull };
     let room = if let Way::Product { room_ms } = way { room_ms * MS } else { 1056 };
-    let mut product = Playback::new(chans.len(), 48_000, 1, scene.pull, scene.pull.max(scene.packet).div_ceil(MS), room);
+    let mut product = match way {
+        Way::Direct => Playback::direct(chans.len(), 48_000, 1, pull, scene.packet.div_ceil(MS)),
+        _ => Playback::new(chans.len(), 48_000, 1, pull, pull.max(scene.packet).div_ceil(MS), room),
+    };
     let mut before = Before {
         feeds: chans.iter().map(|_| {
             let (q, seen) = (Arc::new(Mutex::new(VecDeque::new())), Arc::new(AtomicU64::new(0)));
@@ -230,15 +236,16 @@ pub(crate) fn simulate(way: Way, scene: &Scene, seed: u64, seconds: usize) -> Sc
     debug_assert!(SILENT_AFTER_MS < 200, "a stall is longer than a pause in the packets");
     let (mut pass, mut woke) = (0u64, 0f64);
     let (mut buf, mut packet) = (vec![0f32; 4800], vec![0f32; scene.packet]);
-    let period = scene.pull as f64 / MS as f64;
-    while pass < 100 + seconds as u64 * 100 {
-        let extra = if rng.next() < scene.late_per_min / 6000.0 { rng.within(scene.late.0, scene.late.1) } else { 0.0 };
+    let period = pull as f64 / MS as f64;
+    let per_ten_ms = (P / pull).max(1) as u64;
+    while pass < (100 + seconds as u64 * 100) * per_ten_ms {
+        let extra = if rng.next() < scene.late_per_min / 6000.0 / per_ten_ms as f64 { rng.within(scene.late.0, scene.late.1) } else { 0.0 };
         let now = pass as f64 * period + rng.within(0.0, 3.4) + extra;
         // The engine takes its share at every pass up to now, whether we were there or not.
         while pass as f64 * period <= now {
             let at = pass as f64 * period;
             for (which, c) in chans.iter_mut().enumerate() {
-                for i in 0..scene.pull {
+                for i in 0..pull {
                     let v = c.device.pop_front();
                     c.heard(v, at + i as f64 / MS as f64, which == 0, &mut score);
                 }
@@ -258,7 +265,7 @@ pub(crate) fn simulate(way: Way, scene: &Scene, seed: u64, seconds: usize) -> Sc
                     packet.iter_mut().enumerate().for_each(|(i, x)| *x = (c.given + i) as f32 + 1.0);
                     c.given += scene.packet;
                     match way {
-                        Way::Product { .. } => product.take_in(which, now_ms, &packet),
+                        Way::Product { .. } | Way::Direct => product.take_in(which, now_ms, &packet),
                         Way::Before => {
                             let (_, q, seen) = &before.feeds[which];
                             let mut q = q.lock().unwrap();
@@ -277,6 +284,7 @@ pub(crate) fn simulate(way: Way, scene: &Scene, seed: u64, seconds: usize) -> Sc
         let padding = chans[0].device.len();
         let space = match way {
             Way::Product { .. } => product.space(now_ms, gap, padding, room),
+            Way::Direct => product.space(now_ms, gap, pull, 2 * pull),
             Way::Before => (room - padding).min((2 * P).saturating_sub(padding)),
         };
         if space == 0 {
@@ -285,7 +293,8 @@ pub(crate) fn simulate(way: Way, scene: &Scene, seed: u64, seconds: usize) -> Sc
         // Each channel is heard alone: the ramps could not be told apart in a mix. The product mixes one buffer
         // for all, so its lanes are played one at a time through the same call the backend makes.
         match way {
-            Way::Product { .. } => {
+            Way::Product { .. } | Way::Direct => {
+                let padding = if let Way::Direct = way { pull } else { padding };
                 let mut outs: Vec<&mut VecDeque<f32>> = chans.iter_mut().map(|c| &mut c.device).collect();
                 buf[..space].fill(0.0);
                 product.mix_each(&mut buf[..space], now_ms, padding, |lane, mixed| {

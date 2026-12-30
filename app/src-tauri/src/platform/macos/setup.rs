@@ -10,7 +10,7 @@ const REFUSED: &str = "macOS doesn't let FreeSeries hear your apps. Switch it on
 
 impl Setup for Permission {
     /// Waits for the user's answer. macOS asks once: after a no it is System Settings.
-    fn install_device(&self) -> Result<Vec<String>, String> {
+    fn install_device(&self, _: bool) -> Result<Vec<String>, String> {
         let yes = match allowed(SYSTEM_AUDIO) {
             Allowed::Yes => true,
             Allowed::No => false,
@@ -21,6 +21,10 @@ impl Setup for Permission {
             }
         };
         if yes { Ok(vec!["macOS lets FreeSeries hear your apps".into()]) } else { Err(REFUSED.into()) }
+    }
+
+    fn install_cable(&self) -> Result<Vec<String>, String> {
+        Err("On a Mac you install the virtual cable yourself.".into())
     }
 
     fn name_device(&self, _: &BTreeMap<String, String>) -> Result<Vec<String>, String> {

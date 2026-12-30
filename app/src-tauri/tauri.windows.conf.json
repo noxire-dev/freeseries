@@ -9,6 +9,8 @@
   "bundle": {
     "resources": [
       "resources/setup.ps1",
+      "resources/remove.ps1",
+      "resources/vbcable/*",
       "resources/fxvad/*"
     ],
     "windows": {

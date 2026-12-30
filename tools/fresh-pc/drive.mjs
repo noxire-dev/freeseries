@@ -1,5 +1,5 @@
 // Clicks through the real app over its WebView's debugging port. Called by run.ps1.
-//   node drive.mjs setup <out> | update <out> <version> | upgraded <out> <version>
+//   node drive.mjs setup <out> | cable <out> | update <out> <version> | upgraded <out> <version>
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -87,6 +87,14 @@ try {
     await click("Open the Mixer");
     await see("Playing on");
     await shot("3-mixer");
+  } else if (part === "cable") {
+    await see("Clean up my microphone too");
+    await shot("7-with-microphone");
+    await click("Install");
+    await see("Installed as FreeSeries", 180);
+    await click("Mic");
+    await see("You talk into");
+    await shot("8-microphone");
   } else if (part === "upgraded") {
     await newVersion();
     await see("Playing on", 40);

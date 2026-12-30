@@ -509,9 +509,9 @@ Sonar 1.109 in GG 126, the 0.4.1 release and master at f1e601b, on one PC with a
 
 **Where Sonar is ahead**
 - Game delay with spatial sound: its own costs nothing measurable, Atmos costs us 11 to 14 ms.
-- Steadiness: our delay lands up to 30 ms apart from one start to the next.
+- Steadiness: our delay lands up to 30 ms apart from one start to the next (changed below, not measured again).
 - CPU in silence. FreeSeries keeps playing when nothing does.
-- Peaks 6 dB over full scale: our limiter distorts at -37 dB, Sonar's at -50 dB.
+- Peaks 6 dB over full scale: our limiter distorts at -37 dB, Sonar's at -50 dB (fixed below: -150 dB on a steady tone, in a test).
 - Noise removal on what others say adds about 17 ms here and nothing measurable there.
 
 **Where FreeSeries is ahead:** the mic, Media on master, memory, disk, and a flat setting that is bit-exact (Sonar resamples, which nobody hears).
@@ -519,3 +519,17 @@ Sonar 1.109 in GG 126, the 0.4.1 release and master at f1e601b, on one PC with a
 **No winner:** drift (Sonar had no skips of its own in 80 minutes, so the suspicion from reading it was wrong; master none in 10) and dropouts (too few to call).
 
 **Open:** the 0.4.1 app reads 8 ms more than its engine, cause unknown. The app built from master was not measured.
+
+## Built after the comparison (2026-12-30)
+
+**VB-CABLE comes along.** The unchanged package is in the installer and goes on under the audio device's permission prompt. Setup has a tick box for it, the Mic page a button. A cable that doesn't install leaves the audio device alone. The uninstaller removes both drivers, each with a box; the cable's starts unticked when it was there before us. The download grew from 3.1 to 4.5 MB. VB-Audio's licence page allows this and the readme in their package doesn't, so a written yes is worth having.
+
+**The start.** Matched against the engine's log, a lead of 22 ms read 80 to 94 ms in the raw runs, 42 ms or more 102 to 119. So the spread between starts is the lead deepening on hiccups while the devices open, then stepping back once a minute. Now the first two seconds don't count, and one within the first ten seconds is forgotten after ten. Later hiccups keep their minute: forgetting those sooner gave 4 holes instead of 2 in the simulation.
+
+**Lowest delay.** `Plan::direct` opens the output in exclusive mode, 5 ms at a time, in the best format it takes at the channels' rate. Refused, it plays shared and Devices says why. Windows' engine no longer applies the volume there, so where the device can't do it itself, we do. Simulated against shared mode, delay after the capture and before the device: 23.0 against 36.4 ms, no holes in calm. A packet held up 5 to 20 ms is heard more often (7 holes against 3 in three minutes of six a minute). The stream has 10 ms in hand where shared mode has 22 and up, so a late wake is a hole.
+
+**Rest.** After five minutes without sound and without anyone at the keyboard, the output and the silent streams stop. Any sound or any key brings them back; the channels' devices hold 200 ms, so its start isn't lost. Silence alone isn't enough, because some receivers and HDMI screens swallow the start of a sound that wakes them. Of the 7 to 9 % of a core in silence, about 7 were the Windows audio service, and that stays while somebody is there. The mic path doesn't rest.
+
+**The limiter** waits 25 ms before it recovers, so it no longer follows each half wave of a bass note.
+
+**Not proven on hardware:** everything above except the installer build and a dry run of the uninstall script. Lowest delay on the Arctis, its volume there, the rest and what it does to sleep, and the spread between starts need the owner's headset. The app's 8 ms over its engine was read on 0.4.1, whose output code is gone; it has to be read again on this one.

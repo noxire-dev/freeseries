@@ -45,6 +45,7 @@ const CHECKS: Record<keyof Kept, Check> = {
   outputs: list(output),
   removed: list(output),
   autoSwitch: yes,
+  direct: yes,
   chosen: orNull(text),
   hotkeys: yes,
   shortcuts: (v) => isObject(v) && ACTIONS.every(({ action }) => v[action] === null || isShortcut(v[action])),

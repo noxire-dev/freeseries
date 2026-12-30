@@ -2,3 +2,4 @@
 # and Windows refuses the install (0xE000024B).
 app/src-tauri/resources/fxvad/* -text
 .githooks/* text eol=lf
+app/src-tauri/resources/vbcable/* -text

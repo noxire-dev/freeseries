@@ -2,7 +2,7 @@
 
 Game, music, friends, each with its own sound. FreeSeries is a free, open-source alternative to SteelSeries Sonar for Windows: a mixer with a volume and an EQ for each, and a microphone without the background noise.
 
-It is a 3 MB download and works with any headphones. No account, no ads, no telemetry.
+It is a 4.5 MB download and works with any headphones. No account, no ads, no telemetry.
 
 **[Download for Windows](https://github.com/noxire-dev/freeseries/releases/latest/download/FreeSeries-setup.exe)** (beta, Windows 11). [What Windows will ask](#install)
 
@@ -27,7 +27,7 @@ Drag the points while you listen. The dashed line is the correction for the head
 
 **Voices**
 
-- **Your mic without the noise**, in Discord and games, with an EQ of its own. Needs the free [VB-CABLE](https://vb-audio.com/Cable/).
+- **Your mic without the noise**, in Discord and games, with an EQ of its own. The virtual microphone, [VB-CABLE](https://www.vb-cable.com), comes along.
 - **Your friends without theirs.** The same noise removal on the Chat channel.
 
 **Out of your way**
@@ -137,7 +137,7 @@ Added latency on an Arctis Nova Pro Wireless, measured on 30 December 2026 with 
 | 0.4.1 | about 42 ms | about 56 ms |
 | the source on master | about 32 ms | about 43 ms |
 
-These are medians of the engine alone, and it lands up to 30 ms apart from one start to the next. The whole 0.4.1 app, with an EQ, the mic and Atmos on, measured 64 ms. A large part is structural: a second pass through shared-mode WASAPI at its 10 ms period, plus the virtual device's own tap. The rest is what FreeSeries keeps in hand against late packets. Opening the output in exclusive mode takes about 31 ms off; that is measured and not shipped, because it locks every other app out of the device. The mic path is about 130 ms, most of it in VB-CABLE.
+These are medians of the engine alone, and it landed up to 30 ms apart from one start to the next. Most of that was 10 to 30 ms kept for minutes after a hiccup in the first seconds; 0.5.0 lets go of it after ten seconds, which is simulated and not measured yet. The whole 0.4.1 app, with an EQ, the mic and Atmos on, measured 64 ms. A large part is structural: a second pass through shared-mode WASAPI at its 10 ms period, plus the virtual device's own tap. The rest is what FreeSeries keeps in hand against late packets. **Lowest delay** in Devices takes the output in exclusive mode. That is about 13 ms less in simulation. It is off by default, because no other app can play on the device meanwhile. The mic path is about 130 ms, most of it in VB-CABLE.
 
 ## Install
 
@@ -145,13 +145,15 @@ These are medians of the engine alone, and it lands up to 30 ms apart from one s
 2. The installer isn't code-signed yet, so Windows shows "Windows protected your PC". Choose **More info**, then **Run anyway**. If you'd rather check first: the SHA-256 is next to the download on the [release page](https://github.com/noxire-dev/freeseries/releases/latest), and GitHub builds the installer from this source in the open.
 3. FreeSeries opens on a setup page with two steps. **Install** adds the virtual audio device; Windows asks for permission once. Then choose what you listen on and press **Start**.
 
-For the microphone, install [VB-CABLE](https://vb-audio.com/Cable/) and restart Windows; FreeSeries renames its ends so the right one is obvious. Leave spatial sound off on your real headphones and on for the FreeSeries device. If you use FxSound, quit it while FreeSeries runs: both want to be the Windows output. Its own device is left alone. If Equalizer APO is active on the headphones FreeSeries plays to, turn it off there, or you hear two EQs.
+**The microphone.** The first step also installs VB-CABLE, the virtual microphone Discord listens to, under the same permission. Untick "Clean up my microphone too" if you don't want it; the Mic page can install it later. FreeSeries names its ends so the right one is obvious. Some PCs show it only after a restart. VB-CABLE is made by VB-Audio Software and comes unchanged from [www.vb-cable.com](https://www.vb-cable.com). It is donationware, all participations are welcome.
+
+Leave spatial sound off on your real headphones and on for the FreeSeries device. If you use FxSound, quit it while FreeSeries runs: both want to be the Windows output. Its own device is left alone. If Equalizer APO is active on the headphones FreeSeries plays to, turn it off there, or you hear two EQs.
 
 FreeSeries reads a running game's name to find its sound and puts nothing inside the game. No anti-cheat maker has approved it.
 
 **Updates.** FreeSeries asks GitHub once a day whether there is a new version and says so in Settings and in the tray menu. Nothing installs until you click Update; your settings stay. Running a newer installer over the old version does the same. The daily look can be switched off. The only other time it goes online is for a headphone correction you search for.
 
-**Removing it.** Uninstall it in Windows Settings; Windows gets your old output back. The audio device stays, because removing a driver needs administrator rights: Device Manager lists it as "FxSound Audio Enhancer" under Sound, video and game controllers.
+**Removing it.** Uninstall it in Windows Settings; Windows gets your old output back. The uninstaller also removes the FreeSeries audio device and VB-CABLE, and Windows asks for permission for that. Untick either to keep it. A VB-CABLE that was there before FreeSeries starts unticked, and FxSound's own device is never touched.
 
 ### From source
 

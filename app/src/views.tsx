@@ -862,6 +862,10 @@ export function Devices(p: {
   /** Why Windows couldn't be pointed at us. */
   defaultError: string | null;
   onAutoSwitch(enabled: boolean): void;
+  /** FreeSeries takes the output for itself alone, and why it couldn't. */
+  direct: boolean;
+  onDirect(on: boolean): void;
+  notDirect: string | null;
   onSource(id: string): void;
   onOutputs(outputs: SavedOutput[]): void;
   onRunning(running: boolean): void;
@@ -1024,6 +1028,33 @@ export function Devices(p: {
         </button>
         {(p.problem || (p.list.known && p.list.late)) && <span className="hint">{p.problem ?? NO_LIST}</span>}
       </div>
+      {(p.outputs.length > 1 || (SYSTEM.directOutput && p.outputs.length > 0)) && (
+        <ul className="group group-below">
+          {p.outputs.length > 1 && (
+            <li>
+              <label className="row">
+                <span className="row-title">Switch outputs automatically</span>
+                <input type="checkbox" role="switch" className="switch" checked={p.autoSwitch} onChange={(e) => p.onAutoSwitch(e.target.checked)} />
+              </label>
+            </li>
+          )}
+          {SYSTEM.directOutput && (
+            <li>
+              <label className="row row-explained">
+                <span className="row-title">
+                  Lowest delay
+                  {p.direct && p.running && p.notDirect ? (
+                    <small className="is-problem" role="status">Not possible right now: {p.notDirect}. Sound plays the normal way.</small>
+                  ) : (
+                    <small>FreeSeries takes the output for itself. Apps can't play straight to it, its own spatial sound is skipped, and you can't listen to your mic.</small>
+                  )}
+                </span>
+                <input type="checkbox" role="switch" className="switch" checked={p.direct} onChange={(e) => p.onDirect(e.target.checked)} />
+              </label>
+            </li>
+          )}
+        </ul>
+      )}
       {doubled.length > 0 && (
         <p className="notice">
           Spatial sound is also switched on for {doubled.join(" and ")}. Sound that a channel already made spatial goes through it a second
@@ -1040,16 +1071,6 @@ export function Devices(p: {
             Open Sound settings
           </button>
         </p>
-      )}
-      {p.outputs.length > 1 && (
-        <ul className="group group-below">
-          <li>
-            <label className="row">
-              <span className="row-title">Switch outputs automatically</span>
-              <input type="checkbox" role="switch" className="switch" checked={p.autoSwitch} onChange={(e) => p.onAutoSwitch(e.target.checked)} />
-            </label>
-          </li>
-        </ul>
       )}
       {available.length > 0 && (
         <ul className="group group-below">
@@ -1495,7 +1516,11 @@ export function Setup(p: {
   onMakeDefault(): void;
   /** Windows is asking, or the driver is being installed. */
   installing: boolean;
-  onInstall(): void;
+  onInstall(cable: boolean): void;
+  /** The virtual microphone is on this PC. */
+  cableThere: boolean;
+  /** Why it didn't come along. */
+  cableError: string | null;
   error: string | undefined;
   onError(error: string | null): void;
   /** Id of the output Windows plays to. */
@@ -1506,6 +1531,7 @@ export function Setup(p: {
   const { starting, windowsDefault: defaultId } = p;
   const [picked, setPicked] = useState<string>();
   const [withWindows, setWithWindows] = useState(true);
+  const [withCable, setWithCable] = useState(true);
   useEffect(() => void (p.again && p.startup.startsWithWindows().then(setWithWindows, () => {})), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Headphones get plugged in, and the default can change, while this page is open.
@@ -1557,10 +1583,24 @@ export function Setup(p: {
             ) : !p.list.known ? (
               <p className="step-state">{p.list.late && NO_LIST}</p>
             ) : (
-              <button className="button button-primary" onClick={p.onInstall} disabled={p.installing}>
-                {p.installing ? `Waiting for ${OS}…` : SYSTEM.setupButton}
-              </button>
+              <>
+                {SYSTEM.bringsCable && !p.cableThere && (
+                  <label className="choice choice-tall">
+                    <input type="checkbox" checked={withCable} disabled={p.installing} onChange={(e) => setWithCable(e.target.checked)} />
+                    <span>
+                      Clean up my microphone too
+                      <small>
+                        Installs {SYSTEM.cableAbout}
+                      </small>
+                    </span>
+                  </label>
+                )}
+                <button className="button button-primary" onClick={() => p.onInstall(SYSTEM.bringsCable && !p.cableThere && withCable)} disabled={p.installing}>
+                  {p.installing ? `Waiting for ${OS}…` : SYSTEM.setupButton}
+                </button>
+              </>
             )}
+            {p.cableError && <p className="hint hint-below" role="status">Your output works. The microphone doesn't yet: {p.cableError}</p>}
           </>,
         )}
         {step(
@@ -2351,12 +2391,18 @@ export function Mic(p: {
   onMic(mic: SavedMic): void;
   onRefresh(): void;
   onCableSite(): void;
+  onInstallCable(): void;
+  /** Something is being installed. */
+  installing: boolean;
+  cableError: string | null;
   /** The outgoing voice, for the Mic EQ's analyser. Null while the mic is off. */
   spectrum: (() => Promise<number[] | null>) | null;
   onAnalysing(on: boolean): void;
   onUndoEq: (() => void) | null;
   /** Where "Hear yourself" would play. Null: there is no output yet. */
   listenOn: string | null;
+  /** That output is FreeSeries' alone, so the mic's own playback can't get in. */
+  alone: boolean;
 }) {
   const [checked, setChecked] = useState(false);
   const mics = p.mics.filter((d) => !isCable(d)); // the cable's own output is what apps listen to, not a mic to clean
@@ -2381,14 +2427,25 @@ export function Mic(p: {
           FreeSeries cleans up your microphone and hands the result to Discord, Teams and your games as a microphone of its own. That needs a virtual audio cable: {SYSTEM.cableAbout}
         </p>
         <div className="actions">
-          <button className="button button-primary" onClick={p.onCableSite}>
-            {SYSTEM.getCable}
-          </button>
+          {SYSTEM.bringsCable ? (
+            <button className="button button-primary" onClick={p.onInstallCable} disabled={p.installing}>
+              {p.installing ? `Waiting for ${OS}…` : "Install VB-CABLE"}
+            </button>
+          ) : (
+            <button className="button button-primary" onClick={p.onCableSite}>
+              {SYSTEM.getCable}
+            </button>
+          )}
           <button className="button" onClick={() => (setChecked(true), p.onRefresh())}>
             Check again
           </button>
+          {SYSTEM.bringsCable && (
+            <button className="link" onClick={p.onCableSite}>
+              About VB-CABLE
+            </button>
+          )}
         </div>
-        <p className="hint hint-below" role="status">{p.cableList.late ? NO_LIST : checked ? SYSTEM.cableMissing : SYSTEM.cableInstall}</p>
+        <p className={`hint hint-below${p.cableError ? " is-problem" : ""}`} role="status">{p.cableError ? p.cableError : p.cableList.late ? NO_LIST : checked ? SYSTEM.cableMissing : SYSTEM.cableInstall}</p>
       </div>
     );
   }
@@ -2516,9 +2573,9 @@ export function Mic(p: {
             <label className="row">
               <span className="row-title">
                 Hear yourself
-                <small>{p.listenOn ? `On ${p.listenOn}, about 0.1 s late` : "Add your headphones in Devices first"}</small>
+                <small>{!p.listenOn ? "Add your headphones in Devices first" : p.alone ? "Not while Lowest delay is on in Devices" : `On ${p.listenOn}, about 0.1 s late`}</small>
               </span>
-              <input type="checkbox" role="switch" className="switch" checked={p.mic.monitor && !!p.listenOn} disabled={!p.listenOn} onChange={(e) => p.onMic({ ...p.mic, monitor: e.target.checked })} />
+              <input type="checkbox" role="switch" className="switch" checked={p.mic.monitor && !!p.listenOn && !p.alone} disabled={!p.listenOn || p.alone} onChange={(e) => p.onMic({ ...p.mic, monitor: e.target.checked })} />
             </label>
           </li>
         </ul>

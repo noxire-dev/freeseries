@@ -4,9 +4,9 @@
 ; Not during an update: the installer runs this uninstaller first, and deleting the task there
 ; would silently switch "Start with Windows" off with every new version.
 ;
-; The freeseries audio device stays installed. Removing a driver needs administrator rights, which
-; this per-user uninstaller doesn't have. Device Manager lists it as "FxSound Audio Enhancer", once
-; per channel; Settings > Removing FreeSeries says so.
+; The audio devices go too, for the boxes ticked on the first page (installer.nsi). Removing a driver needs administrator
+; rights, which this per-user uninstaller doesn't have, so remove.ps1 asks for them, once for both. A no there keeps the
+; devices and removes the rest. A silent uninstall shows no page and asks nothing, so they stay.
 !macro NSIS_HOOK_PREUNINSTALL
   ${If} $UpdateMode <> 1
     ; People uninstall while the app runs. Closing it from here ends its watchdog too, so Windows would go on playing into
@@ -17,6 +17,33 @@
     nsExec::Exec 'schtasks.exe /Delete /TN "freeseries" /F'
     Pop $0
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --watchdog 0 "$APPDATA\${BUNDLEID}\handback.json"'
+    ; Last: until here the devices are in use.
+    StrCpy $R8 ""
+    ${If} $RemoveDeviceState = 1
+      StrCpy $R8 "-Device"
+    ${EndIf}
+    ${If} $RemoveCableState = 1
+      StrCpy $R8 "$R8 -Cable"
+    ${EndIf}
+    ${If} $R8 != ""
+      DetailPrint "Removing the audio devices"
+      InitPluginsDir
+      ClearErrors
+      ; The script answers through a file: this call gives no exit code. No file: the prompt was answered with No.
+      ExecShellWait "runas" "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\remove.ps1" $R8 -Result "$PLUGINSDIR\removed.txt"' SW_HIDE
+      StrCpy $R9 ""
+      ClearErrors
+      FileOpen $R7 "$PLUGINSDIR\removed.txt" r
+      ${IfNot} ${Errors}
+        FileRead $R7 $R9 1
+        FileClose $R7
+      ${EndIf}
+      ${If} $R9 == "2"
+        MessageBox MB_OK|MB_ICONINFORMATION "$(removeRestart)" /SD IDOK
+      ${ElseIf} $R9 != "0"
+        MessageBox MB_OK|MB_ICONINFORMATION "$(removeStayed)" /SD IDOK
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 !macroend
 

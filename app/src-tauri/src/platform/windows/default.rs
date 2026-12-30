@@ -54,7 +54,7 @@ pub fn keeping_the_default<T>(install: impl FnOnce() -> T) -> T {
 }
 
 /// The playback ends of VB-CABLE: what goes in there comes out as a microphone, not as sound.
-fn cables() -> Vec<String> {
+pub fn cables() -> Vec<String> {
     Wasapi.outputs().unwrap_or_default().into_iter().filter(|d| d.name.to_lowercase().contains("vb-audio virtual cable")).map(|d| d.id).collect()
 }
 

@@ -22,6 +22,13 @@ pub(crate) const CUSHION_MS: usize = 12;
 /// 11-02 had 5-10 such seconds a day while gaming, nearly all 10-30 ms late, which the ceiling covers.
 pub(crate) const CUSHION_STEP_MS: usize = 10;
 const CUSHION_RELAX_SECONDS: u32 = 60;
+/// After a hiccup in the first seconds of a session it steps back this soon instead. Devices run unevenly when they have
+/// just been opened, which says nothing about the PC, and it cost 10 to 30 ms for minutes: nearly all the difference
+/// between one start and the next (2026-12-30: 80 to 94 ms at a lead of 22, 102 to 119 at 42 or more).
+const CUSHION_RELAX_AT_START: u32 = 10;
+/// How long the start lasts, and how long a hiccup in it isn't even counted.
+const STARTING_SECONDS: u32 = 10;
+const OPENING_SECONDS: u32 = 2;
 
 /// The cushion's depth over time; see `CUSHION_STEP_MS`.
 pub(crate) struct Cushion {
@@ -30,11 +37,13 @@ pub(crate) struct Cushion {
     max: usize,
     depth: usize,
     quiet_seconds: u32,
+    /// Quiet seconds before a step back.
+    relax: u32,
 }
 
 impl Cushion {
     pub(crate) fn new(per_ms: usize, base_ms: usize, max_ms: usize) -> Cushion {
-        Cushion { per_ms, base: base_ms * per_ms, max: max_ms * per_ms, depth: base_ms * per_ms, quiet_seconds: 0 }
+        Cushion { per_ms, base: base_ms * per_ms, max: max_ms * per_ms, depth: base_ms * per_ms, quiet_seconds: 0, relax: CUSHION_RELAX_SECONDS }
     }
 
     /// Once a second, with how many times playback ran dry: the depth to use from now on.
@@ -46,13 +55,13 @@ impl Cushion {
             self.depth = (self.depth + step).min(max);
         } else if self.depth > base {
             self.quiet_seconds += 1;
-            if self.quiet_seconds >= CUSHION_RELAX_SECONDS {
+            if self.quiet_seconds >= self.relax {
                 self.quiet_seconds = 0;
                 self.depth = self.depth.saturating_sub(step).max(base);
             }
         }
         if self.depth != was {
-            log::info!("cushion {} -> {} ms: {}", was / self.per_ms, self.depth / self.per_ms, if dry > 0 { "playback ran dry" } else { "a quiet minute" });
+            log::info!("cushion {} -> {} ms: {}", was / self.per_ms, self.depth / self.per_ms, if dry > 0 { "playback ran dry" } else { "fine since" });
         }
         self.depth
     }
@@ -307,6 +316,13 @@ pub(crate) struct Playback {
     in_hand: usize,
     played: usize,
     dry: u32,
+    /// Since it was opened.
+    seconds: u32,
+    /// The output is ours alone (`direct`): it takes exactly `pull` frames at every wake, and plays the `pull` before them
+    /// meanwhile.
+    whole: bool,
+    /// Frames by which what is in hand goes up and down between two packets, because the output comes more often than they do.
+    swing: usize,
 }
 
 impl Playback {
@@ -323,12 +339,26 @@ impl Playback {
             lanes: (0..lanes).map(|_| Lane { feed: feed(), cut_short: false, held: false, least: usize::MAX, most: 0, seconds_over: 0 }).collect(),
             tuning: Tuning { cushion: 0, slack: 2 * per_ms * frame, frame, per_ms: per_ms * frame },
             lead: Cushion::new(per_ms, lead, deepest),
+            seconds: 0,
             pull,
             second: rate,
             in_hand: 0,
             played: 0,
             dry: 0,
+            whole: false,
+            swing: 0,
         }
+    }
+
+    /// For an output nobody else plays on. `packet_ms`: how often the channels deliver. In hand after a packet: that packet,
+    /// what the output is playing, one more helping for the wake that comes just before the next packet, and the spare.
+    pub(crate) fn direct(lanes: usize, rate: usize, frame: usize, pull: usize, packet_ms: usize) -> Playback {
+        let per_ms = rate / 1000;
+        let lead = packet_ms + (2 * pull).div_ceil(per_ms) + LEAD_SPARE_MS;
+        let mut p = Playback::new(lanes, rate, frame, pull, packet_ms, usize::MAX);
+        p.lead = Cushion::new(per_ms, lead, lead + LEAD_GROWS_MS);
+        (p.whole, p.swing) = (true, (packet_ms * per_ms).saturating_sub(pull));
+        p
     }
 
     fn lead_ms(period_ms: usize) -> usize {
@@ -378,6 +408,9 @@ impl Playback {
         // With no more room in it, a deeper lead would be delay for nothing.
         self.dry += (ready != usize::MAX && padding == 0 && late && self.lead.depth < size) as u32;
         self.in_hand = padding; // `mix_into` adds to it
+        if self.whole {
+            return self.pull;
+        }
         // About to run out: what the output takes next goes out without the channel that is late. Not a frame more, or
         // there is silence in it while the output still holds enough.
         let wanted = self.lead.depth.saturating_sub(padding).min(ready).max(self.pull.saturating_sub(padding));
@@ -422,7 +455,14 @@ impl Playback {
         if self.dry > 0 {
             log::warn!("playback ran dry {} times in the last second", self.dry);
         }
-        let lead = self.lead.after_second(std::mem::take(&mut self.dry));
+        self.seconds = self.seconds.saturating_add(1);
+        let dry = std::mem::take(&mut self.dry);
+        let was = self.lead.depth;
+        if dry > 0 {
+            self.lead.relax = if self.seconds <= STARTING_SECONDS { CUSHION_RELAX_AT_START } else { CUSHION_RELAX_SECONDS };
+        }
+        let lead = self.lead.after_second(if self.seconds > OPENING_SECONDS { dry } else { 0 });
+        let stepped_back = lead < was; // on purpose, so what is over goes now
         let slack = self.tuning.slack / self.tuning.frame;
         let backlog = BACKLOG_MS * self.lead.per_ms;
         for l in &mut self.lanes {
@@ -432,11 +472,11 @@ impl Playback {
             } else if l.most + slack < lead {
                 l.seconds_over = 0;
                 l.feed.ease_by(-((lead - l.most) as isize));
-            } else if l.least > lead + slack {
+            } else if l.least + self.swing > lead + slack {
                 l.seconds_over += 1;
-                if l.seconds_over >= EASE_AFTER_SECONDS || l.least > lead + backlog {
+                if stepped_back || l.seconds_over >= EASE_AFTER_SECONDS || l.least + self.swing > lead + backlog {
                     l.seconds_over = 0;
-                    l.feed.ease_by((l.least - lead) as isize);
+                    l.feed.ease_by((l.least + self.swing - lead) as isize);
                 }
             } else {
                 l.seconds_over = 0;
@@ -617,6 +657,29 @@ mod tests {
         });
     }
 
+    /// The output holds 10 ms there, so a late wake is a hole and those rows are left out. A packet held up for longer than
+    /// the lead is heard a little more often than in shared mode: that is the price of 13 ms less.
+    #[test]
+    fn an_output_of_our_own_is_quicker_and_doesnt_tick() {
+        std::thread::scope(|s| {
+            for scene in rows().into_iter().filter(|r| r.late_per_min == 0.0 && r.pull == 480 && r.packet == 480) {
+                s.spawn(move || {
+                    let run = |way| {
+                        let mut sum = Score::default();
+                        (1..=3).for_each(|seed| sum.add(&simulate(way, &scene, seed, 60)));
+                        sum
+                    };
+                    let (shared, own) = (run(Way::Product { room_ms: 60 }), run(Way::Direct));
+                    println!("{:40} shared {:3} holes {:5.1} ms   own {:3} holes {:5.1} ms", scene.name, shared.holes, shared.delay_ms(), own.holes, own.delay_ms());
+                    assert_eq!(own.cuts, 0, "{}", scene.name);
+                    let price = if scene.held_per_min > 0.0 { 4 } else { 0 };
+                    assert!(own.holes <= shared.holes + price, "{}: {} holes, shared has {}", scene.name, own.holes, shared.holes);
+                    assert!(own.delay_ms() < shared.delay_ms() - 3.0, "{}: {:.1} ms, shared has {:.1}", scene.name, own.delay_ms(), shared.delay_ms());
+                });
+            }
+        });
+    }
+
     /// Its 10.16 ms were rounded up to 11, so the output looked nearly empty when it wasn't, and got silence: a tick
     /// every 7 minutes. Less than that and the two periods passing each other don't show it.
     #[test]
@@ -666,6 +729,22 @@ mod tests {
         (0..6200).for_each(|_| wake(&mut p, 10, true));
         assert_eq!(lead(&p), 42, "a quiet minute takes one step back");
         assert_eq!(Playback::new(1, 48_000, 1, 960, 20, 48 * 90).lead.depth / 48, 42, "two of a slower device's periods");
+    }
+
+    #[test]
+    fn a_hiccup_right_after_the_start_costs_no_minute_of_delay() {
+        let mut p = Playback::new(1, 48_000, 1, 480, 10, 48 * 60);
+        let mut second = |dry| {
+            p.dry = dry;
+            p.steer(0);
+            p.lead.depth / 48
+        };
+        assert_eq!([second(9), second(3)], [22, 22], "the devices are still opening");
+        assert_eq!(second(1), 32, "after that it counts");
+        assert_eq!((0..10).map(|_| second(0)).last(), Some(22), "and is over ten seconds later");
+        assert_eq!(second(1), 32);
+        assert_eq!((0..59).map(|_| second(0)).last(), Some(32), "one while it runs has a minute");
+        assert_eq!(second(0), 22);
     }
 
     #[test]

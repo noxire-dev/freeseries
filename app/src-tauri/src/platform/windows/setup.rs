@@ -14,6 +14,25 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub struct ScriptSetup {
     pub script: PathBuf,
     pub package: PathBuf,
+    /// Where the app keeps its files.
+    pub data: PathBuf,
+}
+
+/// Left in the app's folder when VB-CABLE was on this PC before FreeSeries: something else may need it, so the uninstaller
+/// (windows/installer.nsi) then doesn't tick "Remove VB-CABLE".
+const CABLE_WAS_HERE: &str = "cable-was-here";
+
+/// `before`: whether the cable was there when setup started. Only a first setup can tell whose it is: once FreeSeries has
+/// played, the cable may well have been installed for it.
+fn note_whose_cable(data: &std::path::Path, before: bool) {
+    let note = data.join(CABLE_WAS_HERE);
+    if !before {
+        let _ = std::fs::remove_file(note);
+    } else if !data.join(crate::HANDBACK_FILE).exists() {
+        if let Err(e) = std::fs::write(note, "") {
+            log::warn!("couldn't note that VB-CABLE was here before: {e}");
+        }
+    }
 }
 
 /// Quotes a value as a PowerShell single-quoted string. PowerShell takes the curly quotes for the straight one.
@@ -92,8 +111,14 @@ impl ScriptSetup {
 }
 
 impl Setup for ScriptSetup {
-    fn install_device(&self) -> Result<Vec<String>, String> {
-        super::default::keeping_the_default(|| self.run(true, &[]))
+    fn install_device(&self, cable: bool) -> Result<Vec<String>, String> {
+        note_whose_cable(&self.data, !super::default::cables().is_empty());
+        super::default::keeping_the_default(|| self.run(true, if cable { &["-Cable"] } else { &[] }))
+    }
+
+    fn install_cable(&self) -> Result<Vec<String>, String> {
+        note_whose_cable(&self.data, !super::default::cables().is_empty());
+        self.run(true, &["-CableOnly"])
     }
 
     fn name_device(&self, known: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
@@ -141,7 +166,7 @@ mod tests {
         fn script(&self, name: &str, text: &str) -> ScriptSetup {
             let script = self.0.join(name);
             std::fs::write(&script, text).unwrap();
-            ScriptSetup { script, package: self.0.clone() }
+            ScriptSetup { script, package: self.0.clone(), data: self.0.clone() }
         }
     }
     impl Drop for Folder {
@@ -167,11 +192,26 @@ mod tests {
     /// `arrives` what Windows shows after an install, `pnp` the driver's state in Device Manager.
     /// Returns the outcome, how many devices were installed, and the endpoints afterwards.
     fn setup_on(pc: &str, devices: &str, arrives: &str, pnp: &str, extra: &[&str]) -> (Result<Vec<String>, String>, usize, String) {
+        let (outcome, installs, after, _) = setup_with_cable(pc, devices, arrives, pnp, "", extra);
+        (outcome, installs, after)
+    }
+
+    /// `cable`: "" installs and shows up at once, "there" is installed already, "late" shows up after a restart, "damaged"
+    /// is a package that isn't VB-Audio's. Also returns how its installer was called.
+    fn setup_with_cable(pc: &str, devices: &str, arrives: &str, pnp: &str, cable: &str, extra: &[&str]) -> (Result<Vec<String>, String>, usize, String, String) {
         const FAKES: &str = r#"
 $env:ProgramFiles = $PSScriptRoot # nobody's FxSound
 function Checkpoint-Computer { }
 function Start-Sleep { }
-function Get-PnpDevice { if ('@PNP@') { [pscustomobject]@{ HardwareID = @('Root\FXVAD'); InstanceId = 'ROOT\MEDIA\0001'; Status = $(if ('@PNP@' -eq 'CM_PROB_NONE') { 'OK' } else { 'Error' }); Problem = '@PNP@' } } }
+$script:cableThere = '@CABLE@' -eq 'there'
+function Start-Process {
+    param($FilePath, $ArgumentList, [switch]$PassThru)
+    if (-not (Test-Path -LiteralPath $FilePath)) { throw 'not unpacked' }
+    Add-Content -LiteralPath "$PSScriptRoot\cable.txt" "$ArgumentList"
+    if ('@CABLE@' -eq '') { [Endpoint]::Cable = $true }
+    return [pscustomobject]@{} | Add-Member -PassThru ScriptMethod WaitForExit { $true }
+}
+function Get-PnpDevice { if ($script:cableThere) { [pscustomobject]@{ HardwareID = @('VBAudioVACWDM'); InstanceId = 'ROOT\MEDIA\0009'; Status = 'OK'; Problem = 'CM_PROB_NONE' } }; if ('@PNP@') { [pscustomobject]@{ HardwareID = @('Root\FXVAD'); InstanceId = 'ROOT\MEDIA\0001'; Status = $(if ('@PNP@' -eq 'CM_PROB_NONE') { 'OK' } else { 'Error' }); Problem = '@PNP@' } } }
 class RootDev {
     static [bool] Install([string]$inf, [string]$id) {
         Add-Content -LiteralPath "$PSScriptRoot\installs.txt" 'one'
@@ -181,6 +221,10 @@ class RootDev {
 }
 class Endpoint {
     static [string[]]$All = @('@DEVICES@' -split ';' | Where-Object { $_ -and $_ -ne 'off' })
+    static [bool]$Cable = $false
+    static [bool] Has([int]$flow, [string]$driver) { return [Endpoint]::Cable }
+    static [string[]] Defaults() { return @() }
+    static [string[]] PutBack([string[]]$before, [string]$driver) { return @() }
     static [bool] SwitchedOff([string]$driver) { return '@DEVICES@' -eq 'off' }
     static [string[]] List([string]$driver) { return [Endpoint]::All }
     static [string[]] Rename([string]$driver, [string[]]$names, [string[]]$known, [string[]]$foreign, [bool]$apply) {
@@ -205,7 +249,7 @@ class Endpoint {
         let (_, after) = rest.split_once("\n'@\n").unwrap();
         let start = "$ErrorActionPreference = 'Stop'\n";
         assert!(before.contains(start));
-        let fakes = FAKES.replace("@PNP@", pnp).replace("@ARRIVES@", arrives).replace("@DEVICES@", devices);
+        let fakes = FAKES.replace("@PNP@", pnp).replace("@ARRIVES@", arrives).replace("@DEVICES@", devices).replace("@CABLE@", cable);
         let text = format!("{before}\n{after}").replacen(start, &format!("{start}{fakes}"), 1);
 
         // The signature check is the real one, on the real files, in a folder PowerShell would read as a pattern.
@@ -213,9 +257,16 @@ class Endpoint {
         for file in ["fxvad.sys", "fxvadntamd64.cat"] {
             std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/fxvad").join(file), dir.0.join(file)).unwrap();
         }
+        let package = "vbcable/VBCABLE_Driver_Pack46.zip";
+        std::fs::create_dir_all(dir.0.join("vbcable")).unwrap();
+        let mut zip = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources").join(package)).unwrap();
+        if cable == "damaged" {
+            zip[1000] ^= 1;
+        }
+        std::fs::write(dir.0.join(package), zip).unwrap();
         let outcome = dir.script("setup.ps1", &text).run(false, extra);
         let read = |name: &str| std::fs::read_to_string(dir.0.join(name)).unwrap_or_default();
-        (outcome, read("installs.txt").lines().count(), read("after.txt").trim().to_string())
+        (outcome, read("installs.txt").lines().count(), read("after.txt").trim().to_string(), read("cable.txt").trim().to_string())
     }
 
     const ADD_MEDIA: [&str; 3] = ["-AddInstance", "-Channel", "Media"];
@@ -256,6 +307,49 @@ class Endpoint {
         let (outcome, installs, after) = setup_on("fresh", "", "Speakers=new", "", &[]);
         assert!(outcome.is_ok(), "{outcome:?}");
         assert_eq!((installs, after.as_str()), (1, "FreeSeries=new"));
+    }
+
+    fn problem(outcome: &Result<Vec<String>, String>) -> Option<String> {
+        outcome.as_ref().unwrap().iter().find_map(|l| l.strip_prefix("cable problem: ").map(str::to_string))
+    }
+
+    #[test]
+    fn the_cable_comes_along_with_the_device() {
+        let (outcome, installs, after, called) = setup_with_cable("both", "", "Speakers=new", "", "", &["-Cable"]);
+        assert_eq!((problem(&outcome), installs, after.as_str(), called.as_str()), (None, 1, "FreeSeries=new", "-i -h"));
+        let (outcome, _, _, called) = setup_with_cable("has-one", "", "Speakers=new", "", "there", &["-Cable"]);
+        assert_eq!((problem(&outcome), called.as_str()), (None, ""), "one that is there is left alone");
+    }
+
+    #[test]
+    fn a_cable_that_fails_does_not_fail_the_device() {
+        let (outcome, installs, _, _) = setup_with_cable("late", "", "Speakers=new", "", "late", &["-Cable"]);
+        assert!(problem(&outcome).unwrap().contains("after a restart"));
+        assert_eq!(installs, 1);
+        let (outcome, _, after, called) = setup_with_cable("damaged", "", "Speakers=new", "", "damaged", &["-Cable"]);
+        assert!(problem(&outcome).unwrap().contains("damaged"));
+        assert_eq!((after.as_str(), called.as_str()), ("FreeSeries=new", ""), "what isn't VB-Audio's is not run");
+    }
+
+    #[test]
+    fn the_cable_asked_for_alone_counts_and_leaves_the_device() {
+        let (outcome, installs, _, _) = setup_with_cable("alone", "", "", "", "late", &["-CableOnly"]);
+        assert!(outcome.unwrap_err().contains("after a restart"));
+        assert_eq!(installs, 0);
+        assert!(setup_with_cable("alone-ok", "", "", "", "", &["-CableOnly"]).0.is_ok());
+    }
+
+    #[test]
+    fn a_cable_from_before_freeseries_is_remembered() {
+        let dir = Folder::new("whose-cable");
+        let noted = || dir.0.join(CABLE_WAS_HERE).exists();
+        note_whose_cable(&dir.0, true);
+        assert!(noted());
+        note_whose_cable(&dir.0, false); // it was removed since, and this one is ours
+        assert!(!noted());
+        std::fs::write(dir.0.join(crate::HANDBACK_FILE), "{}").unwrap();
+        note_whose_cable(&dir.0, true); // setup run again
+        assert!(!noted());
     }
 
     #[test]

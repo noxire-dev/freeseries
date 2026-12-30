@@ -1665,6 +1665,13 @@ select.cell {
   padding: 4px 0;
 }
 
+/* Its text says one thing or the other: two lines either way. */
+.row-explained .row-title small {
+  white-space: normal;
+  min-height: 2lh;
+  max-width: 60ch;
+}
+
 .row-title small.is-problem {
   color: var(--amber);
   white-space: normal;
@@ -1926,6 +1933,20 @@ select.cell {
 .choice small {
   font-size: 12px;
   color: var(--dim);
+}
+
+.choice-tall {
+  align-items: flex-start;
+}
+
+.choice-tall input {
+  margin-top: 2px;
+}
+
+.choice-tall small {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.5;
 }
 
 .choices:disabled,

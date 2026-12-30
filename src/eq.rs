@@ -153,26 +153,39 @@ pub const CEILING: f32 = 0.891;
 
 /// A peak limiter for the finished mix, so a preset's bass boost can play at full level instead
 /// of the whole sound being turned down by the preamp to make room for it ("Loud"). The gain drops
-/// at once to whatever keeps a frame under the ceiling and recovers over about 200 ms, so a loud
-/// moment is turned down as a whole instead of having its peaks bent like `limit` does. No look-ahead:
+/// at once to whatever keeps a frame under the ceiling, stays there for as long as the peaks keep coming,
+/// and then recovers over about 200 ms, so a loud moment is turned down as a whole instead of having its peaks bent like `limit` does. No look-ahead:
 /// it adds no latency.
 pub struct Limiter {
     gain: f32,
     recover: f32,
+    /// Frames to stay turned down after a peak. Recovering between two peaks of one wave bent the wave: -37 dB of
+    /// distortion on a tone 6 dB over (measured 2026-12-30). 25 ms is half a wave at 20 Hz.
+    hold: u32,
+    holding: u32,
 }
 
 impl Limiter {
     pub fn new(sample_rate: f64) -> Self {
-        Limiter { gain: 1.0, recover: 1.0 - (-1.0 / (0.2 * sample_rate)).exp() as f32 }
+        Limiter { gain: 1.0, recover: 1.0 - (-1.0 / (0.2 * sample_rate)).exp() as f32, hold: (0.025 * sample_rate) as u32, holding: 0 }
     }
 
     /// `ceiling`: the highest peak that gets through, linear.
     pub fn process(&mut self, interleaved: &mut [f32], channels: usize, ceiling: f32) {
         for frame in interleaved.chunks_exact_mut(channels) {
-            self.gain += (1.0 - self.gain) * self.recover;
             let peak = frame.iter().fold(0f32, |m, x| m.max(x.abs()));
+            if self.gain < 1.0 {
+                if peak * self.gain > ceiling * 0.99 {
+                    self.holding = self.hold; // the next one, as high as the last
+                } else if self.holding > 0 {
+                    self.holding -= 1;
+                } else {
+                    self.gain += (1.0 - self.gain) * self.recover;
+                }
+            }
             if peak * self.gain > ceiling {
                 self.gain = ceiling / peak;
+                self.holding = self.hold;
             }
             frame.iter_mut().for_each(|x| *x *= self.gain);
         }
@@ -369,6 +382,31 @@ mod tests {
         let mut negative = [-3.0];
         limit(&mut negative);
         assert!(negative[0] >= -1.0 && negative[0] < -0.99);
+    }
+
+    /// A sine 6 dB over full scale has to stay a sine: turned down, not bent. In dB under the tone, once it has settled.
+    #[test]
+    fn a_tone_over_full_scale_is_turned_down_and_not_bent() {
+        let sr = 48000.0;
+        for hz in [30.0, 50.0, 1130.0, 9000.0] {
+            let w = 2.0 * PI * hz / sr;
+            let mut buf: Vec<f32> = (0..96000).map(|n| (2.0 * (w * n as f64).sin()) as f32).collect();
+            Limiter::new(sr).process(&mut buf, 1, CEILING);
+            let tail = &buf[48000..];
+            let (mut a, mut b) = (0.0, 0.0);
+            for (n, &x) in tail.iter().enumerate() {
+                let t = w * (n + 48000) as f64;
+                (a, b) = (a + x as f64 * t.sin(), b + x as f64 * t.cos());
+            }
+            let (a, b) = (a * 2.0 / 48000.0, b * 2.0 / 48000.0);
+            let rest: f64 = tail.iter().enumerate().map(|(n, &x)| {
+                let t = w * (n + 48000) as f64;
+                (x as f64 - a * t.sin() - b * t.cos()).powi(2)
+            }).sum();
+            let db = 10.0 * (rest / 48000.0 / ((a * a + b * b) / 2.0)).log10();
+            println!("{hz} Hz: {db:.0} dB");
+            assert!(db < -60.0, "{hz} Hz: {db:.1} dB");
+        }
     }
 
     #[test]

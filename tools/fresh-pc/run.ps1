@@ -58,11 +58,12 @@ public static class Wizard {
   public static string Next(int process) {
     IntPtr window = IntPtr.Zero;
     EnumWindows((w, l) => { int pid; GetWindowThreadProcessId(w, out pid); if (pid == process && IsWindowVisible(w) && IsWindowEnabled(w) && Text(w) != "") { window = w; return false; } return true; }, IntPtr.Zero);
-    var button = GetDlgItem(window, 1);
+    int id = GetDlgItem(window, 1) == IntPtr.Zero ? 2 : 1; // the OK of a box with nothing else has the number of Cancel
+    var button = GetDlgItem(window, id);
     if (window == IntPtr.Zero || button == IntPtr.Zero || !IsWindowEnabled(button)) return "";
     var all = new StringBuilder();
     EnumChildWindows(window, (w, l) => { if (IsWindowVisible(w) && Text(w) != "") all.Append(Text(w)).Append(" | "); return true; }, IntPtr.Zero);
-    PostMessage(window, 0x111, (IntPtr)1, button);
+    PostMessage(window, 0x111, (IntPtr)id, button);
     return all.ToString();
   }
 }
@@ -149,6 +150,33 @@ try {
     Check "uninstalling gives the sound back" { [Sound]::DefaultOutput() -match 'Test Speakers' }
     Check "at the level it was heard at, too" { [Math]::Abs([Sound]::Db($speakers) + 23) -lt 1 }
     Check "and removes the app" { -not (Test-Path $exe) }
+
+    # Uninstalled by hand, the boxes for the audio devices are ticked, and the devices go. The speakers of this PC are a
+    # VB-CABLE in disguise, so they go as well: this comes last.
+    function Drivers([string]$hardware) { @(Get-PnpDevice | Where-Object { $_.HardwareID -contains $hardware }).Count }
+    Start-Process $New -ArgumentList '/S' -Wait
+    $home_ = "$env:LOCALAPPDATA\FreeSeries"
+    $uninstaller = Start-Process "$home_\uninstall.exe" -ArgumentList "_?=$home_" -PassThru # in place, or it goes on as another process
+    $seen = ''
+    for ($i = 0; $i -lt 240 -and -not $uninstaller.HasExited; $i++) {
+        $page = [Wizard]::Next($uninstaller.Id)
+        if ($page) { Write-Host "     uninstaller: $page"; $seen += $page }
+        Start-Sleep -Milliseconds 700
+    }
+    if (-not $uninstaller.HasExited) { $uninstaller.Kill(); throw "FAILED: the uninstaller never finished" }
+    if ($seen -notmatch 'Remove VB-CABLE' -or $seen -notmatch 'Remove the FreeSeries audio device') { throw "FAILED: the uninstaller doesn't offer to remove the devices" }
+    if ($seen -match 'stays on this PC') { throw "FAILED: the uninstaller left a device" }
+    Check "the FreeSeries devices are gone" { (Drivers 'Root\FXVAD') -eq 0 }
+    Check "and so is VB-CABLE" { (Drivers 'VBAudioVACWDM') -eq 0 }
+
+    # And a PC with neither gets both from one press on Install.
+    Remove-Item "$env:APPDATA\dev.freeseries.app", "$env:LOCALAPPDATA\dev.freeseries.app" -Recurse -Force -ErrorAction SilentlyContinue
+    Start-Process $New -ArgumentList '/S' -Wait
+    Start-Process $exe
+    node "$PSScriptRoot/drive.mjs" cable $Out
+    if ($LASTEXITCODE) { throw "setup with the microphone failed" }
+    Check "the virtual microphone is there under our name" { [Sound]::Outputs() -match '^FreeSeries Mic Feed' }
+    Check "and Windows doesn't play into it" { [Sound]::DefaultOutput() -notmatch 'Mic Feed' }
 } finally {
     Get-ChildItem "$env:LOCALAPPDATA\dev.freeseries.app\logs" -ErrorAction SilentlyContinue | Copy-Item -Destination $Out
     Write-Host "--- outputs: $([Sound]::Outputs() -join '; '); default: $([Sound]::DefaultOutput())"

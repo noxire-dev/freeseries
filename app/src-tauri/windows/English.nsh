@@ -25,3 +25,7 @@ LangString webview2Downloading ${LANG_ENGLISH} "Downloading WebView2 bootstrappe
 LangString webview2InstallError ${LANG_ENGLISH} "Error: Installing WebView2 failed with exit code $1"
 LangString webview2InstallSuccess ${LANG_ENGLISH} "WebView2 installed successfully"
 LangString deleteAppData ${LANG_ENGLISH} "Delete the application data"
+LangString removeDevice ${LANG_ENGLISH} "Remove the FreeSeries audio device"
+LangString removeCable ${LANG_ENGLISH} "Remove VB-CABLE, the virtual microphone by VB-Audio"
+LangString removeRestart ${LANG_ENGLISH} "Restart Windows to finish removing the audio devices."
+LangString removeStayed ${LANG_ENGLISH} "An audio device stays on this PC; the rest of ${PRODUCTNAME} is removed now.$\nTo remove it later, open Device Manager, Sound, video and game controllers, and uninstall FxSound Audio Enhancer (the ${PRODUCTNAME} device) or VB-Audio Virtual Cable (the microphone)."

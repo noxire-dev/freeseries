@@ -9,10 +9,11 @@
 
 use crate::engine::{AudioBackend, ChannelDsp, DeviceInfo, Dsp, Mix, Source};
 use crate::strip::{fit, ramp, Master, Strip};
+use super::idle_for;
 use super::wasapi::{join_pro_audio, Playback, SETTLED_AFTER_MS};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::{implement, Owned, GUID, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
@@ -24,6 +25,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 /// How cpal spells a device id, and what the app has stored: "wasapi:" then Windows' own id.
 pub(crate) const ID_PREFIX: &str = "wasapi:";
 const IEEE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+const PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 /// 200 ms, in the 100 ns units WASAPI counts in.
@@ -34,6 +36,14 @@ const LATE_WAKE_MS: f64 = 30.0;
 const ASLEEP_MS: f64 = 5000.0;
 /// Every endpoint seen so far runs 10 ms periods. A shorter one keeps this lead all the same: nobody has tried less.
 const PERIOD_MS: usize = 10;
+/// How much an output that is ours alone takes at a time. The driver may allow less; then there is less to be late in.
+const DIRECT_HNS: i64 = 50_000;
+/// Nothing played and nobody touched the PC for this long: the output stops until one of the two changes.
+const REST_AFTER: Duration = Duration::from_secs(300);
+/// How often a resting session looks. The channels' devices have room for 200 ms, so nothing of a sound is lost.
+const REST_LOOK_MS: u64 = 50;
+/// Quieter than this (-120 dB) is no sound.
+const NOTHING: f32 = 1e-6;
 /// How often a volume is read although nothing said it changed, and how often if Windows won't tell us.
 const VOLUME_CHECK_MS: u64 = 1000;
 const VOLUME_POLL_MS: u64 = 50;
@@ -52,6 +62,8 @@ pub struct Session {
     thread: Option<std::thread::JoinHandle<()>>,
     /// The channels' devices that didn't open.
     left_out: Vec<String>,
+    /// Why the output isn't ours alone although the plan asks for it.
+    not_direct: Option<String>,
 }
 
 impl Drop for Session {
@@ -152,8 +164,8 @@ impl AudioBackend for Native {
             .spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                 match unsafe { start(&mix, &dsp) } {
-                    Ok((session, left_out)) => {
-                        let _ = ready_tx.send(Ok(left_out));
+                    Ok((session, left_out, not_direct)) => {
+                        let _ = ready_tx.send(Ok((left_out, not_direct)));
                         if let Err(e) = unsafe { run(session, &dsp, &stopping) } {
                             log::error!("audio session died: {e}");
                             on_lost();
@@ -165,8 +177,8 @@ impl AudioBackend for Native {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let left_out = ready_rx.recv().map_err(|_| "the audio thread ended before it started".to_string())??;
-        Ok(Session { stop, thread: Some(thread), left_out })
+        let (left_out, not_direct) = ready_rx.recv().map_err(|_| "the audio thread ended before it started".to_string())??;
+        Ok(Session { stop, thread: Some(thread), left_out, not_direct })
     }
 
     fn captures(&self, from: &str) -> bool {
@@ -182,6 +194,10 @@ impl AudioBackend for Native {
 
     fn left_out(&self, session: &Session) -> Vec<String> {
         session.left_out.clone()
+    }
+
+    fn not_direct(&self, session: &Session) -> Option<String> {
+        session.not_direct.clone()
     }
 }
 
@@ -203,6 +219,8 @@ struct Capture {
     windows_volume: Option<WindowsVolume>,
     /// The gain last applied, ours and Windows' together, to ramp from on a change instead of clicking.
     heard: f32,
+    /// When something other than silence last came in.
+    sound_ms: u64,
 }
 
 /// The gain Windows would apply for this endpoint: 0 when muted or at the bottom of the slider. `None`: it doesn't say.
@@ -290,12 +308,107 @@ unsafe fn top_up((client, writer, size): &(IAudioClient, IAudioRenderClient, u32
     }
 }
 
+/// An output nobody else plays on, and what Windows' own engine did for it until now.
+struct Direct {
+    wire: Wire,
+    /// Its volume in Windows, where the device doesn't turn itself down: without this it would play at full level.
+    volume: Option<WindowsVolume>,
+    heard: f32,
+    mix: Vec<f32>,
+}
+
+/// The samples a device takes when there is no Windows in between.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Wire {
+    Float,
+    /// 24 bits at the top of 32.
+    Int24In32,
+    Int24,
+    Int16,
+}
+
+impl Wire {
+    /// The best first.
+    const ALL: [Wire; 4] = [Wire::Float, Wire::Int24In32, Wire::Int24, Wire::Int16];
+
+    /// Bits a sample takes, and how many of them count.
+    fn bits(self) -> (u16, u16) {
+        match self {
+            Wire::Float => (32, 32),
+            Wire::Int24In32 => (32, 24),
+            Wire::Int24 => (24, 24),
+            Wire::Int16 => (16, 16),
+        }
+    }
+
+    fn format(self, rate: u32, channels: u16, mask: u32) -> WAVEFORMATEXTENSIBLE {
+        let (bits, valid) = self.bits();
+        let block = channels * bits / 8;
+        WAVEFORMATEXTENSIBLE {
+            Format: WAVEFORMATEX { wFormatTag: WAVE_FORMAT_EXTENSIBLE, nChannels: channels, nSamplesPerSec: rate, nAvgBytesPerSec: rate * block as u32, nBlockAlign: block, wBitsPerSample: bits, cbSize: 22 },
+            Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: valid },
+            dwChannelMask: mask,
+            SubFormat: if self == Wire::Float { IEEE_FLOAT } else { PCM },
+        }
+    }
+
+    fn write(self, mix: &[f32], out: &mut [u8]) {
+        let whole = |x: f32, most: f32| (x.clamp(-1.0, 1.0) * most).round() as i32;
+        match self {
+            Wire::Float => out.chunks_exact_mut(4).zip(mix).for_each(|(o, x)| o.copy_from_slice(&x.to_le_bytes())),
+            Wire::Int24In32 => out.chunks_exact_mut(4).zip(mix).for_each(|(o, x)| o.copy_from_slice(&(whole(*x, 8_388_607.0) << 8).to_le_bytes())),
+            Wire::Int24 => out.chunks_exact_mut(3).zip(mix).for_each(|(o, x)| o.copy_from_slice(&whole(*x, 8_388_607.0).to_le_bytes()[..3])),
+            Wire::Int16 => out.chunks_exact_mut(2).zip(mix).for_each(|(o, x)| o.copy_from_slice(&(whole(*x, 32_767.0) as i16).to_le_bytes())),
+        }
+    }
+}
+
+/// Takes the output for us alone, at the channels' rate. Nothing else can play there until it is closed.
+unsafe fn take(to: &IMMDevice, rate: u32, channels: usize, mask: u32) -> Result<(IAudioClient, Direct), String> {
+    let mut client: IAudioClient = to.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+    let fits = |f: &WAVEFORMATEXTENSIBLE| client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, std::ptr::from_ref(f).cast(), None).is_ok();
+    let wire = Wire::ALL.into_iter().find(|w| fits(&w.format(rate, channels as u16, mask))).ok_or_else(|| format!("it doesn't take {rate} Hz on {channels} channels directly"))?;
+    let format = wire.format(rate, channels as u16, mask);
+    let format: *const WAVEFORMATEX = std::ptr::from_ref(&format).cast();
+    let mut least = 0i64;
+    client.GetDevicePeriod(None, Some(&mut least)).map_err(|e| e.to_string())?;
+    let mut period = least.max(DIRECT_HNS);
+    let mut open = client.Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period, period, format, None);
+    if open.as_ref().is_err_and(|e| e.code() == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+        // The refused one knows the size that fits; a fresh one takes it.
+        period = (10_000_000.0 * client.GetBufferSize().map_err(|e| e.to_string())? as f64 / rate as f64 + 0.5) as i64;
+        client = to.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+        open = client.Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period, period, format, None);
+    }
+    open.map_err(|e| match e.code() {
+        AUDCLNT_E_DEVICE_IN_USE => "another app is playing on it directly".to_string(),
+        AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED => "Windows is set not to let apps take it over".to_string(),
+        _ => e.to_string(),
+    })?;
+    // Windows' engine applied the volume so far. A device that can't do it itself would now play at full level, into someone's ears.
+    let endpoint: IAudioEndpointVolume = to.Activate(CLSCTX_ALL, None).map_err(|e| format!("its volume can't be read: {e}"))?;
+    let does_it_itself = endpoint.QueryHardwareSupport().is_ok_and(|s| s & ENDPOINT_HARDWARE_SUPPORT_VOLUME != 0 && s & ENDPOINT_HARDWARE_SUPPORT_MUTE != 0);
+    let volume = (!does_it_itself).then(|| WindowsVolume::follow(endpoint));
+    log::info!("output: ours alone, {wire:?} at {rate} Hz, {:.1} ms at a time, its volume is {}", period as f64 / 10_000.0, if does_it_itself { "its own" } else { "applied here" });
+    Ok((client, Direct { heard: volume.as_ref().map_or(1.0, |v| v.gain), volume, wire, mix: Vec::new() }))
+}
+
+/// Whether to stop the output: nothing to play, and nobody there to miss it. Windows won't put a PC to sleep while a stream
+/// runs, and a wireless headset keeps its radio on for one. Not for silence alone: some receivers and HDMI screens swallow the
+/// start of a sound that wakes them.
+fn may_rest(silent: Duration, away: Duration, probing: bool) -> bool {
+    !probing && silent >= REST_AFTER && away >= REST_AFTER
+}
+
 struct Running {
+    /// Set when the output is ours alone.
+    direct: Option<Direct>,
     render: IAudioClient,
     writer: IAudioRenderClient,
     event: Owned<HANDLE>,
     out_size: u32,
     out_ch: usize,
+    rate: u32,
     captures: Vec<Capture>,
     master: Master,
     /// Its lanes are the captures, in the same order.
@@ -344,6 +457,7 @@ unsafe fn capture(source: &Source, dsp: &Dsp, rate: u32, out_ch: usize) -> Resul
         channel: source.channel.clone(),
         strip: Strip::new(channel.clone(), rate, out_ch),
         woke_ms: 0,
+        sound_ms: 0,
         next_position: 0,
         client,
         reader,
@@ -359,8 +473,8 @@ unsafe fn is_active(id: &str) -> bool {
     device(id).is_ok_and(|d| d.GetState().is_ok_and(|state| state == DEVICE_STATE_ACTIVE))
 }
 
-/// The session, and the channels' devices it does without.
-unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<(Running, Vec<String>), String> {
+/// The session, the channels' devices it does without, and why the output isn't ours alone if it should be.
+unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<(Running, Vec<String>, Option<String>), String> {
     let to = device(&mix.to)?;
     let mut render: IAudioClient = to.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
     let (out, out_format) = format_of(&render)?;
@@ -371,17 +485,30 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<(Running, Vec<String>), Str
     let mut period = out_period.div_ceil(10_000); // whole ms
 
     // The output before the channels: one that refuses costs the session that is playing nothing.
-    let convert = at_rate(&out_format, rate);
-    if convert != 0 {
-        log::info!("output runs at {} Hz: Windows converts from {rate} Hz", out.rate);
+    let mask = if out.channels == 1 { 4 } else if (*out_format.0).wFormatTag == WAVE_FORMAT_EXTENSIBLE { std::ptr::read_unaligned(std::ptr::addr_of!((*(out_format.0 as *const WAVEFORMATEXTENSIBLE)).dwChannelMask)) } else { 3 };
+    let (mut direct, mut not_direct) = (None, None);
+    if mix.direct {
+        match take(&to, rate, out_ch, mask) {
+            Ok((client, d)) => (render, direct) = (client, Some(d)),
+            Err(e) => {
+                log::warn!("output: shared with the other apps, it can't be ours alone: {e}");
+                not_direct = Some(e);
+            }
+        }
     }
-    // Room for the deepest lead (60 ms; the default is 22). Room is not delay: only the lead is ever filled.
-    let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | convert;
-    let room_hns = (Playback::deepest_ms(period) + 8) as i64 * 10_000;
-    if let Err(e) = render.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, room_hns, 0, out_format.0, None) {
-        log::info!("output: no room for {} ms ({e}), taking what it gives", room_hns / 10_000);
-        render = to.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?; // a client that failed once is not asked again
-        render.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, out_format.0, None).map_err(|e| format!("output: {e}"))?;
+    if direct.is_none() {
+        let convert = at_rate(&out_format, rate);
+        if convert != 0 {
+            log::info!("output runs at {} Hz: Windows converts from {rate} Hz", out.rate);
+        }
+        // Room for the deepest lead (60 ms; the default is 22). Room is not delay: only the lead is ever filled.
+        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | convert;
+        let room_hns = (Playback::deepest_ms(period) + 8) as i64 * 10_000;
+        if let Err(e) = render.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, room_hns, 0, out_format.0, None) {
+            log::info!("output: no room for {} ms ({e}), taking what it gives", room_hns / 10_000);
+            render = to.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?; // a client that failed once is not asked again
+            render.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, out_format.0, None).map_err(|e| format!("output: {e}"))?;
+        }
     }
 
     let (mut captures, mut left_out) = (Vec::new(), Vec::new());
@@ -421,9 +548,22 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<(Running, Vec<String>), Str
     if captures.is_empty() {
         return Err("none of the FreeSeries audio devices can be captured".into());
     }
-    let playback = Playback::new(captures.len(), rate as usize, out_ch, (rate as usize * out_period).div_ceil(10_000_000), period, out_size as usize);
-    render.Start().map_err(|e| e.to_string())?;
-    Ok((Running { render, writer, event, out_size, out_ch, captures, master, playback }, left_out))
+    let playback = if direct.is_some() {
+        Playback::direct(captures.len(), rate as usize, out_ch, out_size as usize, period)
+    } else {
+        Playback::new(captures.len(), rate as usize, out_ch, (rate as usize * out_period).div_ceil(10_000_000), period, out_size as usize)
+    };
+    begin(&render, &writer, direct.is_some().then_some(out_size)).map_err(|e| e.to_string())?;
+    Ok((Running { direct, render, writer, event, out_size, out_ch, rate, captures, master, playback }, left_out, not_direct))
+}
+
+/// Starts the output. `whole`: it is ours alone, and wants its first helping before that.
+unsafe fn begin(render: &IAudioClient, writer: &IAudioRenderClient, whole: Option<u32>) -> windows::core::Result<()> {
+    if let Some(frames) = whole {
+        writer.GetBuffer(frames)?;
+        writer.ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
+    }
+    render.Start()
 }
 
 /// Drains everything the device has for channel `lane` into its queue. `windows` is the gain Windows' own
@@ -455,6 +595,9 @@ unsafe fn drain(c: &mut Capture, playback: &mut Playback, lane: usize, dsp: &Dsp
                 c.scratch.extend(fit(frame, out_ch));
             }
         }
+        if c.scratch.iter().any(|x| x.abs() > NOTHING) {
+            c.sound_ms = now_ms;
+        }
         c.strip.process(&mut c.scratch, dsp, waking);
         let gain = windows * c.dsp.volume();
         if gain != 1.0 || c.heard != 1.0 {
@@ -475,6 +618,41 @@ unsafe fn master_gain(captures: &mut [Capture], dsp: &Dsp, now_ms: u64) -> f32 {
     dsp.main_volume.get()
 }
 
+/// Stops the output and the silent streams until there is something to play or somebody is back.
+unsafe fn rest(s: &mut Running, dsp: &Arc<Dsp>, stop: &AtomicBool, started: &Instant) -> Result<(), String> {
+    log::info!("nothing plays and nobody is there: the output rests");
+    let wrong = |e: windows::core::Error| format!("output: {e}");
+    s.render.Stop().map_err(wrong)?;
+    s.captures.iter().filter_map(|c| c.awake.as_ref()).for_each(|(silence, ..)| drop(silence.Stop()));
+    let before = started.elapsed().as_millis() as u64;
+    let mut last = before;
+    let why = loop {
+        std::thread::sleep(Duration::from_millis(REST_LOOK_MS));
+        if stop.load(Relaxed) {
+            return Ok(());
+        }
+        s.render.GetCurrentPadding().map_err(wrong)?; // is it still there?
+        let now_ms = started.elapsed().as_millis() as u64;
+        let master = master_gain(&mut s.captures, dsp, now_ms);
+        for (lane, c) in s.captures.iter_mut().enumerate() {
+            let own = if c.channel == MAIN { 1.0 } else { c.windows_volume.as_mut().map_or(1.0, |v| v.gain(now_ms)) };
+            drain(c, &mut s.playback, lane, dsp, s.out_ch, now_ms, (now_ms - last) as f64, own * master).map_err(|e| format!("{} capture: {e}", c.channel))?;
+        }
+        last = now_ms;
+        if s.captures.iter().any(|c| c.sound_ms > before) {
+            break "something plays";
+        }
+        if idle_for() < REST_AFTER || dsp.probing() {
+            break "somebody is back";
+        }
+    };
+    s.captures.iter().filter_map(|c| c.awake.as_ref()).for_each(|(silence, ..)| drop(silence.Start()));
+    s.render.Reset().map_err(wrong)?;
+    begin(&s.render, &s.writer, s.direct.is_some().then_some(s.out_size)).map_err(wrong)?;
+    log::info!("{why}: the output goes on after {} s", (last - before) / 1000);
+    Ok(())
+}
+
 unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), String> {
     join_pro_audio();
     let started = Instant::now();
@@ -484,9 +662,23 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
     // From the first sample on at Main's volume, not on the way down to it.
     let master = master_gain(&mut s.captures, dsp, 0);
     s.captures.iter_mut().filter(|c| c.channel != MAIN).for_each(|c| c.heard *= master);
+    let late_ms = if s.direct.is_some() { 2000.0 * s.out_size as f64 / s.rate as f64 } else { LATE_WAKE_MS };
+    let mut looked_ms = 0; // whether it may rest is asked once a second
     let result = loop {
         if stop.load(Relaxed) {
             break Ok(());
+        }
+        let now_ms = started.elapsed().as_millis() as u64;
+        if now_ms - looked_ms >= 1000 {
+            looked_ms = now_ms;
+            let silent = |c: &[Capture], now_ms: u64| Duration::from_millis(now_ms - c.iter().map(|c| c.sound_ms).max().unwrap_or(0));
+            if may_rest(silent(&s.captures, now_ms), idle_for(), dsp.probing()) {
+                if let Err(e) = rest(&mut s, dsp, stop, &started) {
+                    break Err(e);
+                }
+                (last_wake, looked_ms) = (Instant::now(), started.elapsed().as_millis() as u64);
+                continue;
+            }
         }
         if WaitForSingleObject(*s.event, 1000) != WAIT_OBJECT_0 {
             // A second without the render event: is the device gone?
@@ -503,7 +695,7 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
         let now_ms = started.elapsed().as_millis() as u64;
         let gap_ms = last_wake.elapsed().as_secs_f64() * 1000.0;
         last_wake = Instant::now();
-        if gap_ms > LATE_WAKE_MS && gap_ms < ASLEEP_MS {
+        if gap_ms > late_ms && gap_ms < ASLEEP_MS {
             late = (late.0 + 1, late.1.max(gap_ms));
         }
         for a in s.captures.iter().filter_map(|c| c.awake.as_ref()) {
@@ -522,10 +714,11 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
         }
 
         let padding = match s.render.GetCurrentPadding() {
+            Ok(_) if s.direct.is_some() => s.out_size, // the half it plays while we fill the other
             Ok(p) => p,
             Err(e) => break Err(format!("output: {e}")),
         };
-        if stats.3 < 500 {
+        if stats.3 < 500 && s.direct.is_none() {
             stats = (stats.0.min(padding), stats.1.max(padding), stats.2 + padding as u64, stats.3 + 1);
             if stats.3 == 500 {
                 log::info!("output buffer {} frames; at wake the device still held {}..{} frames, {} on average", s.out_size, stats.0, stats.1, stats.2 / 500);
@@ -539,7 +732,14 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
             Ok(b) => b,
             Err(e) => break Err(format!("output: {e}")),
         };
-        let data = std::slice::from_raw_parts_mut(buffer as *mut f32, space as usize * s.out_ch);
+        let samples = space as usize * s.out_ch;
+        let data = match &mut s.direct {
+            Some(d) => {
+                d.mix.resize(samples, 0.0);
+                d.mix.as_mut_slice()
+            }
+            None => std::slice::from_raw_parts_mut(buffer as *mut f32, samples),
+        };
         data.fill(0.0);
         if s.playback.mix_into(data, now_ms, padding as usize) {
             // The device plays out what it holds while it waits for us: a wake this late is a hole in the sound,
@@ -550,6 +750,14 @@ unsafe fn run(mut s: Running, dsp: &Arc<Dsp>, stop: &AtomicBool) -> Result<(), S
             late = (0, 0.0);
         }
         s.master.process(data, dsp);
+        if let Some(d) = &mut s.direct {
+            if let Some(v) = &mut d.volume {
+                let gain = v.gain(now_ms);
+                ramp(&mut d.mix, s.out_ch, d.heard, gain);
+                d.heard = gain;
+            }
+            d.wire.write(&d.mix, std::slice::from_raw_parts_mut(buffer, samples * d.wire.bits().0 as usize / 8));
+        }
         if let Err(e) = s.writer.ReleaseBuffer(space, 0) {
             break Err(format!("output: {e}"));
         }
@@ -572,6 +780,29 @@ mod tests {
         let callback: IAudioEndpointVolumeCallback = VolumeChanged(changed.clone()).into();
         unsafe { callback.OnNotify(std::ptr::null_mut()).unwrap() };
         assert!(changed.load(Relaxed));
+    }
+
+    #[test]
+    fn it_rests_only_when_it_is_silent_and_nobody_is_there() {
+        let (long, short) = (REST_AFTER, REST_AFTER / 2);
+        assert!(may_rest(long, long, false));
+        assert!(!may_rest(short, long, false), "music with nobody at the keyboard");
+        assert!(!may_rest(long, short, false), "somebody reads");
+        assert!(!may_rest(long, long, true), "the ear test");
+    }
+
+    #[test]
+    fn a_devices_own_samples_are_right_and_never_wrap() {
+        let mix = [0.0, 1.0, -1.0, 0.5, 1.5];
+        let write = |w: Wire| {
+            let mut out = vec![0u8; mix.len() * w.bits().0 as usize / 8];
+            w.write(&mix, &mut out);
+            out
+        };
+        assert_eq!(write(Wire::Int16).chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>(), [0, 32767, -32767, 16384, 32767]);
+        assert_eq!(write(Wire::Int24).chunks(3).map(|b| i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8).collect::<Vec<_>>(), [0, 8388607, -8388607, 4194304, 8388607]);
+        assert_eq!(write(Wire::Int24In32).chunks(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) >> 8).collect::<Vec<_>>(), [0, 8388607, -8388607, 4194304, 8388607]);
+        assert_eq!(write(Wire::Float).chunks(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect::<Vec<_>>(), mix);
     }
 
     #[test]
@@ -671,11 +902,11 @@ mod session_tests {
             let captures: Vec<Capture> = channels.iter().map(|&(name, level, db)| {
                 let v = WindowsVolume::follow(Volume(db).into());
                 let c = dsp.channel(name);
-                Capture { heard: v.gain, windows_volume: Some(v), awake: None, channel: name.into(), strip: Strip::new(c.clone(), 48000, 2), woke_ms: 0, next_position: 0,
+                Capture { heard: v.gain, windows_volume: Some(v), awake: None, channel: name.into(), strip: Strip::new(c.clone(), 48000, 2), woke_ms: 0, sound_ms: 0, next_position: 0,
                     client: Client.into(), reader: Loopback(vec![level; 960], AtomicBool::new(false)).into(), in_ch: 2, dsp: c, scratch: Vec::new() }
             }).collect();
             let playback = Playback::new(captures.len(), 48000, 2, 480, 10, 4800);
-            let s = Running { render: Client.into(), writer: Speaker(std::cell::UnsafeCell::new(vec![0.0; 9600]), l, w, m).into(), event: Owned::new(HANDLE(raw as *mut _)), out_size: 4800, out_ch: 2, captures, master: Master::new(&dsp, 48000, 2), playback };
+            let s = Running { direct: None, rate: 48000, render: Client.into(), writer: Speaker(std::cell::UnsafeCell::new(vec![0.0; 9600]), l, w, m).into(), event: Owned::new(HANDLE(raw as *mut _)), out_size: 4800, out_ch: 2, captures, master: Master::new(&dsp, 48000, 2), playback };
             run(s, &dsp, &st)
         });
         for _ in 0..25 {

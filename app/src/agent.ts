@@ -23,6 +23,8 @@ export interface AgentHost {
       spatial: string | null;
       presets: Record<string, string>;
       earTest: { date: string; correction: string | null; points: { hz: number; deviationDb: number; limited: boolean }[] } | null;
+      /** Whether FreeSeries takes the output for itself alone. */
+      lowestDelay: string;
     } | null;
     /** A headset FreeSeries has a plugin for, while it is connected. */
     headset: { model: string; settings: Record<string, string> } | null;
@@ -101,7 +103,7 @@ export const TOOLS = [
   {
     name: "get_state",
     title: "Read the current setup",
-    description: !SYSTEM.spatial ? "Channels with their sound (bands, preamp, loudest point), volume, even_out and remove_noise (0 to 1); the output device and its headphone correction; the connected headset and what FreeSeries set on it; the names of all presets." : "Channels with their sound (bands, preamp, loudest point), volume, even_out and remove_noise (0 to 1), spatial sound (Atmos, DTS, Sonic) and the spatial formats they can have; the output device, its headphone correction and its spatial sound; the connected headset and what FreeSeries set on it; the names of all presets.",
+    description: !SYSTEM.spatial ? "Channels with their sound (bands, preamp, loudest point), volume, even_out and remove_noise (0 to 1); the output device and its headphone correction; the connected headset and what FreeSeries set on it; the names of all presets." : "Channels with their sound (bands, preamp, loudest point), volume, even_out and remove_noise (0 to 1), spatial sound (Atmos, DTS, Sonic) and the spatial formats they can have; the output device, its headphone correction, its spatial sound and whether lowest delay is on (the person switches that in Devices: FreeSeries then has the output for itself); the connected headset and what FreeSeries set on it; the names of all presets.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -353,7 +355,7 @@ async function call(host: AgentHost, name: string, args: Record<string, unknown>
           ...(c.key === "chat" && { remove_noise: c.noiseRemoval ?? 0 }),
           ...(SYSTEM.spatial && { spatial_sound: spatial(c.spatial?.format), spatial_sound_choices: c.spatial ? [OFF, ...c.spatial.available].map(spatialName) : [] }),
         })),
-        output: state.output ? { device: state.output.name, headphone_correction: state.output.correction?.name ?? null, ...(SYSTEM.spatial && { spatial_sound: spatial(state.output.spatial) }), presets: state.output.presets } : null,
+        output: state.output ? { device: state.output.name, headphone_correction: state.output.correction?.name ?? null, ...(SYSTEM.spatial && { spatial_sound: spatial(state.output.spatial) }), ...(SYSTEM.directOutput && { lowest_delay: state.output.lowestDelay }), presets: state.output.presets } : null,
         headset: state.headset
           ? { model: state.headset.model, set_by_freeseries: state.headset.settings, own_eq: "unknown: FreeSeries can't read the headset's onboard EQ. Ask the person whether it is flat; with a correction on top it should be." }
           : null,

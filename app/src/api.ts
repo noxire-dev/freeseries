@@ -20,6 +20,8 @@ export interface Plan {
   /** One per virtual device apps play into, each with its own volume (0 to 1, linear) and EQ. Mixed together. */
   channels: { id: string; from: string; volume: number; preset: Preset; /** 0 (off) to 1. */ evenOut: number; /** 0 (off) to 1. Only at 48 kHz. */ noiseRemoval: number }[];
   outputs: { id: string; preset: Preset }[];
+  /** Take the output for FreeSeries alone where that is possible. */
+  direct: boolean;
 }
 /** A preset from an Equalizer APO file, and the filters in it that we have no band for, by their code ("HP", "NO"). */
 export interface Import { preset: Preset; skipped: string[] }
@@ -29,6 +31,8 @@ export interface Snapshot {
   bypass: boolean;
   /** Outputs that should be playing and that Windows won't open, or that stop as soon as they do, by id. */
   refused: Record<string, { name: string; error: string }>;
+  /** Why the output is shared with other apps although the plan wants it alone. Null: it isn't, or nobody asked. */
+  notDirect: string | null;
 }
 
 /** A polled value comes back from the backend as a fresh object every call, so React would
@@ -73,8 +77,13 @@ export interface WindowApi {
 }
 
 export interface SetupApi {
-  /** Installs the virtual audio device. Windows asks for permission first; rejects with a readable reason. */
-  installDevice(): Promise<string[]>;
+  /**
+   * Installs the virtual audio device. Windows asks for permission first; rejects with a readable reason. `cable`: the virtual
+   * microphone along with it. One that fails rejects nothing: a line starts with "cable problem: ".
+   */
+  installDevice(cable: boolean): Promise<string[]>;
+  /** Installs the virtual microphone alone. Windows asks for permission. */
+  installCable(): Promise<string[]>;
   /** Names the devices of the channels. No prompt. `known`: the id each channel's device had when the names were right; once there are any, only those are named. */
   nameDevice(known: Record<string, string>): Promise<string[]>;
   /** Installs the virtual device for that channel. Windows asks for permission. */
@@ -316,7 +325,8 @@ export async function tauriEngine(): Promise<EngineApi> {
 export async function tauriSetup(): Promise<SetupApi> {
   const { invoke } = await import("@tauri-apps/api/core");
   return {
-    installDevice: () => invoke("install_device"),
+    installDevice: (cable) => invoke("install_device", { cable }),
+    installCable: () => invoke("install_cable"),
     nameDevice: (known) => invoke("name_device", { known }),
     addChannelDevice: (channel) => invoke("add_channel_device", { channel }),
     makeDefault: () => invoke("make_default"),
@@ -445,7 +455,7 @@ export async function tauriWindow(): Promise<WindowApi> {
 // `window.windowsPlays(false)`: Windows moves its default to other speakers, `true`: back to FreeSeries.
 (window as any).windowsPlays = (ours: boolean) => (preview.isDefault = ours);
 // Browser preview state. `?fresh` previews a PC where nothing is set up yet, `?lostname` one where Media lost its name.
-const preview = { installed: !location.search.includes("fresh"), isDefault: !location.search.includes("fresh"), media: location.search.includes("media"), chat: location.search.includes("chat"), lost: location.search.includes("lostname") };
+const preview = { installed: !location.search.includes("fresh"), isDefault: !location.search.includes("fresh"), media: location.search.includes("media"), chat: location.search.includes("chat"), lost: location.search.includes("lostname"), cable: !location.search.includes("nocable") };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // What is plugged in. `window.unplug("arctis", "cable")`: those are out, anything else is back, and the page hears of it as it
@@ -476,11 +486,23 @@ const install = async () => {
   if (why) throw why;
 };
 
+/** `?cablefails`: Windows shows it only after a restart. */
+const putInCable = () => {
+  if (location.search.includes("cablefails")) return ["cable problem: VB-CABLE is installed, but Windows shows it only after a restart."];
+  preview.cable = true;
+  return [];
+};
 export const mockSetup = (): SetupApi => ({
-  installDevice: async () => {
+  installDevice: async (cable) => {
     await install();
     preview.installed = true;
-    return ["driver installed", "endpoint: 'Speakers' -> 'FreeSeries'"];
+    return ["driver installed", "endpoint: 'Speakers' -> 'FreeSeries'", ...(cable ? putInCable() : [])];
+  },
+  installCable: async () => {
+    await install();
+    const problem = putInCable()[0]?.replace("cable problem: ", "");
+    if (problem) throw problem;
+    return [];
   },
   nameDevice: async () => (preview.lost = false, ["endpoint: 'Speakers' -> 'FreeSeries'"]),
   addChannelDevice: async (channel) => {
@@ -503,7 +525,7 @@ const macOutputs = () => [
 
 /** Browser preview: a fake engine with the devices of a typical setup. `?resumed`: the shell is already playing what played last. */
 export function mockEngine(): EngineApi {
-  let state: Snapshot = { status: location.search.includes("resumed") ? { state: "running", output: "wasapi:hdmi" } : { state: "stopped" }, bypass: false, refused: {} };
+  let state: Snapshot = { status: location.search.includes("resumed") ? { state: "running", output: "wasapi:hdmi" } : { state: "stopped" }, bypass: false, refused: {}, notDirect: null };
   const stuck = location.search.includes("stuck"); // the headset is listed and won't open
   const none = new URLSearchParams(location.search).has("none"); // everything picked is switched off
   const kinds: Record<string, Kind> = { PK: "peak", LSC: "lowShelf", LS: "lowShelf", HSC: "highShelf", HS: "highShelf", HP: "highPass", HPQ: "highPass" };
@@ -521,7 +543,7 @@ export function mockEngine(): EngineApi {
       { id: "wasapi:hdmi", name: "Odyssey G65B (NVIDIA High Definition Audio)", channels: 2, sampleRate: 48000, spatial: true },
       { id: "wasapi:rtk", name: "Speakers (Realtek(R) Audio)", channels: 2, sampleRate: 48000 },
       { id: "wasapi:arctis", name: "Headphones (Arctis Nova Pro Wireless)", channels: 2, sampleRate: 48000 },
-      ...(location.search.includes("nocable") ? [] : [{ id: "wasapi:cable", name: "FreeSeries Mic Feed - do not pick (VB-Audio Virtual Cable)", channels: 2, sampleRate: 48000 }]),
+      ...(!preview.cable ? [] : [{ id: "wasapi:cable", name: "FreeSeries Mic Feed - do not pick (VB-Audio Virtual Cable)", channels: 2, sampleRate: 48000 }]),
     ]).filter((d) => !none || !picked.includes(d.id)),
     snapshot: async () => state,
     setPlan: async (plan) => {
@@ -534,6 +556,7 @@ export function mockEngine(): EngineApi {
       state = {
         ...state,
         status: opens.length ? { state: "running", output: opens[0].id } : above ? { state: "reconnecting", error } : { state: "stopped" },
+        notDirect: plan?.direct && location.search.includes("shared") ? "another app is playing on it directly" : null,
         refused: above ? { "wasapi:arctis": { name: "Headphones (Arctis Nova Pro Wireless)", error } } : {},
       };
     },

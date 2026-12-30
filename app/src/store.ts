@@ -85,6 +85,8 @@ export interface Saved {
   running: boolean;
   /** Move between outputs by itself. Off: only the first output is ever used. */
   autoSwitch: boolean;
+  /** Take the output for FreeSeries alone: less delay, and no other app can play straight to it. */
+  direct: boolean;
   /** An output the user picked to play on now, ahead of the order, until they hand it back. */
   chosen: string | null;
   /** Ask GitHub once a day whether there is a newer version. */
@@ -146,7 +148,7 @@ export interface SettingsStore {
   dismissUnreadable(): void;
 }
 
-export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, chosen: null, lookForUpdates: true, hotkeys: true, shortcuts: DEFAULT_SHORTCUTS, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], hideBuiltin: false, assignments: {}, appPresets: {}, held: {}, outputHeld: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
+export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, direct: false, chosen: null, lookForUpdates: true, hotkeys: true, shortcuts: DEFAULT_SHORTCUTS, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], hideBuiltin: false, assignments: {}, appPresets: {}, held: {}, outputHeld: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {

@@ -40,6 +40,9 @@ const UNDER_SETTINGS = new Set<View>(["log"]);
 /** How often a drag sends the engine its next step. */
 const PLAN_MS = 33;
 
+/** How setup starts a line about a virtual microphone that didn't install (`resources/setup.ps1`). */
+const CABLE_PROBLEM = "cable problem: ";
+
 export default function App(p: {
   engine: EngineApi;
   win: WindowApi;
@@ -81,6 +84,8 @@ export default function App(p: {
   const [outputs, setOutputs] = useState<SavedOutput[]>(saved.outputs);
   const [running, setRunning] = useState(saved.running && p.autoStart);
   const [autoSwitch, setAutoSwitch] = useState(saved.autoSwitch);
+  const [direct, setDirect] = useState(saved.direct);
+  const [notDirect, setNotDirect] = useState<string | null>(null);
   const [chosenOutput, setChosenOutput] = useState<string | null>(saved.chosen ?? null);
   // A development build must not open a second mic path next to the installed app's.
   const [mic, setMicSettings] = useState<SavedMic>({ ...saved.mic, on: saved.mic.on && p.autoStart });
@@ -181,6 +186,7 @@ export default function App(p: {
       const dying = s.status.state === "running" ? s.refused[s.status.output] : undefined;
       setStatus(unchanged<Status>(dying ? { state: "reconnecting", error: dying.error } : s.status));
       setOutputsRefused(unchanged(s.refused));
+      setNotDirect(s.notDirect);
     }, () => {});
     ask(); // the shell may be playing already
     const poll = setInterval(ask, 1000);
@@ -218,15 +224,19 @@ export default function App(p: {
 
   // Setup and the installer run on when someone leaves their page, so what they are doing is kept here.
   /** What is being installed: the device itself, or a channel's. */
-  const [adding, setAdding] = useState<"device" | ExtraChannel | null>(null);
-  const [setupError, setSetupError] = useState<{ what: "device" | ExtraChannel; text: string } | null>(null);
-  const add = (what: "device" | ExtraChannel) => {
+  const [adding, setAdding] = useState<"device" | "cable" | ExtraChannel | null>(null);
+  const [setupError, setSetupError] = useState<{ what: "device" | "cable" | ExtraChannel; text: string } | null>(null);
+  /** `withCable`: the virtual microphone too, for the device itself. */
+  const add = (what: "device" | "cable" | ExtraChannel, withCable = false) => {
     if (adding) return;
     setAdding(what);
     setSetupError(null);
-    (what === "device" ? p.setup.installDevice() : p.setup.addChannelDevice(what))
-      .then(async () => {
+    (what === "device" ? p.setup.installDevice(withCable) : what === "cable" ? p.setup.installCable() : p.setup.addChannelDevice(what))
+      .then(async (did) => {
+        const problem = did.find((line) => line.startsWith(CABLE_PROBLEM));
+        if (problem) setSetupError({ what: "cable", text: problem.slice(CABLE_PROBLEM.length) });
         while (!(await readOutputs())) await new Promise((wait) => setTimeout(wait, 1000)); // ready again before it shows, the button would install it twice
+        readMics();
       }, (e) => setSetupError({ what, text: String(e) }))
       .finally(() => setAdding(null));
   };
@@ -241,11 +251,11 @@ export default function App(p: {
     else if (status.state === "running") void makeDefault().finally(() => setStarting(false));
   }, [starting, running, status.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const current: Saved = { source, outputs, removed, running, autoSwitch, chosen: chosenOutput, lookForUpdates, hotkeys: hotkeysOn, shortcuts, channels: mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
+  const current: Saved = { source, outputs, removed, running, autoSwitch, direct, chosen: chosenOutput, lookForUpdates, hotkeys: hotkeysOn, shortcuts, channels: mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
   const installing = updates.update.state === "installing"; // the installer ends the app without a word to it
   useEffect(
     () => (installing ? settings.save(current) : settings.saveSoon(current)),
-    [installing, source, outputs, removed, running, autoSwitch, chosenOutput, lookForUpdates, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
+    [installing, source, outputs, removed, running, autoSwitch, direct, chosenOutput, lookForUpdates, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const [plan] = useState(() => spaced(PLAN_MS, engine.setPlan));
@@ -292,7 +302,9 @@ export default function App(p: {
   }, [p.setup, readOutputs, lostDevices]); // eslint-disable-line react-hooks/exhaustive-deps
   // "Hear yourself" plays on the output in use, or the first one when the engine is not running.
   const listening = status.state === "running" ? status.output : (outputs.find((o) => o.id === chosenOutput) ?? outputs[0])?.id;
-  const monitor = mic.monitor ? listening ?? null : null;
+  // An output that is ours alone lets nobody else in, the mic's own playback included.
+  const alone = SYSTEM.directOutput && direct;
+  const monitor = mic.monitor && !(alone && running) ? listening ?? null : null;
   const headsetAway = headset?.away?.replace(/ Wireless$/, "") ?? null; // the engine goes by the same
   // Mics that are there and don't open. The next one in the list takes over until they do.
   const [micsRefused, setMicsRefused] = useState<string[]>([]);
@@ -410,12 +422,12 @@ export default function App(p: {
     return () => clearInterval(look);
   }, [searching, outputList.known, readOutputs, readMics]);
   const idle = planned.filter((o) => o.id !== activeNow).map((o) => o.correction?.preset);
-  const shape = running && plannedChannels.length && planned.length ? `${JSON.stringify(plannedChannels)}|${planned.map((o) => o.id).join("|")}|${JSON.stringify(idle)}` : null;
+  const shape = running && plannedChannels.length && planned.length ? `${JSON.stringify(plannedChannels)}|${planned.map((o) => o.id).join("|")}|${JSON.stringify(idle)}|${alone}` : null;
   // At a start the shell plays what played last before this page is up. That goes on until the devices are known.
   const nothing = !shape && (!running || devices.length > 0);
   useEffect(() => {
     const now = latest.current;
-    if (shape) plan.soon({ channels: now.plannedChannels, outputs: now.planned.map((o) => ({ id: o.id, preset: o.correction?.preset ?? FLAT })) });
+    if (shape) plan.soon({ channels: now.plannedChannels, outputs: now.planned.map((o) => ({ id: o.id, preset: o.correction?.preset ?? FLAT })), direct: alone });
     else if (nothing) plan.now(null);
   }, [plan, shape, nothing]);
 
@@ -528,7 +540,7 @@ export default function App(p: {
   const pickSpatial = (device: string, format: string) => switchSpatial(device, format).catch(() => {});
   const spatialOf = (key: string) => spatial[channels.find((c) => c.key === key)?.device.id ?? ""];
   // Heard twice: made spatial on a channel, and again on the output it plays on.
-  const spatialTwice = channels.some((c) => (spatialOf(c.key)?.format ?? OFF) !== OFF) ? outputs.map((o) => o.id).filter((id) => (spatial[id]?.format ?? OFF) !== OFF) : [];
+  const spatialTwice = channels.some((c) => (spatialOf(c.key)?.format ?? OFF) !== OFF) ? outputs.map((o) => o.id).filter((id) => (spatial[id]?.format ?? OFF) !== OFF && !(alone && !notDirect && id === activeNow) /* skipped there */) : [];
 
   // The headset's own dial is the balance, for as long as there is a second channel to balance against.
   const hasBalance = channels.length > 1;
@@ -808,7 +820,7 @@ export default function App(p: {
       running: activeId !== undefined,
       bypass,
       channels: channels.map((c) => ({ key: c.key, label: c.label, ...(mixer[c.key] ?? DEFAULT_CHANNEL), spatial: spatialOf(c.key) ?? null })),
-      output: editing ? { name: nameOf(editing.id), correction: editing.correction ?? null, spatial: spatial[editing.id]?.format ?? null, presets: editing.presets ?? {}, earTest: editing.earTest ?? null } : null,
+      output: editing ? { name: nameOf(editing.id), correction: editing.correction ?? null, spatial: spatial[editing.id]?.format ?? null, presets: editing.presets ?? {}, earTest: editing.earTest ?? null, lowestDelay: alone ? (notDirect ? `on, but not possible now: ${notDirect}` : "on") : "off" } : null,
       headset:
         features && headset?.online
           ? {
@@ -1260,7 +1272,7 @@ export default function App(p: {
             onSpatialSeen={() => setSpatialProblem(null)}
             adding={adding}
             onAdd={add}
-            setupError={setupError?.text}
+            setupError={setupError?.what === "cable" ? undefined : setupError?.text}
             onSetupSeen={() => setSetupError(null)}
             spatialTwice={editing && spatialTwice.includes(activeId ?? editing.id)}
             onOutput={toDevices}
@@ -1330,7 +1342,9 @@ export default function App(p: {
             list={outputList}
             problem={!running || !outputProblem ? null : wontOpen ? `${outputProblem}. Replug it, or pick another one.` : `${outputProblem}. Switch one on, or pick another one.`}
             installing={adding !== null}
-            onInstall={() => add("device")}
+            onInstall={(cable) => add("device", cable)}
+            cableThere={!!cable}
+            cableError={setupError?.what === "cable" ? setupError.text : null}
             error={setupError?.what === "device" ? setupError.text : undefined}
             onError={(text) => setSetupError(text === null ? null : { what: "device", text })}
             windowsDefault={windowsDefault}
@@ -1373,8 +1387,12 @@ export default function App(p: {
             }}
             onUndoEq={undoSteps.mic?.length ? () => undo("mic") : null}
             listenOn={listening ? nameOf(listening) : null}
+            alone={alone}
             onRefresh={() => (readOutputs(), readMics())}
             onCableSite={p.mic.openCableSite}
+            onInstallCable={() => add("cable")}
+            installing={adding !== null}
+            cableError={setupError?.what === "cable" ? setupError.text : null}
             spectrum={micSpectrum}
             onAnalysing={setMicAnalysing}
           />
@@ -1389,6 +1407,9 @@ export default function App(p: {
             running={running}
             autoSwitch={autoSwitch}
             onAutoSwitch={setAutoSwitch}
+            direct={direct}
+            onDirect={setDirect}
+            notDirect={notDirect}
             chosen={chosenOutput}
             onChoose={setChosenOutput}
             headsetAway={headsetAway}

@@ -10,6 +10,8 @@ export const windows = {
   sonar: true,
   /** FreeSeries has a device of its own, which has to be the system's default output for the sound to arrive. */
   ownDevice: true,
+  /** An output can be taken for FreeSeries alone, which is quicker. */
+  directOutput: true,
   /** The page draws minimize, maximize and close. */
   windowButtons: true,
   /** Control, Option and Command, and their signs. */
@@ -20,10 +22,12 @@ export const windows = {
 
   /** What apps call the virtual microphone, if it always has the same name. */
   micName: "FreeSeries Mic" as string | null,
+  /** FreeSeries brings the cable along and can install it. */
+  bringsCable: true,
   getCable: "Get VB-CABLE",
   cableAbout: "VB-CABLE, by VB-Audio Software, from www.vb-cable.com. VB-CABLE is donationware; all participations are welcome.",
-  cableInstall: "Install it, restart Windows, then come back here.",
-  cableMissing: "Not there yet. After installing it, Windows has to restart before it shows up.",
+  cableInstall: "It comes with FreeSeries, unchanged. Windows asks for permission once.",
+  cableMissing: "Not there yet. If you installed it just now, restart Windows once.",
   cableFails: { short: "VB-CABLE doesn't open", long: "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again." },
   micBlocked: { short: "Blocked by Windows", long: "Mic failed: Windows blocks it. In Windows Settings, open Privacy & security, Microphone, and switch on \"Let desktop apps access your microphone\"." },
   micVolume: "Use this, not Windows' slider",
@@ -45,7 +49,7 @@ export const windows = {
   setupDone: (device: string) => `Installed as ${device}`,
 
   removing:
-    "Quit from the tray first: Windows gets back the output it had before. Then uninstall FreeSeries under Installed apps in Windows Settings. The audio device stays until you remove it too: in Device Manager, under Sound, video and game controllers, uninstall each “FxSound Audio Enhancer”. That is the driver behind the FreeSeries device and its channels.",
+"Uninstall FreeSeries under Installed apps in Windows Settings. Windows gets back the output it had before. The uninstaller also removes the FreeSeries audio device and VB-CABLE, the virtual microphone, unless you untick them. If VB-CABLE was on this PC before FreeSeries, it starts unticked.",
   closing:
     "Closing FreeSeries hides it in the tray next to the clock and your audio keeps running. Click the tray icon for the output, the volumes and the mic. Double-click it to open the app. Right-click it for presets, and for Quit, which stops FreeSeries completely.",
   online: " and, if you let it, to ask GitHub for a new version",

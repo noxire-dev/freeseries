@@ -160,7 +160,11 @@ export const journeys = {
     "click button.nav::Devices", "see .row small::Windows won't open it", "shot stuck-devices",
     "click button.nav::Mic", "click button.link::Add", "click button.link::Add", "click input[aria-label=\"Mic on\"]", "see button.status::Mic failed", "wait 4500", "see button.status::Realtek", "see .toolbar-switch::Live in FreeSeries Mic", "see .row small::No sound from it", "shot stuck-mic",
     "call window.unstick()", "wait 5500", "see button.status::Mic live", "gone .row small::No sound from it", "shot stuck-mic-back"],
-  "mic-nocable": ["go /?nocable", "click button.nav::Mic", "see button::Get VB-CABLE", "gone .toolbar-switch", "shot mic-nocable"],
+  "mic-nocable": ["go /?nocable", "click button.nav::Mic", "see button::Install VB-CABLE", "see .hint::donationware", "gone .toolbar-switch", "shot mic-nocable", "click button::Install VB-CABLE", "see button:disabled::Waiting for Windows", "see h2::You talk into", "gone button::Install VB-CABLE"],
+  "mic-cable-fails": ["go /?nocable&cablefails", "click button.nav::Mic", "click button::Install VB-CABLE", "see .hint.is-problem::only after a restart", "see button::Install VB-CABLE", "shot mic-cable-fails"],
+  "setup-cable": ["go /?fresh&nocable", "see .choice::Clean up my microphone too", "shot setup-cable", "click button::Install", "see .step.is-done::Installed as", "gone .choice::Clean up", "click button.nav::Mic", "see h2::You talk into"],
+  "setup-cable-no": ["go /?fresh&nocable", "click .choice::Clean up my microphone too", "click button::Install", "see .step.is-done::Installed as", "click button.nav::Mic", "see button::Install VB-CABLE"],
+  "setup-cable-fails": ["go /?fresh&nocable&cablefails", "click button::Install", "see .step.is-done .hint::Your output works", "shot setup-cable-fails", "click .page button::Start", "see button.status::Playing on"],
   // Long pages have failed to scroll, and clicks have been swallowed, before.
   log: ["go /", "click button.nav::Settings", "click button.button::View log", "see h2.toolbar-title::Log", "shot log"],
   // The wheel over a point changes its width. It used to scroll the page away under it as well.
@@ -346,6 +350,8 @@ export const journeys = {
     "click button.nav::Game", "click button.preset-trigger", "click button.preset-row::Footsteps", "click button.preset-trigger", "click input[aria-label=\"Preset name\"]", "type Mine", "click .row-form button::Replace", "see .popover .notice::Replaced", "click .popover .notice button::Undo", "gone .popover .notice", "wait 400",
     "call (() => { const { channels: c } = JSON.parse(localStorage.freeseries); if (c.main.presetName !== 'Footsteps' || c.media.preset.bands[0].gainDb !== -9) throw new Error(JSON.stringify(c)); })()"],
   // Its smaller things.
+  "lowest-delay": [...playing, "click button.nav::Devices", "see small::FreeSeries takes the output for itself", "shot lowest-delay-off", "click .row-explained input", "wait 1500", "call (() => { if (!window.plans.at(-1).direct) throw new Error('the engine was not told'); })()", "see small::FreeSeries takes the output for itself", "shot lowest-delay-on"],
+  "lowest-delay-shared": ["go /?shared", ...playing.slice(1), "click button.nav::Devices", "click .row-explained input", "see small.is-problem::Not possible right now: another app is playing on it directly", "shot lowest-delay-shared", "click .row-explained input", "gone small.is-problem", "size 860x600", "wait 300", "shot lowest-delay-small"],
   "loud-preamp": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Flat", "click button.bands-add, .bands button::Add band", "click input[aria-label=\"Band 1 gain\"]", "key Ctrl+a", "type 10", "key Enter", "see .eq-notice button::Lower preamp to", "click button[role=radio]::Loud", "gone .eq-notice button::Lower preamp to", "shot loud-preamp"],
   "picker-once": [...playing, "click button[aria-label=\"Headphone correction\"]", "see .picker", "click button.nav::Mixer", "click button.nav::Devices", "see h2::Headphone correction", "gone .picker"],
   "picked-says": [...playing, "click button.nav::Devices", "click button.link::Play here", "see .hint::You picked Speakers (Realtek(R) Audio)", "shot picked-says", "click button.link::Follow the order", "see .hint::In your order of preference"],

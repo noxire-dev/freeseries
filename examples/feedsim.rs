@@ -27,6 +27,9 @@ mod eq;
 mod level;
 #[path = "../src/platform/windows/native.rs"]
 mod native;
+#[path = "../src/platform/windows/idle.rs"]
+mod idle;
+use idle::idle_for;
 #[path = "../src/platform/windows/playsim.rs"]
 mod playsim;
 #[path = "../src/probe.rs"]

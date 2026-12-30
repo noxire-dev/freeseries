@@ -127,7 +127,7 @@ fn serve(engine: Engine, args: &[String], devices: &[freeseries::engine::DeviceI
         .enumerate()
         .map(|(i, source)| Ok(Channel { id: format!("channel{i}"), from: device(source)?, volume: 1.0, preset: eq::Preset::default(), even_out: 0.0, noise_removal: 0.0 }))
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    engine.set_plan(Some(Plan { channels, outputs: vec![Output { id: device(&args[2])?, preset }] }));
+    engine.set_plan(Some(Plan { channels, outputs: vec![Output { id: device(&args[2])?, preset }], direct: std::env::var_os("FREESERIES_DIRECT").is_some() }));
 
     loop {
         std::thread::sleep(Duration::from_secs(3600));

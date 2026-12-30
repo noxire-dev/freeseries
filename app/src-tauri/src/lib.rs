@@ -101,6 +101,8 @@ struct Snapshot {
     bypass: bool,
     /// Outputs that should be playing and don't open, by id.
     refused: std::collections::HashMap<String, freeseries::engine::Refused>,
+    /// Why the output is shared although the plan wants it alone.
+    not_direct: Option<String>,
 }
 
 #[tauri::command(async)] // off the UI thread: listing activates every endpoint, which blocks while a USB device drops off
@@ -114,6 +116,7 @@ fn snapshot(app: State<App>) -> Snapshot {
         status: app.engine.status(),
         bypass: app.engine.dsp.bypassed(),
         refused: app.engine.refused(),
+        not_direct: app.engine.not_direct(),
     }
 }
 
@@ -184,8 +187,14 @@ fn show_in_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
 
 /// Installs the virtual audio device. Shows a UAC prompt; blocks until setup is done.
 #[tauri::command(async)]
-fn install_device(setup: State<Box<dyn Setup>>) -> Result<Vec<String>, String> {
-    setup.install_device()
+fn install_device(setup: State<Box<dyn Setup>>, cable: bool) -> Result<Vec<String>, String> {
+    setup.install_device(cable)
+}
+
+/// Installs the virtual microphone. Shows a UAC prompt.
+#[tauri::command(async)]
+fn install_cable(setup: State<Box<dyn Setup>>) -> Result<Vec<String>, String> {
+    setup.install_cable()
 }
 
 /// Names the virtual device's endpoint "FreeSeries". No prompt. `known`: the channel ("main", "media", "chat") each
@@ -892,6 +901,7 @@ pub fn run() {
             update::install_update,
             update::update_tag,
             install_device,
+            install_cable,
             name_device,
             add_channel_device,
             audio_apps,

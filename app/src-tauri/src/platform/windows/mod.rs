@@ -32,7 +32,7 @@ pub fn manage(app: &tauri::App) -> tauri::Result<()> {
     let resources = app.path().resource_dir()?.join("resources");
     app.manage(Box::new(Routing) as Box<dyn AppRouting>);
     app.manage(Box::new(WindowsSpatial) as Box<dyn SpatialSound>);
-    app.manage(Box::new(setup::ScriptSetup { script: resources.join("setup.ps1"), package: resources.join("fxvad") }) as Box<dyn Setup>);
+    app.manage(Box::new(setup::ScriptSetup { script: resources.join("setup.ps1"), package: resources.join("fxvad"), data: app.path().app_data_dir()? }) as Box<dyn Setup>);
     Ok(())
 }
 

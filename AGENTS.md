@@ -12,6 +12,7 @@ A free Sonar alternative for Windows: parametric EQ that sits after the user's o
 | `app/src/` | The React UI. `App.tsx` holds the state, `views.tsx` the pages, `presets.tsx` the preset menu and what is under the EQ, `Flyout.tsx` the panel over the tray icon, `backup.ts` the settings file, `api.ts` the Tauri and mock backends. |
 | `examples/` | Hardware probes and measurement tools (`latency.rs`, `soak.rs`, `wakes.rs`, `miclatency.rs`). `dspbench.rs` (cost of the sound maths) and `feedsim.rs` (playback delay under load) open no device. |
 | `tools/` | PowerShell for load and stall tests, `readme-shots.mjs` for the README screenshots, `release.mjs` for versions and who gets a release, `fresh-pc/` for the install test in CI. |
+| `app/src-tauri/resources/` | The two drivers, exactly as their makers publish them, and the scripts that install and remove them. `remove.ps1 -Device -Cable -DryRun` says what it would remove; without `-DryRun` it is the live setup. |
 | `site/` | The landing page for `freeseries.mirako.computer`: plain HTML, CSS and one script, no build. Look at it with `python -m http.server 5210 -d site`. Its claims come from the README, so change both. Deploying is public: ask the owner first. |
 | `docs/roadmap.md` | A dated log of what was built, what was measured and what is still unproven. Read it before trusting a number. |
 
@@ -106,6 +107,7 @@ Open the screenshots. How to add a journey and what this cannot prove: [the skil
 - Pressing Start in `npm run tauri:dev` plays real audio. It leaves the Windows default output alone.
 - `cargo run` and the programs in `examples/` open real audio devices, except `dspbench` and `feedsim`.
 - `npm run upgrade` replaces the installed app.
+- `setup.ps1`, and `remove.ps1` without `-DryRun`, install and remove real drivers.
 - `cargo test -- --ignored` writes to the real Task Scheduler.
 
 Ask before any of these.

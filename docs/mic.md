@@ -29,8 +29,9 @@ crash, the mic goes quiet and nothing else.
 - Licence (vb-audio.com/Services/licensing.htm): may be bundled free of charge if the user can
   tell it is VB-Audio's, is told where it comes from (www.vb-cable.com), sees "VB-CABLE is a
   donationware, all participations are welcome" and can donate. Cables A+B and C+D may not be
-  bundled. Ask VB-Audio for written confirmation before bundling; detecting an existing install
-  needs no permission.
+  bundled. It comes with
+  FreeSeries since 0.5.0, unchanged. The readme.txt inside their package says the opposite of that
+  page (no other installer without the author's agreement): written confirmation is still open.
 - Silent install `VBCABLE_Setup_x64.exe -i -h` as admin, uninstall `-u -h`, reboot advised.
 - Buffer ceiling defaults to 7168 samples (~150 ms at 48 kHz), can be lowered to 512; real-world
   latency unverified.

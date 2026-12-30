@@ -3,8 +3,11 @@
 use std::collections::BTreeMap;
 
 pub trait Setup: Send + Sync {
-    /// Installs the driver (UAC prompt) and names the endpoint. Returns what was done, line by line.
-    fn install_device(&self) -> Result<Vec<String>, String>;
+    /// Installs the driver (UAC prompt) and names the endpoint. `cable`: the virtual microphone too, under the same prompt.
+    /// Returns what was done, line by line. A cable that didn't install fails nothing: a line starts with "cable problem: ".
+    fn install_device(&self, cable: bool) -> Result<Vec<String>, String>;
+    /// Installs only the virtual microphone (UAC prompt).
+    fn install_cable(&self) -> Result<Vec<String>, String>;
     /// Names the endpoint of an already installed driver. No prompt. `known`: device id by channel, from when the names were right.
     fn name_device(&self, known: &BTreeMap<String, String>) -> Result<Vec<String>, String>;
     /// Installs one more instance of the driver (UAC prompt): the virtual device behind another channel.

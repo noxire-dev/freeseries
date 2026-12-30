@@ -8,12 +8,14 @@ export const macos: Platform = {
   spatial: false,
   sonar: false,
   ownDevice: false,
+  directOutput: false,
   windowButtons: false,
   macKeys: true,
   undoKeys: "⌘Z",
   bracketedNames: false, // brackets are part of the name someone gave it
 
   micName: null, // apps show the cable's own name
+  bringsCable: false,
   getCable: "Get BlackHole",
   cableAbout: "BlackHole, by Existential Audio, from existential.audio/blackhole. The 2ch version is all it takes, and it is free. VB-Cable works too.",
   cableInstall: "Install it, restart the Mac if it asks for that, then come back here.",
