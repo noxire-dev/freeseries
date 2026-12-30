@@ -12,6 +12,7 @@ export const macos: Platform = {
   windowButtons: false,
   macKeys: true,
   undoKeys: "⌘Z",
+  redoKeys: "⇧⌘Z",
   bracketedNames: false, // brackets are part of the name someone gave it
 
   micName: null, // apps show the cable's own name

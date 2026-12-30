@@ -1,6 +1,8 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, peakDb, pointDb, totalGainDb, parseValue } from "./eqmath.ts";
-import { EMPTY, FLAT, offered, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, renewPreset, reservedName } from "./store.ts";
+import { EMPTY, FLAT, offered, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, renamePreset, renewPreset, reservedName } from "./store.ts";
+import { BUILTIN, MIC_PRESETS } from "./builtin.ts";
+import { batteryLow } from "./devices.ts";
 import { spaced, watch } from "./pace.ts";
 import { muteId, pickedVolume, trayMenu, trayPick, volumeId } from "./tray.ts";
 import { DEFAULT_SHORTCUTS, isShortcut, readPress, showKeys } from "./shortcuts.ts";
@@ -616,6 +618,35 @@ for (const [text, want] of [["1200", 1200], ["1.2k", 1200], ["1,5 kHz", 1500], [
   if (steps.map((s) => s.sound.presetName).join() !== "s1,s4,s5") throw new Error("separate edits");
   if (pushUndo(steps, sound(6), 5200).length !== 4) throw new Error("an edit right after a load must not swallow the load");
 }
+
+// Another name for a preset goes everywhere the old one stood, and nowhere else.
+{
+  const at = (presetName: string, more = {}) => ({ volume: 1, muted: false, presetName, preset: FLAT, ...more });
+  const all = {
+    library: [{ name: "Mine", preset: FLAT }, { name: "Mine 2", preset: FLAT }],
+    outputs: [{ id: "a", name: "A", presets: { main: "Mine", media: "Mine 2" } }, { id: "b", name: "B" }],
+    removed: [{ id: "c", name: "C", presets: { main: "Mine" } }],
+    appPresets: { Game: "Mine", Other: "Footsteps" },
+    channels: { main: at("Mine (edited)"), media: at("Mine 2"), chat: at("Mine", { agent: true as const }) },
+    held: { main: [{ app: "Game", preset: "Mine", before: { presetName: "Mine", preset: FLAT } }] },
+    outputHeld: { main: { preset: "Mine", before: { presetName: "Mine 2", preset: FLAT } } },
+  };
+  const got = JSON.stringify(renamePreset(all, "Mine", "Best"));
+  const want = JSON.stringify({ ...all, channels: { ...all.channels, chat: null } }).replace(/"Mine( \(edited\))?"/g, '"Best$1"').replace('"chat":null', `"chat":${JSON.stringify(all.channels.chat)}`);
+  if (got !== want) throw new Error(`renamePreset:\n${got}\n${want}`);
+}
+// A low battery is said once per level, and again only after charging.
+{
+  let told: number | null = null;
+  const said = [0.5, 0.2, 0.19, null, 0.18, 0.1, 0.05, 0.2, 0.6, 0.125].map((charge) => {
+    const low = batteryLow(charge, told);
+    told = low.told;
+    return low.warn ? charge : "";
+  }).join();
+  if (said !== ",0.2,,,,0.1,,,,0.125") throw new Error(`battery: ${said}`);
+}
+// Nothing that ships plays over full scale, and none is quieter than it has to be.
+for (const { name, preset } of [...BUILTIN, ...MIC_PRESETS]) if (Math.abs(peakDb(preset)) > 0.1) throw new Error(`${name}: its loudest point is ${peakDb(preset).toFixed(2)} dB`);
 
 // An output taken off the list keeps its correction, rules and ear test for when it comes back, also under a new id.
 {

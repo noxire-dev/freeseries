@@ -62,6 +62,7 @@ const CHECKS: Record<keyof Kept, Check> = {
   appSpatial: each(text),
   dial: yes,
   display: yes,
+  batteryWarning: yes,
   screen: (v) => isObject(v) && Object.entries(EMPTY.screen).every(([key, now]) => typeof v[key] === typeof now),
   headsetSettings: each(number(-1000, 1000)),
   mic: shape({ list: list(shape({ id: text, name: text })), chosen: orNull(text), autoSwitch: yes, on: yes, strength: number(0, 1), volumeDb: number(-12, 12), evenOut: number(0, 1), eq: preset, monitor: yes, cable: maybe(text) }),

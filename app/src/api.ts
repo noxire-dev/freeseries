@@ -101,6 +101,8 @@ export interface InfoApi {
   about(): Promise<About>;
   /** Seconds since the keyboard or mouse was last touched. */
   idleSeconds(): Promise<number>;
+  /** A notification from the system, seen without the window. */
+  notify(text: string): Promise<void>;
 }
 
 /** What a headset says about itself beyond audio. Fields it can't report stay null. */
@@ -337,7 +339,7 @@ export async function tauriSetup(): Promise<SetupApi> {
 
 export async function tauriInfo(): Promise<InfoApi> {
   const { invoke } = await import("@tauri-apps/api/core");
-  return { about: () => invoke("about"), idleSeconds: () => invoke("idle_seconds") };
+  return { about: () => invoke("about"), idleSeconds: () => invoke("idle_seconds"), notify: (text) => invoke("notify", { text }) };
 }
 
 export async function tauriUpdates(): Promise<UpdateApi> {
@@ -610,7 +612,7 @@ export function mockStartup(): StartupApi {
   return { startsWithWindows: async () => on, setStartsWithWindows: async (enabled) => void (on = enabled) };
 }
 
-export const mockInfo = (): InfoApi => ({ about: async () => ({ version: sessionStorage.getItem("version") ?? "0.0.0", commit: "preview", dev: true }), idleSeconds: async () => (window as any).idleSeconds ?? 0 });
+export const mockInfo = (): InfoApi => ({ about: async () => ({ version: sessionStorage.getItem("version") ?? "0.0.0", commit: "preview", dev: true }), idleSeconds: async () => (window as any).idleSeconds ?? 0, notify: async (text) => void ((window as any).notified ??= []).push(text) });
 
 /** A Nova Pro at 75 %. `window.dial(game, chat)` turns its dial in the preview. */
 export const mockHeadset = (): HeadsetApi => {

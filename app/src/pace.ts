@@ -2,7 +2,7 @@
 
 /**
  * Asks every `ms`, one question at a time, and hands over the answers. Not while the page is hidden: back in sight it
- * asks at once. Timers, because animation frames come 240 times a second on a 240 Hz display, needed or not.
+ * asks at once. At most ten times a second while another window has the focus, which is usually a game. Timers, because animation frames come 240 times a second on a 240 Hz display, needed or not.
  * Returns the way to stop it. An answer that comes after that is dropped, and one that fails is skipped.
  */
 export function watch<T>(ms: number, ask: () => Promise<T>, show: (answer: T) => void = () => {}): () => void {
@@ -16,7 +16,8 @@ export function watch<T>(ms: number, ask: () => Promise<T>, show: (answer: T) =>
     asking = true;
     const began = performance.now();
     const late = began - next;
-    next = (late >= 0 && late < ms ? next : began) + ms; // from when it was due, or every timer's delay would add up
+    const step = document.hasFocus?.() === false ? Math.max(ms, 100) : ms;
+    next = (late >= 0 && late < step ? next : began) + step; // from when it was due, or every timer's delay would add up
     ask()
       .then((answer) => live && show(answer), () => {})
       .finally(() => {

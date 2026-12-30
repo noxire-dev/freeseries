@@ -17,7 +17,7 @@ const TILT_DB_PER_OCTAVE = 4.5;
 const ANALYSER_TOP_DB = -12;
 const ANALYSER_BOTTOM_DB = -84;
 const FRAME_MS = 1000 / 30;
-const RELEASE_DB = 0.9; // per frame: bars fall at ~27 dB/s, rise at once
+const RELEASE_DB = 27; // a second: bars fall at that, rise at once
 
 interface Props {
   preset: Preset;
@@ -125,6 +125,7 @@ export default function EqGraph({ preset, replaced, base, selected, bypass, acce
 
     let held: number[] = [];
     let blank = true;
+    let drawn = 0;
     const clear = () => {
       if (!blank) ctx.clearRect(0, 0, size.w, size.h); // touching a canvas costs a frame, also when nothing changes on it
       blank = true;
@@ -137,7 +138,10 @@ export default function EqGraph({ preset, replaced, base, selected, bypass, acce
         held = [];
         return clear();
       }
-      held = levels.map((db, i) => Math.max(db, (held[i] ?? -Infinity) - RELEASE_DB));
+      const now = performance.now();
+      const fallen = (RELEASE_DB * (now - drawn)) / 1000;
+      drawn = now;
+      held = levels.map((db, i) => Math.max(db, (held[i] ?? -Infinity) - fallen));
       const points = held.map((db, i) => {
         const hz = F_MIN * (F_MAX / F_MIN) ** ((i + 0.5) / held.length);
         const shown = clamp(db + TILT_DB_PER_OCTAVE * Math.log2(hz / 1000), ANALYSER_BOTTOM_DB, ANALYSER_TOP_DB);

@@ -20,6 +20,7 @@ Preconditions: none for `mic-nocable`; `mic` starts audio first.
 - `journeys mic-fails`: each reason the mic can fail, both window sizes, and that the page doesn't move.
 - `journeys mic-agent`: an agent's mic EQ can be undone.
 - `journeys mic-nocable`
+- `journeys mic-preset`: a starting point for the EQ, one of its bands removed, and Undo.
 - `journeys mic-even`: Even out loudness
 - `journeys mic-muted`: the headset's own mute (`window.muteMic(true)`) in the rail and on the page.
 

@@ -211,7 +211,7 @@ for (const [name, plan] of Object.entries(list)) {
 }
 console.log(`${Object.keys(list).length - failed} passed, ${failed} failed. Screenshots: ${out}`);
 
-await send("Browser.close").catch(() => {});
+await Promise.race([send("Browser.close"), new Promise((r) => ws.addEventListener("close", r))]); // it can be gone before it answers
 ws.close();
 await new Promise((r) => (chrome.exitCode !== null ? r() : chrome.once("exit", r)));
 try { rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch { /* Windows can hold a profile file a moment longer */ }

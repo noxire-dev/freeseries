@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
 import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
+import { MIC_PRESETS } from "./builtin";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, frequencies, parseValue, peakDb, totalGainDb } from "./eqmath";
 import { EXTRA_CHANNELS, channelOfApp, isBroadcast, isCable, isCableInput, isVirtualDevice, micProblem, shortName, straysInto } from "./devices";
 import type { ExtraChannel, ListState } from "./devices";
@@ -66,7 +67,7 @@ function NumberCell(p: { label: string; value: number; min: number; max: number;
           setDraft(null);
           requestAnimationFrame(() => el.select());
         }
-        if (e.key.toLowerCase() === "z" && undoKey(e)) setDraft(null); // the undo below changes the value under it
+        if (/^[zy]$/i.test(e.key) && undoKey(e)) setDraft(null); // the undo below changes the value under it
         if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
         e.preventDefault();
         const next = Math.round((p.value + (e.key === "ArrowUp" ? 1 : -1) * p.step * (e.shiftKey ? 10 : 1)) / p.step) * p.step;
@@ -439,6 +440,10 @@ export function Equalizer(p: {
   onPreset(preset: Preset): void;
   /** Takes the last change back. Null: there is nothing to take back. */
   onUndo: (() => void) | null;
+  /** The same for the last Undo. */
+  onRedo: (() => void) | null;
+  /** Back to the preset as it was saved. Null: nothing was changed. The mic has no presets of its own. */
+  onRevert?: (() => void) | null;
   /** The channel is muted in the Mixer, which this page would otherwise not show. */
   muted?: { label: string; unmute(): void };
   /** Without it (the mic EQ) there is nothing to browse. */
@@ -474,14 +479,16 @@ export function Equalizer(p: {
       p.onAnalysing(false);
     };
   }, [p.onAnalysing]);
-  const onUndo = useRef(p.onUndo);
-  onUndo.current = p.onUndo;
+  const steps = useRef(p);
+  steps.current = p;
   useEffect(() => {
-    // Ctrl+Z anywhere on the page, except where text is typed that has an undo of its own.
+    // Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z, anywhere on the page, except where text is typed that has an undo of its own.
     const key = (e: KeyboardEvent) => {
-      if (!undoKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "z" || (e.target as HTMLElement).closest(".text")) return;
+      const key = e.key.toLowerCase();
+      if (!undoKey(e) || e.altKey || (key !== "z" && key !== "y") || (e.target as HTMLElement).closest(".text")) return;
       e.preventDefault();
-      onUndo.current?.();
+      if (key === "y" || e.shiftKey) steps.current.onRedo?.();
+      else steps.current.onUndo?.();
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
@@ -649,6 +656,14 @@ export function Equalizer(p: {
           <button className="button" disabled={!p.onUndo} onClick={() => p.onUndo?.()} title={`Undo the last change (${UNDO})`}>
             Undo
           </button>
+          <button className="button" disabled={!p.onRedo} onClick={() => p.onRedo?.()} title={`Bring back what Undo took (${SYSTEM.redoKeys})`}>
+            Redo
+          </button>
+          {p.onRevert !== undefined && (
+            <button className="button" disabled={!p.onRevert} onClick={() => p.onRevert?.()} title="Back to the preset as it was saved">
+              Revert
+            </button>
+          )}
           </div>
           <div className="bands-preamp">
             <span className="cap" title="Turns everything down (or up) before the bands">Preamp</span>
@@ -2191,6 +2206,8 @@ export function Plugins(p: {
   onDial(enabled: boolean): void;
   display: boolean;
   onDisplay(enabled: boolean): void;
+  batteryWarning: boolean;
+  onBatteryWarning(enabled: boolean): void;
   screen: ScreenSettings;
   onScreen(next: ScreenSettings): void;
   /** The user's choices, by "model:key". */
@@ -2265,6 +2282,12 @@ export function Plugins(p: {
                 </label>
               </li>
             )}
+            <li>
+              <label className="row">
+                <span className="row-title">Warn me when the battery is low</span>
+                <input type="checkbox" role="switch" className="switch" checked={p.batteryWarning} onChange={(e) => p.onBatteryWarning(e.target.checked)} />
+              </label>
+            </li>
             {p.headset.settings.map((s) => {
               const value = p.headsetSettings[`${p.headset!.model}:${s.key}`];
               return (
@@ -2399,6 +2422,7 @@ export function Mic(p: {
   spectrum: (() => Promise<number[] | null>) | null;
   onAnalysing(on: boolean): void;
   onUndoEq: (() => void) | null;
+  onRedoEq: (() => void) | null;
   /** Where "Hear yourself" would play. Null: there is no output yet. */
   listenOn: string | null;
   /** That output is FreeSeries' alone, so the mic's own playback can't get in. */
@@ -2409,6 +2433,7 @@ export function Mic(p: {
   const nameOf = (m: { id: string; name: string }) => mics.find((d) => d.id === m.id)?.name ?? m.name;
   const online = (m: { id: string; name: string }) => (!p.list.known || mics.some((d) => d.id === m.id)) && !(p.headsetAway && nameOf(m).includes(p.headsetAway));
   const available = mics.filter((d) => !p.mic.list.some((m) => m.id === d.id));
+  const micPreset = MIC_PRESETS.find((n) => JSON.stringify(n.preset) === JSON.stringify(p.mic.eq))?.name ?? "";
   const running = p.mic.on && p.status.running && !p.status.error;
 
   if (!p.cable && !p.cableList.known) {
@@ -2618,8 +2643,16 @@ export function Mic(p: {
         </section>
       </div>
 
-      <h2>Mic EQ</h2>
-      <Equalizer preset={p.mic.eq} correction={undefined} bypass={false} accent={channelColor("mic")} morphKey="mic" spectrum={p.spectrum} onAnalysing={p.onAnalysing} onUndo={p.onUndoEq} onPreset={(eq) => p.onMic({ ...p.mic, eq })} />
+      <div className="mic-eq-head">
+        <h2>Mic EQ</h2>
+        <select aria-label="Mic EQ preset" value={micPreset} onChange={(e) => p.onMic({ ...p.mic, eq: MIC_PRESETS.find((n) => n.name === e.target.value)!.preset })}>
+          {micPreset === "" && <option value="" disabled>Your own curve</option>}
+          {MIC_PRESETS.map((n) => (
+            <option key={n.name} value={n.name}>{n.about ? `${n.name}: ${n.about}` : n.name}</option>
+          ))}
+        </select>
+      </div>
+      <Equalizer preset={p.mic.eq} correction={undefined} bypass={false} accent={channelColor("mic")} morphKey="mic" spectrum={p.spectrum} onAnalysing={p.onAnalysing} onUndo={p.onUndoEq} onRedo={p.onRedoEq} onPreset={(eq) => p.onMic({ ...p.mic, eq })} />
       <p className="hint">{/^blackhole/i.test(p.cableName) ? "The virtual microphone is BlackHole by Existential Audio, existential.audio/blackhole." : "The virtual microphone is VB-CABLE by VB-Audio Software, www.vb-cable.com. VB-CABLE is donationware; all participations are welcome."}</p>
     </div>
   );

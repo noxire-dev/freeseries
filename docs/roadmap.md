@@ -537,3 +537,13 @@ Sonar 1.109 in GG 126, the 0.4.1 release and master at f1e601b, on one PC with a
 **Proven on a clean PC in CI** (run 52812693519): both drivers go on with one press, the names are right, Windows' defaults stay put, and the uninstaller removes both. The first run failed: the app starts `setup.ps1` as `\\?\C:\...`, and `Join-Path` can't read that. The script's tests now start it the same way.
 
 **Not proven on hardware:** the sound side. Lowest delay on the Arctis, its volume there, the rest and what it does to sleep, and the spread between starts need the owner's headset. The app's 8 ms over its engine was read on 0.4.1, whose output code is gone; it has to be read again on this one.
+
+## Presets, battery, mic starting points (2026-12-30)
+
+- **Rename** (`renamePreset`) goes through the library, the rules of apps and outputs, removed outputs too, the channels, the sounds that come back, and the undo steps. A built-in name or one already taken is refused.
+- **Redo and Revert** stand beside Undo. Revert loads the preset an edited sound started from and is an undo step itself.
+- **Battery**: one notification at 20 % and one at 10 %, again after charging (`batteryLow`). The Nova Pro reports eighths, so there it is 13 % and 0 %.
+- **Mic starting points** (`MIC_PRESETS`): five curves from common practice for speech. The preamps are checked by calculation. Nobody has heard them yet.
+- **Meters and spectrum** ask at most ten times a second while another window has the focus. What that saves was not measured.
+
+**Not tried:** the notification on Windows, the curves by ear.

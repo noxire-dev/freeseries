@@ -122,6 +122,8 @@ export interface Saved {
   dial: boolean;
   /** Show the balance on the headset's display while the dial turns. */
   display: boolean;
+  /** Say so when the headset's battery runs low. */
+  batteryWarning: boolean;
   /** What the headset's display shows the rest of the time, and how it is kept from burning in. */
   screen: ScreenSettings;
   /** The user's choices for a headset's settings, by "model:key". Headsets don't report them, so they are sent again whenever the headset appears. */
@@ -148,7 +150,7 @@ export interface SettingsStore {
   dismissUnreadable(): void;
 }
 
-export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, direct: false, chosen: null, lookForUpdates: true, hotkeys: true, shortcuts: DEFAULT_SHORTCUTS, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], hideBuiltin: false, assignments: {}, appPresets: {}, held: {}, outputHeld: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
+export const EMPTY: Saved = { source: null, outputs: [], removed: [], running: false, autoSwitch: true, direct: false, chosen: null, lookForUpdates: true, hotkeys: true, shortcuts: DEFAULT_SHORTCUTS, channels: {}, balance: 0, balanceWith: "chat", bypass: false, loud: false, library: [], hideBuiltin: false, assignments: {}, appPresets: {}, held: {}, outputHeld: {}, appSpatial: {}, heldSpatial: {}, dial: true, display: true, batteryWarning: true, screen: DEFAULT_SCREEN, headsetSettings: {}, agent: false, agentToken: "", channelDevices: {}, mic: { list: [], chosen: null, autoSwitch: true, on: false, strength: 1, volumeDb: 0, evenOut: 0, eq: FLAT, monitor: false } };
 
 /** 0.1.x stored a single route with one global preset. */
 function fromRoute(raw: Record<string, any>): Record<string, any> {
@@ -264,6 +266,29 @@ export function renewPreset<S extends Pick<Saved, "channels" | "held" | "outputH
     outputHeld: each(outputHeld, (hold) => ({ ...hold, before: renew(hold.before) })),
   };
 }
+
+/**
+ * Everything that names a preset, after it got another name: the library, the rules of apps and outputs, the channels
+ * (edited or not) and the sounds that come back when an app closes or the output changes.
+ */
+export function renamePreset<S extends Pick<Saved, "library" | "outputs" | "removed" | "appPresets" | "channels" | "held" | "outputHeld">>(all: S, from: string, to: string): Pick<Saved, "library" | "outputs" | "removed" | "appPresets" | "channels" | "held" | "outputHeld"> {
+  const each = <A,>(one: Record<string, A>, change: (value: A) => A) => Object.fromEntries(Object.entries(one).map(([key, value]) => [key, change(value)]));
+  const name = (old: string) => (old === from ? to : old);
+  const outputs = (list: SavedOutput[]) => list.map((o) => (o.presets ? { ...o, presets: each(o.presets, name) } : o));
+  const sound = <T extends UndoStep["sound"]>(old: T) => renameSound(old, from, to);
+  return {
+    library: all.library.map((n) => (n.name === from ? { ...n, name: to } : n)),
+    outputs: outputs(all.outputs),
+    removed: outputs(all.removed),
+    appPresets: each(all.appPresets, name),
+    channels: each(all.channels, sound),
+    held: each(all.held, (stack) => stack.map((hold) => ({ ...hold, preset: name(hold.preset), before: sound(hold.before) }))),
+    outputHeld: each(all.outputHeld, (hold) => ({ ...hold, preset: name(hold.preset), before: sound(hold.before) })),
+  };
+}
+/** An agent's curve is its own, whatever its name. */
+export const renameSound = <T extends UndoStep["sound"]>(sound: T, from: string, to: string): T =>
+  baseName(sound.presetName) === from && !sound.agent ? { ...sound, presetName: to + sound.presetName.slice(from.length) } : sound;
 
 const baseName = (presetName: string) => presetName.replace(/ \(edited\)$/, "");
 type Find = (name: string) => Preset | null;

@@ -201,3 +201,15 @@ export function straysInto<C extends { deviceId: string }>(name: string, apps: {
   const on = new Set(apps.filter((a) => a.name === name).flatMap((a) => a.playing));
   return on.has(own.deviceId) ? undefined : channels.find((c) => on.has(c.deviceId));
 }
+
+/**
+ * Whether to warn about a headset's charge now: once at 20 % and once more at 10 %, until it has been charged. `told` is
+ * the last level warned about. Switched off it reports nothing, and that changes nothing.
+ */
+export function batteryLow(charge: number | null, told: number | null): { told: number | null; warn: boolean } {
+  if (charge === null) return { told, warn: false };
+  if (charge > 0.25) return { told: null, warn: false };
+  const level = [0.1, 0.2].find((l) => charge <= l) ?? null;
+  const warn = level !== null && (told === null || level < told);
+  return { told: warn ? level : told, warn };
+}

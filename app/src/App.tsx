@@ -5,14 +5,14 @@ import type { FlyoutState } from "./tray";
 import { exportSettings, importSettings } from "./backup";
 import { unchanged } from "./api";
 import type { ExtraChannel, ListState } from "./devices";
-import { adoptRenamed, balanceChannel, balancePull, deviceReader, findVirtualDevice, isBroadcast, isCable, isCableInput, isCableUnnamed, isFxSounds, isThere, lostNames, micProblem, pickMic, playsPast, rememberNames, REFUSED_AFTER, shortName, stillOff, virtualChannels } from "./devices";
+import { batteryLow, adoptRenamed, balanceChannel, balancePull, deviceReader, findVirtualDevice, isBroadcast, isCable, isCableInput, isCableUnnamed, isFxSounds, isThere, lostNames, micProblem, pickMic, playsPast, rememberNames, REFUSED_AFTER, shortName, stillOff, virtualChannels } from "./devices";
 import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
 import { useScreen } from "./screen";
 import { useUpdates } from "./updates";
 import type { UpdateApi } from "./updates";
 import type { AgentHost } from "./agent";
-import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, freeName, offered, keepUnsaved, pushUndo, renewPreset } from "./store";
+import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, freeName, offered, keepUnsaved, pushUndo, renamePreset, renameSound, renewPreset } from "./store";
 import type { NamedPreset, Saved, SavedChannel, SavedMic, SavedOutput, SettingsStore, UndoStep } from "./store";
 import { levelMatch } from "./eqmath";
 import { spaced, watch } from "./pace";
@@ -140,7 +140,12 @@ export default function App(p: {
   const newer = updates.update.state === "found" || updates.update.state === "installing" ? updates.update.version : null;
   // Where each channel's sound (and the mic's EQ) was before the last changes. For this run of the app only.
   const [undoSteps, setUndoSteps] = useState<Record<string, UndoStep[]>>({});
-  const remember = (key: string, before: UndoStep["sound"], load = false) => setUndoSteps((old) => ({ ...old, [key]: pushUndo(old[key] ?? [], before, Date.now(), load) }));
+  /** What Undo took back, until the next change. */
+  const [redoSteps, setRedoSteps] = useState<Record<string, UndoStep[]>>({});
+  const remember = (key: string, before: UndoStep["sound"], load = false) => {
+    setUndoSteps((old) => ({ ...old, [key]: pushUndo(old[key] ?? [], before, Date.now(), load) }));
+    setRedoSteps(({ [key]: _, ...rest }) => rest);
+  };
   /** The last preset deleted or replaced, and how to have it back. */
   const [lost, setLost] = useState<{ text: string; restore(): void } | null>(null);
   const [assignments, setAssignments] = useState(saved.assignments);
@@ -158,6 +163,7 @@ export default function App(p: {
   const [headset, setHeadset] = useState<HeadsetState>();
   const [features, setFeatures] = useState<HeadsetFeatures | null>(null);
   const [displayOn, setDisplayOn] = useState(saved.display);
+  const [batteryWarning, setBatteryWarning] = useState(saved.batteryWarning);
   const [screen, setScreen] = useState(saved.screen);
   const [headsetSettings, setHeadsetSettings] = useState(saved.headsetSettings);
   const [agentOn, setAgentOn] = useState(saved.agent);
@@ -251,11 +257,11 @@ export default function App(p: {
     else if (status.state === "running") void makeDefault().finally(() => setStarting(false));
   }, [starting, running, status.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const current: Saved = { source, outputs, removed, running, autoSwitch, direct, chosen: chosenOutput, lookForUpdates, hotkeys: hotkeysOn, shortcuts, channels: mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dial: dialOn, display: displayOn, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
+  const current: Saved = { source, outputs, removed, running, autoSwitch, direct, chosen: chosenOutput, lookForUpdates, hotkeys: hotkeysOn, shortcuts, channels: mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dial: dialOn, display: displayOn, batteryWarning, screen, headsetSettings, agent: agentOn, agentToken, channelDevices, mic };
   const installing = updates.update.state === "installing"; // the installer ends the app without a word to it
   useEffect(
     () => (installing ? settings.save(current) : settings.saveSoon(current)),
-    [installing, source, outputs, removed, running, autoSwitch, direct, chosenOutput, lookForUpdates, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dialOn, displayOn, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
+    [installing, source, outputs, removed, running, autoSwitch, direct, chosenOutput, lookForUpdates, hotkeysOn, shortcuts, mixer, balance, balanceWith, bypass, loud, library, hideBuiltin, assignments, appPresets, held, outputHeld, appSpatial, heldSpatial, dialOn, displayOn, batteryWarning, screen, headsetSettings, agentOn, agentToken, channelDevices, mic], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const [plan] = useState(() => spaced(PLAN_MS, engine.setPlan));
@@ -550,6 +556,12 @@ export default function App(p: {
     const stop = p.headset.subscribe(setHeadset);
     return () => void stop.then((unsubscribe) => unsubscribe());
   }, [p.headset]);
+  const told = useRef<number | null>(null);
+  useEffect(() => {
+    const low = batteryLow(headset?.online ? headset.battery : null, told.current);
+    told.current = low.told;
+    if (low.warn && batteryWarning) p.info.notify(`${headset!.model ?? "Your headset"}: ${Math.round(headset!.battery! * 100)} % battery left.`).catch(() => {});
+  }, [headset?.online, headset?.battery]); // eslint-disable-line react-hooks/exhaustive-deps
   // A headset appeared (or another one): learn what it can do, and send it the user's choices again, since it doesn't report them.
   const model = headset?.model ?? null;
   const chosen = useRef(headsetSettings);
@@ -611,14 +623,25 @@ export default function App(p: {
     remember(editingChannel.key, sound);
     setMixer({ ...mixer, [editingChannel.key]: { ...sound, preset: next, presetName: editedName(sound.presetName, next) } });
   };
-  /** Takes the last change to a channel's sound, or to the mic's EQ, back. */
-  const undo = (key: string) => {
-    const steps = undoSteps[key] ?? [];
+  /** Takes the last change to a channel's sound, or to the mic's EQ, back, or the last Undo. Null: there is none. */
+  const undo = (key: string) => step(key, undoSteps, setUndoSteps, setRedoSteps);
+  const redo = (key: string) => step(key, redoSteps, setRedoSteps, setUndoSteps);
+  const step = (key: string, from: typeof undoSteps, setFrom: typeof setUndoSteps, setTo: typeof setUndoSteps) => {
+    const steps = from[key] ?? [];
     const last = steps[steps.length - 1];
-    if (!last) return;
-    setUndoSteps({ ...undoSteps, [key]: steps.slice(0, -1) });
-    if (key === "mic") setMicSettings((m) => ({ ...m, eq: last.sound.preset }));
-    else setMixer((old) => ({ ...old, [key]: { ...(old[key] ?? DEFAULT_CHANNEL), ...last.sound } }));
+    if (!last) return null;
+    return () => {
+      setFrom({ ...from, [key]: steps.slice(0, -1) });
+      setTo((old) => ({ ...old, [key]: pushUndo(old[key] ?? [], key === "mic" ? { presetName: "", preset: mic.eq } : (mixer[key] ?? DEFAULT_CHANNEL), Date.now(), true) }));
+      if (key === "mic") setMicSettings((m) => ({ ...m, eq: last.sound.preset }));
+      else setMixer((old) => ({ ...old, [key]: { ...(old[key] ?? DEFAULT_CHANNEL), ...last.sound } }));
+    };
+  };
+  /** The preset a channel's edited sound started from, loaded again. Null: nothing was edited, or that preset is gone. */
+  const revert = (key: string) => {
+    const now = mixer[key] ?? DEFAULT_CHANNEL;
+    const base = now.presetName.endsWith(" (edited)") && !now.agent && loadable.find((n) => n.name === now.presetName.replace(/ \(edited\)$/, ""));
+    return base ? () => (remember(key, now, true), setChannel(key, { presetName: base.name, preset: base.preset })) : null;
   };
 
   /** Loads a whole preset over a channel's sound, from anywhere. A curve tuned by hand and never saved goes into the presets first. */
@@ -973,6 +996,20 @@ export default function App(p: {
           putPreset(name, sound.preset);
           setChannel(key, { presetName: name, preset: sound.preset, agent: undefined });
         }}
+        onRename={(from, to) => {
+          const next = renamePreset(current, from, to);
+          setLibrary(next.library);
+          setOutputs(next.outputs);
+          setRemoved(next.removed);
+          setAppPresets(next.appPresets);
+          setMixer(next.channels);
+          setHeld(next.held);
+          setOutputHeld(next.outputHeld);
+          const steps = (all: typeof undoSteps) => Object.fromEntries(Object.entries(all).map(([key, list]) => [key, list.map((s) => ({ ...s, sound: renameSound(s.sound, from, to) }))]));
+          setUndoSteps(steps);
+          setRedoSteps(steps);
+          setLost(null); // its way back knows the old name
+        }}
         onDelete={(name) => {
           const old = library.find((n) => n.name === name);
           if (!old) return;
@@ -1215,7 +1252,9 @@ export default function App(p: {
               accent={channelColor(editingChannel.key)}
               morphKey={`${editingChannel.key}|${sound.presetName.replace(/ \(edited\)$/, "")}`}
               onPreset={applyPreset}
-              onUndo={undoSteps[editingChannel.key]?.length ? () => undo(editingChannel.key) : null}
+              onUndo={undo(editingChannel.key)}
+              onRedo={redo(editingChannel.key)}
+              onRevert={revert(editingChannel.key)}
               muted={sound.muted ? { label: editingChannel.label, unmute: () => setMixer({ ...mixer, [editingChannel.key]: { ...sound, muted: false } }) } : undefined}
               spectrum={spectrum}
               onAnalysing={setAnalysing}
@@ -1291,6 +1330,8 @@ export default function App(p: {
             onDial={setDialOn}
             display={displayOn}
             onDisplay={setDisplayOn}
+            batteryWarning={batteryWarning}
+            onBatteryWarning={setBatteryWarning}
             screen={screen}
             onScreen={setScreen}
             headsetSettings={headsetSettings}
@@ -1387,7 +1428,8 @@ export default function App(p: {
               if (next.eq !== mic.eq) remember("mic", { presetName: "", preset: mic.eq });
               setMicSettings(next);
             }}
-            onUndoEq={undoSteps.mic?.length ? () => undo("mic") : null}
+            onUndoEq={undo("mic")}
+            onRedoEq={redo("mic")}
             listenOn={listening ? nameOf(listening) : null}
             alone={alone}
             onRefresh={() => (readOutputs(), readMics())}

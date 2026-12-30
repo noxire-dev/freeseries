@@ -19,10 +19,18 @@
 **Presets**
 
 - Bring your presets over from SteelSeries Sonar.
+- Rename a preset. The apps and outputs that load it follow.
+- **Redo** and **Revert** beside Undo. Revert goes back to the preset as it was saved.
+- Starting points for the mic's EQ: Clear voice, Fuller voice, Less boomy, Less nasal, Softer S.
 - The preset menu in the Mixer only picks a preset. Saving is in the menu on the channel's page; importing, copying, comparing and loading by itself are under the EQ there.
+
+**Headset**
+
+- A notification when the battery of the Arctis Nova Pro Wireless is nearly empty, at 13 %. Plugins has the switch.
 
 **Fixed**
 
+- While a game has the focus, meters and spectrum are drawn at most ten times a second.
 - The moving spectrum behind an EQ shows that channel alone, not everything that plays.
 - After a PC start, sound is there with FreeSeries, not seconds later with its window.
 - A headset you switch off or plug in is noticed at once.

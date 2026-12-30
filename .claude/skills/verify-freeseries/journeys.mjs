@@ -138,6 +138,25 @@ export const journeys = {
   undo: [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Footsteps", "wait 500",
     "click button[aria-label=\"Select band 5\"]", "click button[aria-label=\"Remove band 5\"]", "gone button[aria-label=\"Select band 5\"]", "key Ctrl+z", "see button[aria-label=\"Select band 5\"]",
     "click button::Undo", "see .preset-trigger-name::Flat", "see button:disabled::Undo", "shot undone"],
+  // Undo, Redo and Revert, by button and key: what was loaded, then one changed band.
+  redo: [...playing, "click button.nav::Everything", "see button:disabled::Undo", "see button:disabled::Redo", "see button:disabled::Revert", "click button.preset-trigger", "click button.preset-row::Footsteps", "wait 500",
+    "click button[aria-label=\"Select band 5\"]", "click button[aria-label=\"Remove band 5\"]", "see .preset-trigger-name::Footsteps (edited)", "shot redo-edited", "key Ctrl+z", "see button[aria-label=\"Select band 5\"]", "key Ctrl+y", "gone button[aria-label=\"Select band 5\"]", "see button:disabled::Redo",
+    "click button::Undo", "see button[aria-label=\"Select band 5\"]", "click button::Redo", "gone button[aria-label=\"Select band 5\"]",
+    "click button::Revert", "see button[aria-label=\"Select band 5\"]", "gone .preset-trigger-name::(edited)", "see button:disabled::Revert", "click button::Undo", "see .preset-trigger-name::Footsteps (edited)", "size 860x600", "wait 300", "shot redo-small"],
+  // Another name for a preset: the channel on it, its rule and the sidebar go along. Escape keeps the old one, and the menu open.
+  "preset-rename": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Bass boost", "click button.preset-trigger", "click input[aria-label=\"Preset name\"]", "type Mine", "click .row-form button::Save",
+    "click .eq-tools button::Auto-load", "click .device-rule .switch", "key Escape",
+    "click button.preset-trigger", "click button[aria-label=\"Rename Mine\"]", "type footsteps", "see .popover .hint::belongs to a built-in preset", "see button:disabled::Rename", "shot preset-rename", "key Escape", "see button.preset-row::Mine",
+    "click button[aria-label=\"Rename Mine\"]", "type Loud nights", "key Enter", "see button.preset-row::Loud nights", "gone button.preset-row::Mine", "see .preset-trigger-name::Loud nights", "see button.nav::Loud nights", "key Escape",
+    "click .eq-tools button::Auto-load", "see .device-rule::Load Loud nights whenever", "see .device-rule .switch:checked", "go /", "see button.nav::Loud nights"],
+  // Said once at 20 % and once at 10 %, not again when the headset comes back, and not at all when switched off.
+  "battery-low": [...playing, "call window.headsetSays({ battery: 0.5 })", "call window.headsetSays({ battery: 0.125 })", "wait 100", "call window.headsetSays({ online: false, battery: null })", "wait 100", "call window.headsetSays({ online: true, battery: 0.125 })", "wait 100",
+    "call (() => { if (window.notified?.join() !== 'Arctis Nova Pro Wireless: 13 % battery left.') throw new Error(`said ${window.notified}`); })()",
+    "click button.nav::Plugins", "click button.row-link", "see .row::Warn me when the battery is low", "shot battery-warning", "call [...document.querySelectorAll('label.row')].find((l) => l.textContent.includes('battery is low')).querySelector('input').click()",
+    "call window.headsetSays({ battery: 0.05 })", "wait 100", "call (() => { if (window.notified.length !== 1) throw new Error(`said ${window.notified}`); })()"],
+  // A starting point for the mic's EQ; a changed one is nobody's preset, and Undo has the way back.
+  "mic-preset": [...live, "value select[aria-label=\"Mic EQ preset\"] >> Flat", "pick select[aria-label=\"Mic EQ preset\"] >> Clear voice: easier to follow in a call", "value select[aria-label=\"Mic EQ preset\"] >> Clear voice", "wait 500", "shot mic-preset",
+    "click button[aria-label=\"Select band 4\"]", "click button[aria-label=\"Remove band 4\"]", "value select[aria-label=\"Mic EQ preset\"] >> ", "click button::Undo", "value select[aria-label=\"Mic EQ preset\"] >> Clear voice", "size 860x600", "wait 300", "shot mic-preset-small"],
   // What the field shows can be typed into it; Escape means no.
   typing: [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Footsteps", "wait 500",
     "click input[aria-label=\"Band 2 frequency\"]", "wait 100", "type 1.2k", "key Enter", "value input[aria-label=\"Band 2 frequency\"] >> 1.2 kHz", "wait 800", "type 700", "key Escape", "value input[aria-label=\"Band 2 frequency\"] >> 1.2 kHz", "shot typed"],

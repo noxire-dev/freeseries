@@ -40,3 +40,17 @@ export const BUILTIN: NamedPreset[] = [
   { name: "PSense Game", about: "Arctis Nova Pro, games", preset: { preampDb: -4.5, bands: graphic([2.2, 4.5, -2, -2.2, -0.6, -0.3, 2.5, 0.1, 3.3, 1.3]) } },
   { name: "PSense Media", about: "Arctis Nova Pro, music", preset: { preampDb: -6.1, bands: graphic([5, 5.5, -2.4, -1.6, -1.1, -0.6, 2.1, -0.3, 2.9, 1.8]) } },
 ];
+
+/**
+ * Starting points for the microphone, where everyday mics and voices go wrong. Each begins with a high pass under the
+ * voice, and its preamp cancels its loudest point.
+ */
+const hp = (fc: number): Band => ({ kind: "highPass", fc, gainDb: 0, q: 0.71 });
+export const MIC_PRESETS: NamedPreset[] = [
+  { name: "Flat", preset: { preampDb: 0, bands: [] } },
+  { name: "Clear voice", about: "easier to follow in a call", preset: { preampDb: -3, bands: [hp(80), pk(300, -2, 1), pk(3500, 3, 1), hs(9000, 1.5)] } },
+  { name: "Fuller voice", about: "for a thin mic", preset: { preampDb: -2.2, bands: [hp(60), ls(180, 3), pk(450, -2, 1), pk(4000, 1.5, 1)] } },
+  { name: "Less boomy", about: "for a mic close to the mouth", preset: { preampDb: 0, bands: [hp(100), pk(200, -4, 1)] } },
+  { name: "Less nasal", about: "for a boxy headset mic", preset: { preampDb: 0, bands: [hp(80), pk(1000, -4, 1.4)] } },
+  { name: "Softer S", about: "for sharp s sounds", preset: { preampDb: 0, bands: [hp(80), pk(6500, -5, 2)] } },
+];

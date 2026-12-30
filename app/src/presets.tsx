@@ -128,12 +128,16 @@ export function PresetPicker(p: Shelf & {
   onLoad(named: NamedPreset): void;
   onFlat(): void;
   onSave(name: string): void;
+  onRename(from: string, to: string): void;
   onDelete(name: string): void;
   /** The preset just deleted or replaced. `onLost(true)` brings it back, `onLost(false)` lets it go. */
   lost: { text: string } | null;
   onLost(back: boolean): void;
 }) {
   const [name, setName] = useState("");
+  /** The preset getting another name, and that name as far as it is typed. */
+  const [renaming, setRenaming] = useState<{ from: string; to: string } | null>(null);
+  useEffect(() => setRenaming(null), [p.open]);
   const strip = p.onEdit !== undefined;
   const { base, edited } = read(p);
   const taken = reservedName(name.trim());
@@ -141,16 +145,51 @@ export function PresetPicker(p: Shelf & {
   const existing = p.library.find((n) => n.name.toLowerCase() === name.trim().toLowerCase());
   const editedOwn = edited && p.library.some((n) => n.name === base);
   const builtin = p.hideBuiltin ? p.builtin.filter((n) => n.name === base) : p.builtin; // the one in use stays to be seen
-  const row = (title: string, about: string, load: () => void, removable = false) => (
+  const rename = ({ from, to }: { from: string; to: string }) => {
+    const name = to.trim();
+    const why = reservedName(name) ? "That name belongs to a built-in preset." : p.library.some((n) => n.name !== from && n.name.toLowerCase() === name.toLowerCase()) ? "You already have a preset with that name." : null;
+    return (
+      <li key={from} className="preset-rename">
+        <form
+          className="row-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!name || why) return;
+            e.currentTarget.closest<HTMLElement>(".popover")!.focus(); // the field goes away
+            if (name !== from) p.onRename(from, name);
+            setRenaming(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.stopPropagation(); // that would close the menu
+            e.currentTarget.closest<HTMLElement>(".popover")!.focus();
+            setRenaming(null);
+          }}
+        >
+          <input className="text" autoFocus onFocus={(e) => e.target.select()} maxLength={60} value={to} onChange={(e) => setRenaming({ from, to: e.target.value })} aria-label={`New name for ${from}`} />
+          <button className="button" disabled={!name || why !== null}>
+            Rename
+          </button>
+        </form>
+        {why && <p className="hint" role="status">{why}</p>}
+      </li>
+    );
+  };
+  const row = (title: string, about: string, load: () => void, removable = false) => renaming && removable && renaming.from === title ? rename(renaming) : (
     <li key={title} className="preset-item">
       <button className={`preset-row${base === title ? " is-current" : ""}`} aria-current={base === title || undefined} onClick={load}>
         <span className="row-title">{title}</span>
         <span className="row-detail">{base === title && edited ? "edited" : about}</span>
       </button>
       {removable && (
-        <button className="icon-button is-danger" onClick={() => p.onDelete(title)} aria-label={`Delete ${title}`} title="Delete">
-          <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
-        </button>
+        <>
+          <button className="icon-button" onClick={() => setRenaming({ from: title, to: title })} aria-label={`Rename ${title}`} title="Rename">
+            <svg viewBox="0 0 12 12"><path d="M2 10l.6-2.4L8.2 2l1.8 1.8-5.6 5.6L2 10z" /></svg>
+          </button>
+          <button className="icon-button is-danger" onClick={() => p.onDelete(title)} aria-label={`Delete ${title}`} title="Delete">
+            <svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>
+          </button>
+        </>
       )}
     </li>
   );

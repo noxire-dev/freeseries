@@ -35,7 +35,7 @@ Drag the points while you listen. The dashed line is the correction for the head
 - **Outputs and mics that follow you.** Headset off, sound moves to the next one on your list; headset back, it moves back.
 - **Tray panel and shortcuts** that work inside games.
 - **Fair comparisons.** A blind A/B between two presets, and an ear test that measures your headphones on your ears.
-- **Extras.** Battery, dial and display of the Arctis Nova Pro Wireless, a backup file, and an AI agent that can tune the sound with you, off by default.
+- **Extras.** Battery (with a warning when it runs low), dial and display of the Arctis Nova Pro Wireless, a backup file, and an AI agent that can tune the sound with you, off by default.
 
 <table>
 <tr>
@@ -76,7 +76,7 @@ Outputs in your order of preference: the top one that is online plays.
 - "Loud" plays boosted presets at full level instead of turned down by their preamp.
 - Import and export are Equalizer APO text. A filter FreeSeries has no band for is named instead of dropped in silence.
 - **From Sonar:** "Import or copy" under the EQ lists the presets you made in SteelSeries Sonar and the built-in ones you changed, read from its file on your PC. Tick the ones you want. What Sonar did besides EQ (its surround, Smart Volume) stays there, and the list says so. Mic presets aren't taken over.
-- The Mixer's preset menu only picks a preset. On the channel's page it also saves, deletes and hides the built-in ones, and three buttons under the EQ do the rest: auto-load, compare blind, import or copy.
+- The Mixer's preset menu only picks a preset. On the channel's page it also saves, renames, deletes and hides the built-in ones, and three buttons under the EQ do the rest: auto-load, compare blind, import or copy.
 - A curve you tuned and never saved is kept under a name of its own when something loads over it.
 - A preset tied to an app loads when the app opens, and the channel goes back to the sound it had when the app closes. The spatial sound can go with it.
 - An output can load a preset of its own into a channel whenever it starts playing, and the channel gets its own sound back on the next one ("Auto-load" under the EQ).

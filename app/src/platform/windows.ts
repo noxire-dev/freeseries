@@ -17,6 +17,7 @@ export const windows = {
   /** Control, Option and Command, and their signs. */
   macKeys: false,
   undoKeys: "Ctrl+Z",
+  redoKeys: "Ctrl+Y",
   /** Device names say in brackets which one they are: "Headphones (Arctis Nova Pro)". */
   bracketedNames: true,
 

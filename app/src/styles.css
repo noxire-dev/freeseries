@@ -961,8 +961,26 @@ kbd {
 }
 
 .bands-actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+/* In one row where a flat curve leaves the width for it. */
+.bands-scroll[hidden] + .bands-side .bands-actions {
+  display: flex;
+}
+
+.mic-eq-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 28px 0 10px;
+}
+
+.page .mic-eq-head h2 {
+  margin: 0;
 }
 
 .bands-actions .button {
@@ -1271,6 +1289,13 @@ select.cell {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+
+/* In line with the field under the list. */
+.preset-rename {
+  display: grid;
+  gap: 6px;
+  padding: 2px 8px;
 }
 
 .preset-row {

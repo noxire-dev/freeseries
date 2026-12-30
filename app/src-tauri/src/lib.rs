@@ -246,6 +246,12 @@ fn display_draw(headset: State<Headset>, bits: Vec<u8>) -> Result<(), String> {
     headset.draw(&pixels)
 }
 
+#[tauri::command]
+fn notify(app: tauri::AppHandle, text: &str) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification().builder().title("FreeSeries").body(text).show().map_err(|e| e.to_string())
+}
+
 /// Seconds since the keyboard or mouse was last touched.
 #[tauri::command]
 fn idle_seconds() -> u64 {
@@ -922,6 +928,7 @@ pub fn run() {
             display_draw,
             display_release,
             idle_seconds,
+            notify,
             set_dial,
             agent_reply,
             list_mics,
