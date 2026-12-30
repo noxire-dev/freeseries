@@ -532,4 +532,6 @@ Sonar 1.109 in GG 126, the 0.4.1 release and master at f1e601b, on one PC with a
 
 **The limiter** waits 25 ms before it recovers, so it no longer follows each half wave of a bass note.
 
-**Not proven on hardware:** everything above except the installer build and a dry run of the uninstall script. Lowest delay on the Arctis, its volume there, the rest and what it does to sleep, and the spread between starts need the owner's headset. The app's 8 ms over its engine was read on 0.4.1, whose output code is gone; it has to be read again on this one.
+**Proven on a clean PC in CI** (run 52812693519): both drivers go on with one press, the names are right, Windows' defaults stay put, and the uninstaller removes both. The first run failed: the app starts `setup.ps1` as `\\?\C:\...`, and `Join-Path` can't read that. The script's tests now start it the same way.
+
+**Not proven on hardware:** the sound side. Lowest delay on the Arctis, its volume there, the rest and what it does to sleep, and the spread between starts need the owner's headset. The app's 8 ms over its engine was read on 0.4.1, whose output code is gone; it has to be read again on this one.
