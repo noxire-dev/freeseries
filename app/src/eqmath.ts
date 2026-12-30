@@ -17,6 +17,8 @@ export function bandGainDb(band: Band, freq: number): number {
   let b0: number, b1: number, b2: number, a0: number, a1: number, a2: number;
   if (band.kind === "peak") {
     [b0, b1, b2, a0, a1, a2] = [1 + alpha * a, -2 * cos, 1 - alpha * a, 1 + alpha / a, -2 * cos, 1 - alpha / a];
+  } else if (band.kind === "highPass") {
+    [b0, b1, b2, a0, a1, a2] = [(1 + cos) / 2, -(1 + cos), (1 + cos) / 2, 1 + alpha, -2 * cos, 1 - alpha];
   } else {
     const s = 2 * Math.sqrt(a) * alpha;
     const sign = band.kind === "lowShelf" ? 1 : -1; // high shelf is the low shelf with cos terms flipped
@@ -34,6 +36,9 @@ export function bandGainDb(band: Band, freq: number): number {
   const den = a0 * a0 + a1 * a1 + a2 * a2 + 2 * (a0 * a1 + a1 * a2) * c1 + 2 * a0 * a2 * c2;
   return 10 * Math.log10(num / den);
 }
+
+/** Where a band's point sits: on its own curve at its frequency. A high pass has no gain, there it is the width that moves it. */
+export const pointDb = (band: Band): number => (band.kind === "highPass" ? 20 * Math.log10(band.q) : band.gainDb);
 
 export function totalGainDb(preset: Preset, freq: number): number {
   return preset.bands.reduce((sum, b) => sum + bandGainDb(b, freq), preset.preampDb);
@@ -73,11 +78,11 @@ export function combine(correction: Preset | undefined, sound: Preset): Preset {
   return { preampDb: Math.round((correction.preampDb + sound.preampDb) * 10) / 10, bands: [...correction.bands, ...sound.bands] };
 }
 
-const CODES = { peak: "PK", lowShelf: "LSC", highShelf: "HSC" } as const;
+const CODES = { peak: "PK", lowShelf: "LSC", highShelf: "HSC", highPass: "HPQ" } as const;
 
 /** Equalizer APO / AutoEq `ParametricEQ.txt` text, so presets travel to and from Peace, Equalizer APO and AutoEq. */
 export function formatPreset(preset: Preset): string {
-  const lines = preset.bands.map((b, i) => `Filter ${i + 1}: ON ${CODES[b.kind]} Fc ${Math.round(b.fc)} Hz Gain ${b.gainDb.toFixed(1)} dB Q ${b.q.toFixed(2)}`);
+  const lines = preset.bands.map((b, i) => `Filter ${i + 1}: ON ${CODES[b.kind]} Fc ${Math.round(b.fc)} Hz${b.kind === "highPass" ? "" : ` Gain ${b.gainDb.toFixed(1)} dB`} Q ${b.q.toFixed(2)}`);
   return [`Preamp: ${preset.preampDb.toFixed(1)} dB`, ...lines].join("\n") + "\n";
 }
 

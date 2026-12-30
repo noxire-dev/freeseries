@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Band, Preset } from "./api";
-import { DB_RANGE, F_MAX, F_MIN, bandGainDb, clamp, formatDb, formatHz, frequencies, totalGainDb } from "./eqmath";
+import { DB_RANGE, F_MAX, F_MIN, bandGainDb, clamp, formatDb, formatHz, frequencies, pointDb, totalGainDb } from "./eqmath";
 import { watch } from "./pace";
 
 // A log grid the way analysers draw it: every step of the leading digit, decades emphasised.
@@ -72,14 +72,16 @@ export default function EqGraph({ preset, replaced, base, selected, bypass, acce
   const drag = (i: number) => (e: React.PointerEvent) => {
     if (!(e.buttons & 1) || picked.current !== replaced) return;
     const { px, py } = local(e);
-    onChange(i, round({ ...preset.bands[i], fc: hzAt(px), gainDb: dbAt(py) }));
+    const b = preset.bands[i];
+    onChange(i, round({ ...b, fc: hzAt(px), gainDb: b.kind === "highPass" ? 0 : dbAt(py) }));
   };
   const nudge = (i: number) => (e: React.KeyboardEvent) => {
     const b = preset.bands[i];
     const step = e.shiftKey ? 5 : 1;
+    const louder = (db: number): Band => (b.kind === "highPass" ? b : { ...b, gainDb: clamp(b.gainDb + db, -DB_RANGE, DB_RANGE) });
     const moves: Record<string, Band> = {
-      ArrowUp: { ...b, gainDb: clamp(b.gainDb + 0.5 * step, -DB_RANGE, DB_RANGE) },
-      ArrowDown: { ...b, gainDb: clamp(b.gainDb - 0.5 * step, -DB_RANGE, DB_RANGE) },
+      ArrowUp: louder(0.5 * step),
+      ArrowDown: louder(-0.5 * step),
       ArrowRight: { ...b, fc: clamp(b.fc * 1.02 ** step, F_MIN, F_MAX) },
       ArrowLeft: { ...b, fc: clamp(b.fc / 1.02 ** step, F_MIN, F_MAX) },
     };
@@ -211,12 +213,12 @@ export default function EqGraph({ preset, replaced, base, selected, bypass, acce
             key={i}
             data-band={i}
             className={`handle${selected === i ? " is-selected" : ""}`}
-            transform={`translate(${x(b.fc)},${y(b.gainDb)})`}
+            transform={`translate(${x(b.fc)},${y(pointDb(b))})`}
             style={{ color: accent }}
             tabIndex={0}
             role="slider"
             aria-label={`Band ${i + 1}`}
-            aria-valuetext={`${formatHz(b.fc)}, ${formatDb(b.gainDb)}, Q ${b.q}`}
+            aria-valuetext={`${formatHz(b.fc)}, ${b.kind === "highPass" ? "high pass" : formatDb(b.gainDb)}, Q ${b.q}`}
             onFocus={() => onSelect(i)}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
@@ -236,12 +238,12 @@ export default function EqGraph({ preset, replaced, base, selected, bypass, acce
 
       {focused && interactive && (
         <output
-          className={`readout${y(focused.gainDb) < 64 ? " is-below" : ""}`}
-          style={{ left: clamp(x(focused.fc), 86, size.w - 86), top: y(focused.gainDb) }}
+          className={`readout${y(pointDb(focused)) < 64 ? " is-below" : ""}`}
+          style={{ left: clamp(x(focused.fc), 86, size.w - 86), top: y(pointDb(focused)) }}
         >
           <b>{selected! + 1}</b>
           <span>{formatHz(focused.fc)}</span>
-          <span>{formatDb(focused.gainDb)}</span>
+          <span>{focused.kind === "highPass" ? "High pass" : formatDb(focused.gainDb)}</span>
           <span>Q {focused.q.toFixed(2)}</span>
         </output>
       )}

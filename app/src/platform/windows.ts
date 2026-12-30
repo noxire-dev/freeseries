@@ -6,6 +6,8 @@ export const windows = {
 
   /** The system has spatial sound that can be switched per channel. */
   spatial: true,
+  /** SteelSeries Sonar's presets can be read from here. */
+  sonar: true,
   /** FreeSeries has a device of its own, which has to be the system's default output for the sound to arrive. */
   ownDevice: true,
   /** The page draws minimize, maximize and close. */

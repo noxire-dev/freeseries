@@ -6,6 +6,7 @@ export const macos: Platform = {
   pc: "Mac",
 
   spatial: false,
+  sonar: false,
   ownDevice: false,
   windowButtons: false,
   macKeys: true,

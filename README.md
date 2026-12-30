@@ -19,7 +19,7 @@ Drag the points while you listen. The dashed line is the correction for the head
 **Your sound**
 
 - **Mixer.** Game, Media and Chat, each with its own volume, EQ and apps.
-- **Parametric EQ** on a live spectrum. Presets for Equalizer APO, Peace and AutoEq load unchanged.
+- **Parametric EQ** on a live spectrum. Presets for Equalizer APO, Peace and AutoEq load unchanged, and your own SteelSeries Sonar presets come over from the preset menu.
 - **An EQ per game.** It loads when the game opens and goes away when it closes.
 - **Headphone correction** for your model, from the AutoEq database.
 - **Even out loudness.** One slider per channel lifts what is quiet and turns down what is loud.
@@ -72,9 +72,10 @@ Outputs in your order of preference: the top one that is online plays.
 <details>
 <summary><b>EQ and presets</b></summary>
 
-- Peak and shelf bands, preamp, and a peak limiter that also works with the EQ off. One switch bypasses the EQ on every channel.
+- Peak, shelf and high-pass bands, preamp, and a peak limiter that also works with the EQ off. One switch bypasses the EQ on every channel.
 - "Loud" plays boosted presets at full level instead of turned down by their preamp.
 - Import and export are Equalizer APO text. A filter FreeSeries has no band for is named instead of dropped in silence.
+- **From Sonar:** the preset menu lists the presets you made in SteelSeries Sonar and the built-in ones you changed, read from its file on your PC. Tick the ones you want. What Sonar did besides EQ (its surround, Smart Volume) stays there, and the list says so. Mic presets aren't taken over.
 - The preset menu is on the channel's page and in its Mixer strip: built-ins, yours, import, blind comparison. The built-in ones can be hidden from the menus and the shortcuts.
 - A curve you tuned and never saved is kept under a name of its own when something loads over it.
 - A preset tied to an app loads when the app opens, and the channel goes back to the sound it had when the app closes. The spatial sound can go with it.

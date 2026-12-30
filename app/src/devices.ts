@@ -185,6 +185,13 @@ export function rememberNames(known: Record<string, string>, devices: Device[]):
 export const lostNames = (known: Record<string, string>, devices: Device[]): string[] =>
   devices.filter((d) => isVirtualDevice(d) && !namedFor(d) && Object.values(known).includes(d.id)).map((d) => d.id);
 
+/** After so many rounds of putting an app on its channel, one every 5 s, Windows isn't going to. A new process can take one or two. */
+export const REFUSED_AFTER = 3;
+
+/** How many rounds in a row each app has been found off its channel. One that is where it belongs, or closed, starts over. */
+export const stillOff = (before: Record<string, number>, off: string[]): Record<string, number> =>
+  Object.fromEntries([...new Set(off)].map((name) => [name, Math.min((before[name] ?? 0) + 1, REFUSED_AFTER)]));
+
 /**
  * The channel an app plays into although it sits in another one (`own`): it picked that device in its
  * own settings, which beats the pin. Only our channels count, because a recorder listening to real

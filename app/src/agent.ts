@@ -69,7 +69,7 @@ export interface AgentHost {
 }
 
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"]; // keep in step with agent.rs
-const KINDS: Record<string, Kind> = { peak: "peak", low_shelf: "lowShelf", high_shelf: "highShelf" };
+const KINDS: Record<string, Kind> = { peak: "peak", low_shelf: "lowShelf", high_shelf: "highShelf", high_pass: "highPass" };
 const KIND_NAMES = Object.fromEntries(Object.entries(KINDS).map(([name, kind]) => [kind, name]));
 const MAX_BANDS = 20;
 const LISTEN_BANDS = 30; // about third-octave
@@ -80,19 +80,19 @@ You cannot hear. Ask what the person listens on and what bothers them, call get_
 Tune with few, broad bands (Q 0.7 to 2) and changes of 1 to 4 dB; cut before you boost. Leave preamp_db out and FreeSeries keeps the loudest point at 0 dB so nothing clips. Every change is audible at once, so tell the person what you changed and ask what they hear. A curve the person tuned by hand and never saved is kept in the presets as "(before agent)" when you replace it. Your own unsaved curve is not kept when you replace it, so save_preset the ones worth coming back to. To work out or store curves without the person hearing them, use preview_eq, get_preset and save_preset with bands: none of them touch the live sound. listen with a channel and stage shows that channel alone before or after its own EQ. To settle between two curves, use compare_presets: a blind, level-matched A/B the person runs, because louder nearly always sounds better. ear_test gives a rough response of the headset on this person's ears; read it before shaping a correction, and offer to open it if there is none. If they use more than one output (a headset and speakers), set_device_preset makes an output load its own preset whenever it starts playing. If a sound is meant for one game, save it as a preset and tie it to that game with set_app_preset: it loads when the game opens and the channel goes back when the game closes.${!SYSTEM.spatial ? "" : `
 Spatial sound (Dolby Atmos, DTS, Windows Sonic) is Windows' own, per channel, and comes before the channel's EQ. set_spatial_sound switches it; get_state lists what each channel can have. It is for surround in games and films on headphones: suggest Off for Chat and usually for music. It must be on in one place only, so if the output has it on as well, say so. FreeSeries can't change the settings inside Dolby Access or DTS Sound Unbound.`}
 set_channel_cleanup is for loudness and noise, which an EQ can't fix: even_out lifts what is quiet and turns down what is loud (footsteps under explosions, one friend louder than another), remove_noise takes fans and keys out of the other people on Chat. Start at 0.3 to 0.5; both cost some naturalness.
-The microphone is separate: a real mic, RNNoise noise removal (strength 0 to 1), even_out for an uneven voice, a mic EQ, then a virtual microphone (${SYSTEM.agent.virtualMic}) that Discord and games record from. get_mic shows it; listen_mic measures the voice as it leaves, so ask the person to speak normally while you listen, and to stay silent for a second measurement if you want to see what noise removal leaves. For a voice, cut below 80 Hz, tame 200 to 400 Hz if it is boomy, and add 2 to 3 dB around 3 kHz for clarity; never boost above 8 kHz on a cheap mic, that is hiss.`;
+The microphone is separate: a real mic, RNNoise noise removal (strength 0 to 1), even_out for an uneven voice, a mic EQ, then a virtual microphone (${SYSTEM.agent.virtualMic}) that Discord and games record from. get_mic shows it; listen_mic measures the voice as it leaves, so ask the person to speak normally while you listen, and to stay silent for a second measurement if you want to see what noise removal leaves. For a voice, cut below 80 Hz with a high_pass, tame 200 to 400 Hz if it is boomy, and add 2 to 3 dB around 3 kHz for clarity; never boost above 8 kHz on a cheap mic, that is hiss.`;
 
 const channelArg = { type: "string", description: 'Channel key or label from get_state, e.g. "main" or "Game".' };
 const bandsArg = {
   type: "array",
   items: {
     type: "object",
-    required: ["type", "fc", "gain_db"],
+    required: ["type", "fc"],
     properties: {
       type: { type: "string", enum: Object.keys(KINDS) },
       fc: { type: "number", description: `Hz, ${F_MIN} to ${F_MAX}.` },
-      gain_db: { type: "number", description: `-${DB_RANGE} to ${DB_RANGE}.` },
-      q: { type: "number", description: "0.1 to 10. Default 1.41 for a peak, 0.71 for a shelf. A shelf above 0.71 overshoots: it grows a resonant bump next to fc." },
+      gain_db: { type: "number", description: `-${DB_RANGE} to ${DB_RANGE}. Needed for every type but high_pass, which has none: it takes away what is below fc, 12 dB per octave.` },
+      q: { type: "number", description: "0.1 to 10. Default 1.41 for a peak, 0.71 for a shelf or a high pass. A shelf or a high pass above 0.71 overshoots: it grows a resonant bump next to fc." },
     },
   },
 };
@@ -275,7 +275,7 @@ export function toPreset(args: Record<string, unknown>): Preset {
       if (typeof value !== "number" || !Number.isFinite(value)) throw new ToolError(`band ${i + 1}: ${key} must be a number`);
       return value;
     };
-    return { kind, fc: Math.round(clamp(number("fc"), F_MIN, F_MAX)), gainDb: tidy(clamp(number("gain_db"), -DB_RANGE, DB_RANGE)), q: tidy(clamp(number("q", kind === "peak" ? 1.41 : 0.71), 0.1, 10)) };
+    return { kind, fc: Math.round(clamp(number("fc"), F_MIN, F_MAX)), gainDb: kind === "highPass" ? 0 : tidy(clamp(number("gain_db"), -DB_RANGE, DB_RANGE)), q: tidy(clamp(number("q", kind === "peak" ? 1.41 : 0.71), 0.1, 10)) };
   });
   if (args.preamp_db !== undefined && (typeof args.preamp_db !== "number" || !Number.isFinite(args.preamp_db))) throw new ToolError("preamp_db must be a number");
   const preampDb = args.preamp_db === undefined ? -Math.max(0, peakDb({ preampDb: 0, bands })) : clamp(args.preamp_db as number, -DB_RANGE, DB_RANGE);
@@ -287,7 +287,7 @@ const curve = (preset: Preset) => frequencies(LISTEN_BANDS).map((hz) => ({ hz: M
 
 const describe = (preset: Preset) => ({
   preamp_db: preset.preampDb,
-  bands: preset.bands.map((b) => ({ type: KIND_NAMES[b.kind], fc: b.fc, gain_db: b.gainDb, q: b.q })),
+  bands: preset.bands.map((b) => ({ type: KIND_NAMES[b.kind], fc: b.fc, ...(b.kind !== "highPass" && { gain_db: b.gainDb }), q: b.q })),
 });
 
 async function call(host: AgentHost, name: string, args: Record<string, unknown>): Promise<unknown> {

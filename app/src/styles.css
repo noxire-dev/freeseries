@@ -1119,6 +1119,17 @@ select.cell {
   border-color: var(--line-3);
 }
 
+/* A value this band doesn't have: it holds the cell's place and is no field. */
+.bands .cell.cell-none {
+  display: flex;
+  align-items: center;
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--dim);
+  font-size: 12px;
+  cursor: default;
+}
+
 .cell:focus {
   border-color: var(--ink);
   outline: none;
@@ -1524,6 +1535,49 @@ select.cell {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The presets found in Sonar: a tick, the name, where it is from, and under it what it loses. */
+.sonar {
+  min-height: 34px; /* the first line has its place before the answer comes */
+  padding: 0;
+}
+
+.sonar-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.sonar-list label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 10px;
+  min-height: 30px;
+  padding: 4px 0;
+}
+
+.sonar-list .row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sonar-list small {
+  grid-column: 2 / -1;
+  color: #ffe0a8;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.sonar-list .is-owned {
+  color: var(--dim);
 }
 
 .popover .device-rule + .hint {
@@ -2102,6 +2156,10 @@ select.cell {
   padding-block: 7px;
 }
 
+.hint.is-problem {
+  color: #ffe0a8;
+}
+
 .app-stray {
   flex-basis: 100%;
   color: #ffe0a8;
@@ -2286,7 +2344,9 @@ select.cell {
   gap: 20px;
 }
 
+/* A width of its own: a longer sentence must not squeeze the balance beside it. */
 .console-foot .hint {
+  flex: 1 0 300px;
   max-width: none;
   font-size: 12px;
 }

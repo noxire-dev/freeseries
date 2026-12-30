@@ -20,6 +20,8 @@ Preconditions: audio started.
 - `journeys mixer`: `Add Media channel`, clicks Spotify, `key ArrowRight`, reloads with `?media`.
 - `journeys save-drag`: how often a fader drag is saved, and that its last step always is.
 - `journeys apps-fail`: the app list fails (`apps.fail(true)`) and works again.
+- `journeys stray`: an app's own setting plays it into another channel.
+- `journeys refused`: Windows won't move an app (`apps.keep("Spotify")`), and lets it go again (`apps.free("Spotify")`).
 - `journeys add-leave`: the Mixer is left while a channel installs, and while one fails.
 - `journeys arrows-twice`: two quick arrow keys on an app, with a slow Windows (`apps.slow(200)`).
 - `journeys chat-first balance-with`: Chat without Media, and the balance choice in the Mixer and on the plugin page.

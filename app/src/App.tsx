@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AgentApi, HotkeyAction, HeadsetApi, HeadsetFeatures, HeadsetState, FilesApi, AppsApi, AutoEqApi, AutoEqEntry, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, Snapshot, SpatialApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
+import type { AgentApi, HotkeyAction, HeadsetApi, HeadsetFeatures, HeadsetState, FilesApi, AppsApi, AutoEqApi, AutoEqEntry, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, Snapshot, SonarApi, SpatialApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
 import { pickedVolume, trayMenu, trayPick } from "./tray";
 import type { FlyoutState } from "./tray";
 import { exportSettings, importSettings } from "./backup";
 import { unchanged } from "./api";
 import type { ExtraChannel, ListState } from "./devices";
-import { adoptRenamed, balanceChannel, balancePull, deviceReader, findVirtualDevice, isBroadcast, isCable, isCableInput, isCableUnnamed, isFxSounds, isThere, lostNames, micProblem, pickMic, playsPast, rememberNames, shortName, virtualChannels } from "./devices";
+import { adoptRenamed, balanceChannel, balancePull, deviceReader, findVirtualDevice, isBroadcast, isCable, isCableInput, isCableUnnamed, isFxSounds, isThere, lostNames, micProblem, pickMic, playsPast, rememberNames, REFUSED_AFTER, shortName, stillOff, virtualChannels } from "./devices";
 import { BUILTIN } from "./builtin";
 import { createAgent } from "./agent";
 import { useScreen } from "./screen";
@@ -56,6 +56,7 @@ export default function App(p: {
   autoEq: AutoEqApi;
   settings: SettingsStore;
   files: FilesApi;
+  sonar: SonarApi;
   /** Null: a development build or a Mac, which isn't updated. */
   updates: UpdateApi | null;
   /** A settings file has just taken over (`undo` brings the old ones back), or the old ones are back (`undo` is null). */
@@ -443,9 +444,14 @@ export default function App(p: {
   const isOurs = !!windowsDefault && ours.includes(windowsDefault);
   useEffect(() => void (isOurs && setPastSeen(false)), [isOurs]);
 
+  /** Apps that Windows keeps off their channel: how many rounds in a row, by name. */
+  const [misplaced, setMisplaced] = useState<Record<string, number>>({});
   const seenApps = useRef<Record<string, number>>({});
   useEffect(() => {
-    if (!audioOn) return setOpenApps(null);
+    if (!audioOn) {
+      setMisplaced({});
+      return setOpenApps(null);
+    }
     let live = true;
     const place = async () => {
       const found = await p.apps.list().catch(() => null);
@@ -460,6 +466,8 @@ export default function App(p: {
         const adopted = Object.fromEntries(found.flatMap((a) => (extra.find((c) => c.device.id === a.device) && !now.assignments[a.name] ? [[a.name, extra.find((c) => c.device.id === a.device)!.key]] : [])));
         if (Object.keys(adopted).length) setAssignments((old) => ({ ...adopted, ...old }));
       }
+      const off = found.filter((app) => extra.some((c) => c.key === now.assignments[app.name] && c.device.id !== app.device));
+      setMisplaced((old) => unchanged<Record<string, number>>(stillOff(old, off.map((app) => app.name)))(old));
       for (const app of found) {
         const target = extra.find((c) => c.key === now.assignments[app.name])?.device.id;
         // Once per process even if it looks right: pins made before 2026-12-21 miss the communications role.
@@ -928,6 +936,14 @@ export default function App(p: {
           setLibrary((old) => [...old, named]); // a file someone went to get is theirs to keep
           return skipped;
         }}
+        sonar={p.sonar}
+        onAdd={(found) => {
+          let next = library;
+          for (const { name, preset } of found) next = [...next, { name: freeName(next, name), preset }];
+          const added = next.slice(library.length);
+          setLibrary(next);
+          setLost({ text: `Added ${added.length === 1 ? `“${added[0].name}”` : `${added.length} presets`} from Sonar.`, restore: () => setLibrary((now) => now.filter((n) => !added.includes(n))) });
+        }}
         onSave={(name) => {
           const old = library.find((n) => n.name === name);
           // Saving an edit under its own name is what was asked for; only another sound's name takes something away.
@@ -1204,8 +1220,12 @@ export default function App(p: {
             onChannel={(key, next) => setMixer({ ...mixer, [key]: next })}
             running={running}
             assignments={assignments}
+            refused={Object.keys(misplaced).filter((name) => misplaced[name] >= REFUSED_AFTER)}
             past={past && !pastSeen ? { fix: () => (setSetupError(null), void makeDefault()), close: () => setPastSeen(true) } : null}
-            onAssign={(name, key) => setAssignments(({ [name]: _, ...rest }) => (key === "main" ? rest : { ...rest, [name]: key }))}
+            onAssign={(name, key) => {
+              setAssignments(({ [name]: _, ...rest }) => (key === "main" ? rest : { ...rest, [name]: key }));
+              setMisplaced(({ [name]: _, ...rest }) => rest); // another channel, another try
+            }}
             onEdit={openChannel}
             presetPicker={(channel) => presetPicker(channel, true)}
             appPresets={appPresets}

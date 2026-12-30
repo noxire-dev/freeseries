@@ -900,6 +900,7 @@ pub fn run() {
             assign_app,
             open_sound_settings,
             platform::spatial_sound,
+            platform::sonar_presets,
             platform::set_spatial_sound,
             about,
             set_hotkeys,

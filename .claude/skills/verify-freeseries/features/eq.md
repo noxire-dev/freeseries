@@ -31,6 +31,8 @@ Preconditions: audio started (the journeys do this first).
 - `journeys drag-switch`, `cell-switch`, `morph-start`: a preset that loads from elsewhere while a point or a field is in use, and the first frame of the change.
 - `journeys one-channel`: Everything and Game in the places that name the channel.
 - `journeys import-skips`: a file with filters we have no band for, and one with no EQ in it.
+- `journeys high-pass`: a band without a gain, in the table and on the graph.
+- `journeys sonar-import sonar-none sonar-empty sonar-locked`: presets from Sonar: picked, added and undone; not installed (`?sonar=none`), none of one's own (`empty`), and a first try that fails (`locked`).
 - `journeys preset-shared`: a preset saved again reaches every channel that plays it, and Undo takes it back there too.
 - `journeys blind-tray ear-tray`: a test ends when the window goes to the tray, or on a pick from the tray. `window.probe` is the ear test's signal.
 - `journeys loud-preamp`: no advice about the preamp that Loud ignores.

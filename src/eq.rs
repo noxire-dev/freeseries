@@ -9,6 +9,8 @@ pub enum Kind {
     Peak,
     LowShelf,
     HighShelf,
+    /// Takes away what is below `fc`, 12 dB per octave. Has no gain.
+    HighPass,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -27,7 +29,7 @@ pub struct Preset {
     pub bands: Vec<Band>,
 }
 
-/// A preset read from text, and the codes ("HP", "NO") of filters in it that are on but that FreeSeries has no band for.
+/// A preset read from text, and the codes ("LP", "NO") of filters in it that are on but that FreeSeries has no band for.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct Import {
     pub preset: Preset,
@@ -55,16 +57,17 @@ pub fn import(text: &str) -> Import {
             if code == "None" {
                 continue; // an empty slot in a Room EQ Wizard export
             }
-            let kind = match t.iter().find(|w| ["PK", "LSC", "HSC", "LS", "HS"].contains(w)) {
+            let kind = match t.iter().find(|w| ["PK", "LSC", "HSC", "LS", "HS", "HP", "HPQ"].contains(w)) {
                 Some(&"PK") => Kind::Peak,
                 Some(&"LSC") | Some(&"LS") => Kind::LowShelf,
                 Some(&"HSC") | Some(&"HS") => Kind::HighShelf,
+                Some(&"HP") | Some(&"HPQ") => Kind::HighPass,
                 _ => {
                     skipped.push(code.to_string());
                     continue;
                 }
             };
-            if let (Some(fc), Some(gain_db)) = (after("Fc").filter(|fc| *fc > 0.0), after("Gain")) {
+            if let (Some(fc), Some(gain_db)) = (after("Fc").filter(|fc| *fc > 0.0), if kind == Kind::HighPass { Some(0.0) } else { after("Gain") }) {
                 let octaves = after("Oct").filter(|o| *o > 0.0).map(|o| 2f64.powf(o));
                 let q = after("Q").filter(|q| *q > 0.0).or(octaves.map(|ratio| ratio.sqrt() / (ratio - 1.0))).unwrap_or(std::f64::consts::FRAC_1_SQRT_2);
                 preset.bands.push(Band { kind, fc, gain_db, q });
@@ -123,6 +126,7 @@ fn coeffs(band: Band, sample_rate: f64) -> Coeffs {
                 (a + 1.0) - (a - 1.0) * cos - s,
             )
         }
+        Kind::HighPass => ((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
     };
     Coeffs { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
 }
@@ -321,15 +325,23 @@ mod tests {
     #[test]
     fn an_import_says_what_it_left_out() {
         let i = import(
-            "Filter: ON HPQ Fc 30 Hz Q 0.7\n\
+            "Filter: ON LPQ Fc 9000 Hz Q 0.7\n\
              Filter: ON PK Fc 2500 Hz Gain -2.5 dB BW Oct 1\n\
              Filter 3: ON NO Fc 50 Hz\n\
              Filter 4: ON PK Fc 90 Hz\n\
              Filter 5: ON None\n",
         );
-        assert_eq!(i.skipped, ["HPQ", "NO", "PK"], "a peak without a gain is one too, an empty slot isn't");
+        assert_eq!(i.skipped, ["LPQ", "NO", "PK"], "a peak without a gain is one too, an empty slot isn't");
         assert_eq!(i.preset.bands.len(), 1, "a line without a number counts");
         assert!((i.preset.bands[0].q - 1.414).abs() < 0.001, "an octave wide: {}", i.preset.bands[0].q);
+    }
+
+    #[test]
+    fn a_high_pass_needs_no_gain() {
+        let i = import("Filter 1: ON HPQ Fc 30 Hz Q 0.9\nFilter 2: ON HP Fc 20 Hz\n");
+        assert!(i.skipped.is_empty(), "{:?}", i.skipped);
+        let band = |fc, q| Band { kind: Kind::HighPass, fc, gain_db: 0.0, q };
+        assert_eq!(i.preset.bands, [band(30.0, 0.9), band(20.0, std::f64::consts::FRAC_1_SQRT_2)]);
     }
 
     /// Steady-state gain of a sine through the EQ, in dB.
@@ -387,6 +399,10 @@ mod tests {
         assert!(gain_at(&band(Kind::Peak, 1000.0, 6.0), 60.0).abs() < 0.1);
         assert!((gain_at(&band(Kind::LowShelf, 200.0, -4.0), 20.0) + 4.0).abs() < 0.1);
         assert!((gain_at(&band(Kind::HighShelf, 4000.0, 5.0), 18000.0) - 5.0).abs() < 0.1);
+        let rumble = Preset { preamp_db: 0.0, bands: vec![Band { kind: Kind::HighPass, fc: 200.0, gain_db: 0.0, q: std::f64::consts::FRAC_1_SQRT_2 }] };
+        for (hz, db) in [(50.0, -24.1), (200.0, -3.0), (2000.0, 0.0)] {
+            assert!((gain_at(&rumble, hz) - db).abs() < 0.1, "{hz} Hz: {}", gain_at(&rumble, hz));
+        }
     }
 
     /// The steepest step in a -6 dBFS tone at 60 Hz while `change` happens in the middle of it. On its own it is 0.004.

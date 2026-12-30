@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
+import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, SonarApi, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
 import { unchanged } from "./api";
+import { sonarPresets } from "./sonar";
 import EqGraph from "./EqGraph";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, formatPreset, frequencies, parseValue, peakDb, totalGainDb } from "./eqmath";
 import { EXTRA_CHANNELS, channelOfApp, isBroadcast, isCable, isCableInput, isVirtualDevice, micProblem, shortName, straysInto } from "./devices";
@@ -25,6 +26,7 @@ const KINDS: { kind: Kind; label: string }[] = [
   { kind: "lowShelf", label: "Low shelf" },
   { kind: "peak", label: "Peak" },
   { kind: "highShelf", label: "High shelf" },
+  { kind: "highPass", label: "High pass" },
 ];
 
 /** A band-table cell: reads like the graph's readout ("+4.0 dB", "2.5 kHz"), edits as a plain number. */
@@ -101,12 +103,15 @@ const MORPH_MS = 360;
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const mixLog = (a: number, b: number, t: number) => Math.exp(mix(Math.log(a), Math.log(b), t));
 
-/** Blend between two presets. A band that exists on one side only grows from, or shrinks to, 0 dB. */
+/** The band doing nothing. A high pass has no gain to take away: it goes below what anyone hears. */
+const gone = (band: Band): Band => (band.kind === "highPass" ? { ...band, fc: 5 } : { ...band, gainDb: 0 });
+
+/** Blend between two presets. A band that exists on one side only grows from, or shrinks to, nothing. */
 function blend(from: Preset, to: Preset, t: number): Preset {
   const count = Math.max(from.bands.length, to.bands.length);
   const bands = Array.from({ length: count }, (_, i): Band => {
-    const a = from.bands[i] ?? { ...to.bands[i], gainDb: 0 };
-    const b = to.bands[i] ?? { ...from.bands[i], gainDb: 0 };
+    const a = from.bands[i] ?? gone(to.bands[i]);
+    const b = to.bands[i] ?? gone(from.bands[i]);
     return { kind: b.kind, fc: mixLog(a.fc, b.fc, t), gainDb: mix(a.gainDb, b.gainDb, t), q: mixLog(a.q, b.q, t) };
   });
   return { preampDb: mix(from.preampDb, to.preampDb, t), bands };
@@ -606,7 +611,7 @@ export function Equalizer(p: {
               <th scope="row" className="cap">Type</th>
               {preset.bands.map((b, i) => (
                 <td key={i} className={col(i)}>
-                  <select className="cell" value={b.kind} aria-label={`Band ${i + 1} type`} onFocus={() => setSelected(i)} onChange={(e) => setBand(i, { ...b, kind: e.target.value as Kind })}>
+                  <select className="cell" value={b.kind} aria-label={`Band ${i + 1} type`} onFocus={() => setSelected(i)} onChange={(e) => setBand(i, { ...b, kind: e.target.value as Kind, ...(e.target.value === "highPass" && { gainDb: 0, q: 0.71 }) })}>
                     {KINDS.map((k) => (
                       <option key={k.kind} value={k.kind}>
                         {k.label}
@@ -624,7 +629,7 @@ export function Equalizer(p: {
             </tr>
             <tr>
               <th scope="row" className="cap">Gain</th>
-              {preset.bands.map((b, i) => cell(i, "gain", b.gainDb, -DB_RANGE, DB_RANGE, 0.1, formatDb, (gainDb) => setBand(i, { ...b, gainDb })))}
+              {preset.bands.map((b, i) => b.kind === "highPass" ? <td key={i} className={col(i)}><span className="cell cell-none" title="A high pass has no gain: it takes away what is below its frequency">None</span></td> : cell(i, "gain", b.gainDb, -DB_RANGE, DB_RANGE, 0.1, formatDb, (gainDb) => setBand(i, { ...b, gainDb })))}
               <td className="bands-spacer" />
             </tr>
             <tr>
@@ -700,6 +705,9 @@ export function PresetPicker(p: {
   onFlat(): void;
   /** Resolves to the codes of the filters it had to leave out. */
   onImport(name: string, text: string): Promise<string[]>;
+  sonar: SonarApi;
+  /** Adds presets to the library, without loading one. */
+  onAdd(presets: NamedPreset[]): void;
   onSave(name: string): void;
   onDelete(name: string): void;
   /** The preset just deleted or replaced. `onLost(true)` brings it back, `onLost(false)` lets it go. */
@@ -1030,10 +1038,97 @@ export function PresetPicker(p: {
                 .
               </p>
             </Fold>
+            {SYSTEM.sonar && (
+              <Fold title="Import from SteelSeries Sonar">
+                <SonarImport api={p.sonar} library={p.library} onAdd={p.onAdd} />
+              </Fold>
+            )}
           </div>
           {error && <p className="notice" role="status" ref={(el) => el?.scrollIntoView({ block: "nearest" })}>{error}</p>}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The presets someone made in Sonar, to tick and take over. Asks when its fold is opened, not before. */
+function SonarImport(p: { api: SonarApi; library: NamedPreset[]; onAdd(presets: NamedPreset[]): void }) {
+  const box = useRef<HTMLDivElement>(null);
+  /** Null: Sonar isn't on this PC. */
+  const [found, setFound] = useState<ReturnType<typeof sonarPresets> | null>();
+  const [failed, setFailed] = useState(false);
+  const [left, setLeft] = useState<number[]>([]);
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    const fold = box.current!.closest("details")!;
+    const look = () => fold.open && setAsked((n) => n + 1);
+    fold.addEventListener("toggle", look);
+    return () => fold.removeEventListener("toggle", look);
+  }, []);
+  useEffect(() => {
+    if (!asked) return;
+    let live = true;
+    setFailed(false);
+    p.api.presets().then(
+      (rows) => {
+        if (!live) return;
+        setFound(rows && sonarPresets(rows));
+        setLeft([]);
+      },
+      () => live && setFailed(true),
+    );
+    return () => void (live = false);
+  }, [asked, p.api]);
+  // The answer makes the menu longer than what is in sight.
+  useEffect(() => void ((failed || found !== undefined) && box.current!.scrollIntoView({ block: "nearest" })), [failed, found]);
+
+  const presets = found?.presets ?? [];
+  const owned = presets.map((s) => p.library.some((n) => JSON.stringify(n.preset) === JSON.stringify(s.preset) && (n.name === s.name || n.name.startsWith(`${s.name} `))));
+  const picked = presets.filter((_, i) => !owned[i] && !left.includes(i));
+  const others = found ? [found.flat && `${found.flat} that change nothing`, found.mic && `${found.mic} for the microphone`, found.unreadable && `${found.unreadable} that can't be read`].filter(Boolean) : [];
+  return (
+    <div ref={box} className="fold-body sonar">
+      {failed ? (
+        <p className="notice" role="status">
+          Sonar's presets can't be read right now.
+          <button type="button" className="link" onClick={() => setAsked(asked + 1)}>
+            Try again
+          </button>
+        </p>
+      ) : found === undefined ? (
+        <p className="hint" role="status">Looking for your Sonar presets…</p>
+      ) : found === null ? (
+        <p className="hint" role="status">SteelSeries Sonar isn't on this PC.</p>
+      ) : presets.length === 0 ? (
+        <p className="hint" role="status">There are no presets of your own in Sonar.</p>
+      ) : (
+        <>
+          <ul className="sonar-list">
+            {presets.map((s, i) => (
+              <li key={i}>
+                <label className={owned[i] ? "is-owned" : undefined}>
+                  <input type="checkbox" checked={!owned[i] && !left.includes(i)} disabled={owned[i]} onChange={(e) => setLeft(e.target.checked ? left.filter((n) => n !== i) : [...left, i])} />
+                  <span className="row-title" title={s.name}>{s.name}</span>
+                  <span className="row-detail">{owned[i] ? "Already here" : `${s.from}${s.active ? ", in use" : ""}`}</span>
+                  {s.without.length > 0 && !owned[i] && <small>Comes without {s.without.join(" and ")}</small>}
+                </label>
+              </li>
+            ))}
+          </ul>
+          {!owned.every(Boolean) && (
+            <div className="popover-actions">
+              <button type="button" className="button" disabled={!picked.length} onClick={() => p.onAdd(picked.map(({ name, preset }) => ({ name, preset })))}>
+                {picked.length ? `Add ${picked.length} to Yours` : "Add to Yours"}
+              </button>
+              <button type="button" className="button button-quiet" onClick={() => setLeft(picked.length ? presets.map((_, i) => i) : [])}>
+                {picked.length ? "Pick none" : "Pick all"}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {others.length > 0 && <p className="hint">Not listed: {others.join(", ")}.</p>}
+      {presets.length > 0 && <p className="hint">Your own presets and the built-in ones you changed. Sonar keeps its copies.</p>}
     </div>
   );
 }
@@ -2130,6 +2225,8 @@ export function Mixer(p: {
   onOutput(): void;
   /** The channel each app is remembered on, by name. */
   assignments: Record<string, string>;
+  /** Apps Windows has kept off the channel they are remembered on, by name. */
+  refused: string[];
   /** Start was pressed. Stopped, nobody passes a channel's device on, so no app may be sent there. */
   running: boolean;
   /** Windows plays past FreeSeries. Null: it doesn't, or that has been read and closed. */
@@ -2240,6 +2337,11 @@ export function Mixer(p: {
         void refresh();
       });
   };
+  // Two ways an app isn't where it should be: the row says it in a few words, the line under the strips what to do.
+  const strayOf = (name: string) => (pinsCount && SYSTEM.ownDevice ? straysInto(name, apps, p.channels, stripOf(name)) : undefined);
+  const refusedBy = (name: string) => (pinsCount && SYSTEM.ownDevice && p.refused.includes(name) ? p.channels.find((c) => c.key === p.assignments[name] && c !== stripOf(name)) : undefined);
+  const held = names.find(refusedBy);
+  const astray = names.find(strayOf);
   const problem = error
     ? { text: error, close: () => setError(undefined) }
     : p.setupError
@@ -2304,17 +2406,18 @@ export function Mixer(p: {
 
               <ul className="strip-apps">
                 {mine.map((name) => {
-                  const stray = pinsCount && SYSTEM.ownDevice ? straysInto(name, apps, p.channels, strip) : undefined;
+                  const stray = strayOf(name);
+                  const refused = refusedBy(name);
                   const loads = [p.appPresets[name], p.appSpatial[name] && spatialLabel(p.appSpatial[name])].filter(Boolean).join(", ");
                   return (
                   <li
                     key={name}
                     data-app={name}
-                    className={`app${stray ? " is-stray" : ""}${loads ? " has-preset" : ""}${dragging === name ? " is-dragging" : ""}`}
+                    className={`app${stray || refused ? " is-stray" : ""}${loads ? " has-preset" : ""}${dragging === name ? " is-dragging" : ""}`}
                     draggable
                     // The same move without a mouse: focus the app, then left or right.
                     tabIndex={0}
-                    aria-label={`${name}, in ${label}. ${stray ? `but playing into ${stray.label}. ` : ""}Arrow keys move it to another channel.`}
+                    aria-label={`${name}, in ${label}. ${refused ? `${OS} won't move it to ${refused.label}. ` : stray ? `but playing into ${stray.label}. ` : ""}Arrow keys move it to another channel.`}
                     onKeyDown={(e) => {
                       const to = p.channels[p.channels.indexOf(strip) + (e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0)];
                       if (!to || to === strip) return;
@@ -2339,9 +2442,12 @@ export function Mixer(p: {
                       </svg>
                     )}
                     {loads && <small className="app-preset" title={`${label} loads ${loads} while ${name} is open`}>Loads {loads}</small>}
+                    {refused && (
+                      <small className="app-stray">Won't go to {refused.label}</small>
+                    )}
                     {stray && (
                       <small className="app-stray">
-                        Playing into {stray.label}. Set the output to Default in the app's own settings, then it follows the Mixer.
+                        Playing into {stray.label}
                       </small>
                     )}
                   </li>
@@ -2443,7 +2549,17 @@ export function Mixer(p: {
           />
           <BalanceWith channels={p.channels} value={other.key} onChange={p.onBalanceWith} />
         </div>
-        <p className="hint">Drag an app onto another channel, or move it with the arrow keys, to give it that volume and EQ.</p>
+        {held ? (
+          <p className="hint is-problem" role="status">
+            {OS} won't move {held} to {refusedBy(held)!.label}. Close and reopen the app, or pick its output in {OS} Settings, under Volume mixer.
+          </p>
+        ) : astray ? (
+          <p className="hint is-problem" role="status">
+            {astray} plays into {strayOf(astray)!.label}. Set the output to Default in the app's own settings, then it follows the Mixer.
+          </p>
+        ) : (
+          <p className="hint">Drag an app onto another channel, or move it with the arrow keys, to give it that volume and EQ.</p>
+        )}
         </div>
       )}
       {/* Over the strips: a problem must not push the faders around. */}

@@ -1,3 +1,4 @@
+import type { SonarRow } from "./sonar";
 import type { UpdateApi } from "./updates";
 import type { ExtraChannel } from "./devices";
 import type { FlyoutState, TrayItem } from "./tray";
@@ -9,7 +10,7 @@ export type { TrayItem } from "./tray";
 // Everything the UI needs from outside the webview goes through these interfaces. The Tauri
 // implementations are built in main.tsx; a browser preview (plain `npm run dev`) gets the mocks.
 
-export type Kind = "peak" | "lowShelf" | "highShelf";
+export type Kind = "peak" | "lowShelf" | "highShelf" | "highPass";
 export interface Band { kind: Kind; fc: number; gainDb: number; q: number }
 export interface Preset { preampDb: number; bands: Band[] }
 /** `spatial`: spatial sound (Atmos, DTS, Sonic) is switched on for it in Windows. */
@@ -194,6 +195,12 @@ export interface SpatialApi {
   read(devices: string[]): Promise<Record<string, Spatial>>;
   /** `OFF` or one of the device's `available`. Rejects with a word `spatialError` has a sentence for. Its sound cuts out for a moment. */
   set(device: string, format: string): Promise<void>;
+}
+
+/** The presets the user made in SteelSeries Sonar. */
+export interface SonarApi {
+  /** Null: Sonar has never been on this PC. */
+  presets(): Promise<SonarRow[] | null>;
 }
 
 /** Which app plays into which device: the per-app output setting of the Windows volume mixer. */
@@ -498,8 +505,8 @@ const macOutputs = () => [
 export function mockEngine(): EngineApi {
   let state: Snapshot = { status: location.search.includes("resumed") ? { state: "running", output: "wasapi:hdmi" } : { state: "stopped" }, bypass: false, refused: {} };
   const stuck = location.search.includes("stuck"); // the headset is listed and won't open
-  const none = location.search.includes("none"); // everything picked is switched off
-  const kinds: Record<string, Kind> = { PK: "peak", LSC: "lowShelf", LS: "lowShelf", HSC: "highShelf", HS: "highShelf" };
+  const none = new URLSearchParams(location.search).has("none"); // everything picked is switched off
+  const kinds: Record<string, Kind> = { PK: "peak", LSC: "lowShelf", LS: "lowShelf", HSC: "highShelf", HS: "highShelf", HP: "highPass", HPQ: "highPass" };
   let picked: string[] = [];
   return {
     onDevices: async (onChange) => {
@@ -700,6 +707,39 @@ export const mockFiles = (): FilesApi => ({
   show: async () => {},
 });
 
+export async function tauriSonar(): Promise<SonarApi> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return { presets: () => invoke("sonar_presets") };
+}
+
+/** `?sonar=none`: never installed. `?sonar=empty`: nothing of one's own in it. `?sonar=locked`: the first try fails. */
+export function mockSonar(): SonarApi {
+  const wanted = new URLSearchParams(location.search).get("sonar");
+  let tries = 0;
+  const filter = (type: string, frequency: number, gain: number, qFactor = 1) => ({ enabled: true, type, frequency, gain, qFactor });
+  const row = (name: string, channel: number, filters: object[], more: object = {}, active = false): SonarRow => ({
+    name, channel, active,
+    data: JSON.stringify({ parametricEQ: { enabled: true, ...Object.fromEntries(filters.map((f, i) => [`filter${i + 1}`, f])) }, ...more }),
+  });
+  return {
+    presets: async () => {
+      await wait(400);
+      if (wanted === "locked" && !tries++) throw "database is locked";
+      if (wanted === "none") return null;
+      if (wanted === "empty") return [];
+      return [
+        row("Ranked night", 1, [filter("highPass", 35, 0, 0.71), filter("lowShelving", 110, -4, 0.71), filter("peakingEQ", 3100, 4.5)], { bassBoostState: { enabled: true, value: -2 } }, true),
+        row("Story games", 1, [filter("lowShelving", 80, 3, 0.71), filter("notchFilter", 6100, 0, 8)], { smartVolume: { enabled: true } }),
+        row("A preset with a rather long name for this narrow menu", 1, [filter("highShelving", 9000, 2)]),
+        row("Playlist", 4, [filter("lowShelving", 60, 4, 0.71), filter("highShelving", 10000, 2, 0.71)], {}, true),
+        row("Friends", 2, [filter("peakingEQ", 2500, 3, 0.8)], {}, true),
+        row("Untouched", 1, []),
+        row("My voice", 3, [filter("peakingEQ", 3000, 2)], {}, true),
+      ];
+    },
+  };
+}
+
 export async function tauriSpatial(): Promise<SpatialApi> {
   const { invoke } = await import("@tauri-apps/api/core");
   return { read: (devices) => invoke("spatial_sound", { devices }), set: (device, format) => invoke("set_spatial_sound", { device, format }) };
@@ -730,10 +770,12 @@ export function mockApps(): AppsApi {
     { pid: 401, name: MAC ? "Baldur's Gate 3" : "VALORANT-Win64-Shipping", path: "", device: null, playing: [] },
   ];
   // `apps.close("Spotify")` and `apps.open("Spotify")` in the preview's console. `apps.fail(true)`: Windows doesn't answer. `apps.slow(200)`: it takes that long.
+  // `apps.keep("Spotify")`: Windows won't move it, `apps.free("Spotify")`: it does again.
   const closed = new Set<string>();
   let failing = false;
   let slow = 0;
-  (window as any).apps = { all: () => apps, open: (name: string) => closed.delete(name), close: (name: string) => closed.add(name), fail: (on: boolean) => (failing = on), slow: (ms: number) => (slow = ms) };
+  const kept = new Set<string>();
+  (window as any).apps = { all: () => apps, open: (name: string) => closed.delete(name), close: (name: string) => closed.add(name), fail: (on: boolean) => (failing = on), slow: (ms: number) => (slow = ms), keep: (name: string) => kept.add(name), free: (name: string) => kept.delete(name) };
   return {
     list: async () => {
       if (failing) throw "The audio service is not running.";
@@ -743,7 +785,9 @@ export function mockApps(): AppsApi {
     },
     assign: async (pid, device) => {
       await wait(slow);
-      apps.find((a) => a.pid === pid)!.device = device;
+      const app = apps.find((a) => a.pid === pid)!;
+      if (kept.has(app.name)) throw "Access is denied. (0x80070005)";
+      app.device = device;
     },
     icon: async () => null,
   };

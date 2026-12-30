@@ -4,6 +4,7 @@ mod autostart;
 mod default;
 mod handback;
 mod setup;
+mod sonar;
 
 pub use default::{let_go, start_watchdog, was_watchdog as did_another_job, Follow};
 pub use handback::Turn;
@@ -65,6 +66,12 @@ pub fn make_default() -> Result<(), String> {
 #[tauri::command(async)]
 pub fn spatial_sound(spatial: State<Box<dyn SpatialSound>>, devices: Vec<String>) -> std::collections::HashMap<String, Spatial> {
     devices.into_iter().filter_map(|id| spatial.read(&id).ok().map(|s| (id, s))).collect()
+}
+
+/// `None`: Sonar has never been on this PC.
+#[tauri::command(async)]
+pub fn sonar_presets() -> Result<Option<Vec<sonar::SonarPreset>>, String> {
+    sonar::presets()
 }
 
 #[tauri::command(async)]

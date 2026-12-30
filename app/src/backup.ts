@@ -4,7 +4,8 @@ import { EMPTY, followApps, followOutput, readSettings } from "./store.ts";
 import type { Saved } from "./store.ts";
 import { ACTIONS, isShortcut } from "./shortcuts.ts";
 
-const VERSION = 1;
+const VERSION = 2;
+const usesHighPass = (settings: unknown) => JSON.stringify(settings).includes('"kind":"highPass"');
 
 /** Left out of a file: what only means something on this PC, right now, and the agent's key. */
 type Kept = Omit<Saved, "source" | "running" | "agent" | "agentToken" | "held" | "outputHeld" | "heldSpatial" | "channelDevices">;
@@ -16,7 +17,7 @@ export function exportSettings(saved: Saved): string {
   const own = { channels: saved.channels, library: saved.library, ...closed };
   const { channels, library } = followOutput(own.channels, undefined, () => null, own.library, {}, outputHeld) ?? own;
   const kept: Kept = { ...settings, channels, library };
-  return `${JSON.stringify({ app: "FreeSeries", version: VERSION, settings: kept }, null, 2)}\n`;
+  return `${JSON.stringify({ app: "FreeSeries", version: usesHighPass(kept) ? VERSION : 1 /* versions before the high pass read it too */, settings: kept }, null, 2)}\n`;
 }
 
 type Check = (value: any) => boolean;
@@ -31,7 +32,7 @@ const each = (check: Check): Check => (v) => isObject(v) && Object.values(v).eve
 const shape = (fields: Record<string, Check>): Check => (v) => isObject(v) && Object.entries(fields).every(([key, check]) => check(v[key]));
 
 const gain = number(-60, 60);
-const preset = shape({ preampDb: gain, bands: list(shape({ kind: (v) => ["peak", "lowShelf", "highShelf"].includes(v), fc: number(1, 24000), gainDb: gain, q: number(0.01, 100) })) });
+const preset = shape({ preampDb: gain, bands: list(shape({ kind: (v) => ["peak", "lowShelf", "highShelf", "highPass"].includes(v), fc: number(1, 24000), gainDb: gain, q: number(0.01, 100) })) });
 const named = { name: text, preset };
 const output = shape({
   id: text,

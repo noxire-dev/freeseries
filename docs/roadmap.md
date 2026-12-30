@@ -58,11 +58,11 @@ The same day the strict look was softened ("The Sleeve, Softened" in `DESIGN.md`
 - **Devices page slimmed (2026-10-17).** The user: too much text, no way to see which outputs are there, the correction confusing. Each output row now carries a dot, green when Windows lists the device and red when it doesn't (the one playing glows and says so), and only the controls that act on it: Play here / Unpin, reorder, remove. The two long hints are one sentence each. The correction left the rows for its own section under the list, for the output in use (the one playing, else the one that would play): name, the correction or None, Remove, Find yours / Change opening the AutoEq search in place. The Mixer's output strip still opens that section. Checked in the browser preview with a playing, an online and an offline output.
 - **Where the correction lives in the UI (2026-09-28).** The user picked an AutoEq correction on the Presets page and could not find it in the Mixer: two kinds of preset on one page, and the Mixer showed the correction as one small line on the output strip while every channel strip had a picker for its sound. Now a correction is chosen on the Devices page, on the output it belongs to (a "No correction" / name link on each output row opens the AutoEq search under the list, titled with the output); the Presets page holds sounds only and says where corrections live; the Mixer's output strip draws the correction curve the way channel strips draw their sound, with the name under it, and clicking it opens Devices on that output. Checked in the browser preview.
 
-Still to do from the same list: switch the sound preset when a game launches (needs foreground-process watching and a rules UI), the `IAudioClient3` backend, README / updater / code signing for a public release.
+Still to do from the same list: switch the sound preset when a game launches (needs foreground-process watching and a rules UI), README / updater / code signing for a public release.
 
 ## 4. Sonar preset import
 
-Let Sonar users bring their configs. Format is **unresearched**: find where GG stores Sonar configs on disk and what a shared community-config link contains, then map its filters onto our bands.
+**Built 2026-12-30** from Sonar's own database, see "Coming from Sonar". Still open: a shared community-config link. It leads to a JSON file with the same content, on a server we have not asked. Such a preset can be opened in GG and then imported from there.
 
 ## 5. Game / Media / Chat channels, mic EQ
 
@@ -474,3 +474,13 @@ One core, a tag for everyone (`v0.5.0`) and one per system (`windows-v0.5.1`, `m
 - The check fails when the core asks which system it runs on.
 
 **Not tried:** a real release of one system, a notarized build, and a Mac updating itself.
+
+## Coming from Sonar (2026-12-30)
+
+- **Import.** "Import from SteelSeries Sonar" in the preset menu lists the user's own presets and the built-in ones they changed, ticked, with what each one loses. `sonar.rs` copies `C:/ProgramData/SteelSeries/GG/apps/sonar/db/database.db` to a temporary folder and reads the copy with Windows' own `winsqlite3.dll`; `sonar.ts` turns a row into a preset. Nothing is written on Sonar's side and nothing goes online. Untouched built-in presets are SteelSeries' work and aren't offered; they are told apart by value, because Sonar writes many of them anew with other spacing and `1` for `1.0`.
+- **It sounds the same by calculation.** Sonar's filters use the same formulas as `eq.rs`, Q included. Its bass, voice and treble sliders are peaks at 80, 2000 and 8000 Hz with Q 2.02, 2.84 and 1.66, narrower than its editor draws them. Its Game device can run at 96 kHz, where strong bands above 8 kHz differ by 1 to 2.6 dB. Nobody has compared the two by ear.
+- **High pass** is a fourth band type: engine, graph, table, agent, Equalizer APO text (`HP`, `HPQ`). It has no gain. A settings file with one in it is version 2, so an older FreeSeries asks for an update instead of calling the file damaged.
+- **An app Windows won't move** is marked in the Mixer after three rounds of 5 s, with what to do in the line under the strips. Before, FreeSeries kept trying and said nothing. An app that its own setting sends into another channel is explained in the same line; the text in the list was cut off on a small window.
+- **Waking from sleep** makes the engine look at the outputs at once, not up to 2 s later.
+
+**Not tried on hardware:** a real sleep, and an app that Windows really refuses to move.

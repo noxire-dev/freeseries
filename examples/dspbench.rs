@@ -372,6 +372,7 @@ fn coeffs(b: &Band) -> [f64; 5] {
         Kind::Peak => [1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a],
         Kind::LowShelf => [a * (p - m * cos + s), 2.0 * a * (m - p * cos), a * (p - m * cos - s), p + m * cos + s, -2.0 * (m + p * cos), p + m * cos - s],
         Kind::HighShelf => [a * (p + m * cos + s), -2.0 * a * (m + p * cos), a * (p + m * cos - s), p - m * cos + s, 2.0 * (m - p * cos), p - m * cos - s],
+        Kind::HighPass => [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha],
     };
     [c[0] / c[3], c[1] / c[3], c[2] / c[3], c[4] / c[3], c[5] / c[3]]
 }

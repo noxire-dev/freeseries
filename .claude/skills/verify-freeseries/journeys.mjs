@@ -173,9 +173,27 @@ export const journeys = {
   "mic-even": [...playing, "click button.nav::Mic", "click button.link::Add", "click input[aria-label=\"Mic on\"]", "click .mic-top li:nth-child(2) input[type=range]", "see .mic-top output::50 %", "shot mic-even", "size 860x600", "wait 300", "shot mic-even-small"],
   // A filter we have no band for used to vanish without a word.
   "import-skips": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click .fold summary::Import or copy",
-    "file .popover input[type=file] >> room.txt >> Preamp: -3 dB\nFilter 1: ON PK Fc 100 Hz Gain -4 dB Q 2\nFilter 2: ON HP Fc 20 Hz\nFilter 3: ON NO Fc 60 Hz",
+    "file .popover input[type=file] >> room.txt >> Preamp: -3 dB\nFilter 1: ON PK Fc 100 Hz Gain -4 dB Q 2\nFilter 2: ON LP Fc 9000 Hz\nFilter 3: ON NO Fc 60 Hz",
     "see .popover .notice::without 2 filters", "inview .popover .notice", "shot import-skips", "see .preset-trigger-name::room",
     "file .popover input[type=file] >> shopping.txt >> milk", "see .popover .notice::There is no EQ in that file", "see .preset-trigger-name::room"],
+  // A high pass has no gain: the table says so, its point moves sideways only, and it goes back to being a peak.
+  "high-pass": [...playing, "click button.nav::Everything", "click button::Add band", "pick select[aria-label=\"Band 1 type\"] >> High pass", "see .cell-none::None", "click input[aria-label=\"Band 1 frequency\"]", "wait 100", "type 120", "key Enter", "wait 300", "shot high-pass",
+    "call (() => { const h = document.querySelector('.handle'); h.focus(); window.wasAt = h.getAttribute('transform'); })()", "key ArrowUp", "wait 100",
+    "call (() => { if (document.querySelector('.handle').getAttribute('transform') !== window.wasAt) throw new Error('up and down move it'); })()", "key ArrowRight", "wait 100",
+    "call (() => { if (document.querySelector('.handle').getAttribute('transform') === window.wasAt) throw new Error('it does not move sideways'); })()",
+    "see .readout::High pass", "pick select[aria-label=\"Band 1 type\"] >> Peak", "gone .cell-none"],
+  // The presets made in Sonar: all ticked, one left out, the rest added without touching what plays. Undo takes them all back.
+  "sonar-import": [...playing, "click button.nav::Everything", "click button.preset-trigger", "click .fold summary::Import from SteelSeries Sonar", "see .sonar::Looking for", "see .sonar-list::Ranked night", "see .sonar-list small::a notch at 6.1 kHz", "see .sonar .hint::1 that change nothing",
+    "inview .sonar .popover-actions", "shot sonar-import", "click .sonar-list label::Friends", "click button::Add 4 to Yours", "see .popover .notice::Added 4 presets", "see .preset-row::Story games", "see .preset-trigger-name::Flat", "shot sonar-added",
+    "see .sonar-list label::Already here", "click .popover .notice button.link::Undo", "gone .preset-row::Story games"],
+  "sonar-none": ["go /?sonar=none", ...playing.slice(1), "click button.nav::Everything", "click button.preset-trigger", "click .fold summary::Import from SteelSeries Sonar", "see .sonar::isn't on this PC", "inview .sonar", "shot sonar-none"],
+  "sonar-empty": ["go /?sonar=empty", ...playing.slice(1), "click button.nav::Everything", "click button.preset-trigger", "click .fold summary::Import from SteelSeries Sonar", "see .sonar::no presets of your own", "inview .sonar", "shot sonar-empty"],
+  "sonar-locked": ["go /?sonar=locked", ...playing.slice(1), "click button.nav::Everything", "click button.preset-trigger", "click .fold summary::Import from SteelSeries Sonar", "see .sonar .notice::can't be read right now", "inview .sonar", "shot sonar-locked", "click .sonar button.link::Try again", "see .sonar-list::Ranked night"],
+  // Windows keeps an app off its channel: said after three rounds, and gone once it lets go.
+  refused: ["go /?media&chat", ...playing.slice(1), "click button.nav::Mixer", "click li.app[aria-label^=\"Spotify\"]", "key ArrowRight", "see li.app[aria-label^=\"Spotify, in Media\"]", "call window.apps.keep('Spotify')", "call void (window.apps.all().find((a) => a.name === 'Spotify').device = null)",
+    "wait 13000", "see .app-stray::Won't go to Media", "see .hint.is-problem::Windows won't move Spotify to Media", "shot refused", "size 860x600", "wait 300", "shot refused-small", "call window.apps.free('Spotify')", "wait 9000", "gone .app-stray", "gone .hint.is-problem", "see li.app[aria-label^=\"Spotify, in Media\"]"],
+  // The app's own setting sends it into Chat: the row says where, the line below says what to do.
+  stray: ["go /?media&chat", ...playing.slice(1), "click button.nav::Mixer", "call void (window.apps.all().find((a) => a.name === 'Spotify').playing = ['wasapi:fx3'])", "wait 6000", "see .app-stray::Playing into Chat", "see .hint.is-problem::Spotify plays into Chat", "size 860x600", "wait 300", "shot stray-small"],
   // Out to a file, something else set, the file back in, and that undone.
   backup: [...playing, "click button.nav::Everything", "click button.preset-trigger", "click button.preset-row::Footsteps", "see button.nav::Footsteps",
     "click button.nav::Settings", "hover button::Export", "inview button::Export", "shot backup", "click button::Export", "see .row small::In Downloads: FreeSeries settings", "shot backup-saved",

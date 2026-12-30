@@ -1,11 +1,12 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
-import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, peakDb, totalGainDb, parseValue } from "./eqmath.ts";
+import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, peakDb, pointDb, totalGainDb, parseValue } from "./eqmath.ts";
 import { EMPTY, FLAT, offered, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, renewPreset, reservedName } from "./store.ts";
 import { spaced, watch } from "./pace.ts";
 import { muteId, pickedVolume, trayMenu, trayPick, volumeId } from "./tray.ts";
 import { DEFAULT_SHORTCUTS, isShortcut, readPress, showKeys } from "./shortcuts.ts";
 import { exportSettings, importSettings } from "./backup.ts";
-import { adoptRenamed, balanceChannel, balancePull, channelOfApp, deviceReader, isCable, isCableInput, isFxSounds, isThere, isVirtualDevice, lostNames, micProblem, pickMic, playsPast, rememberNames, sameDevice, shortName, straysInto, virtualChannels } from "./devices.ts";
+import { adoptRenamed, balanceChannel, balancePull, channelOfApp, deviceReader, isCable, isCableInput, isFxSounds, isThere, isVirtualDevice, lostNames, micProblem, pickMic, playsPast, rememberNames, REFUSED_AFTER, sameDevice, shortName, stillOff, straysInto, virtualChannels } from "./devices.ts";
+import { readSonar, sonarPresets } from "./sonar.ts";
 import { migrateMic } from "./store.ts";
 import { OFF, spatialByName, spatialError, spatialMissing } from "./spatial.ts";
 
@@ -16,6 +17,11 @@ const near = (actual: number, expected: number, what: string) => {
 near(bandGainDb({ kind: "peak", fc: 1000, gainDb: 6, q: 1 }, 1000), 6, "peak at its centre");
 near(bandGainDb({ kind: "peak", fc: 1000, gainDb: 6, q: 1 }, 60), 0, "peak far below its centre");
 near(bandGainDb({ kind: "lowShelf", fc: 200, gainDb: -4, q: 1 }, 20), -4, "low shelf plateau");
+const highPass = { kind: "highPass" as const, fc: 200, gainDb: 0, q: Math.SQRT1_2 };
+near(bandGainDb(highPass, 50), -24.1, "a high pass falls 12 dB per octave");
+near(bandGainDb(highPass, 200), -3.01, "and is 3 dB down at its frequency");
+near(pointDb(highPass), -3.01, "where its point sits");
+if (formatPreset({ preampDb: 0, bands: [highPass] }) !== "Preamp: 0.0 dB\nFilter 1: ON HPQ Fc 200 Hz Q 0.71\n") throw new Error("a high pass as text has no gain");
 near(bandGainDb({ kind: "highShelf", fc: 4000, gainDb: 5, q: 1 }, 18000), 5, "high shelf plateau");
 // Same band the engine measured on hardware: +6 dB peak at 1 kHz, Q 1.41 read +1.1 dB at 500 Hz.
 near(bandGainDb({ kind: "peak", fc: 1000, gainDb: 6, q: 1.41 }, 500), 1.1, "skirt matches the hardware measurement");
@@ -416,6 +422,15 @@ if (JSON.stringify(oneMic.list) !== JSON.stringify([arctisMic]) || oneMic.streng
 if (migrateMic({ device: "n", deviceName: "Microphone (NVIDIA Broadcast)", strength: 0 }).strength !== 1 || migrateMic({ device: null }).list!.length) throw new Error("migrateMic: Broadcast, and no mic picked");
 // Discord pinned to Media, with the Game device picked in its own settings (2026-12-21).
 const [game, media] = [{ deviceId: "game" }, { deviceId: "media" }];
+// An app Windows keeps off its channel is told of after a few rounds, not at the first, and one that got there starts over.
+{
+  let off: Record<string, number> = {};
+  for (let i = 1; i < REFUSED_AFTER; i++) off = stillOff(off, ["Discord", "Discord", "Spotify"]); // two processes are one app
+  if (off.Discord !== REFUSED_AFTER - 1) throw new Error(`too early: ${JSON.stringify(off)}`);
+  off = stillOff(off, ["Discord"]);
+  if (off.Discord !== REFUSED_AFTER || "Spotify" in off) throw new Error(`refused, and Spotify arrived: ${JSON.stringify(off)}`);
+  if (stillOff(off, ["Discord"]).Discord !== REFUSED_AFTER) throw new Error("it stays refused");
+}
 const stray = (...playing: string[][]) => straysInto("Discord", [...playing.map((on) => ({ name: "Discord", playing: on })), { name: "Steam", playing: ["game"] }], [game, media], media);
 if (stray([], ["game"]) !== game) throw new Error("an app playing into another channel is noticed");
 if (stray([]) || stray(["media"]) || stray(["game"], ["media"]) || stray(["headphones"])) throw new Error("silent, at home, on both, or on a real device: nothing to say");
@@ -502,7 +517,11 @@ const broken = (change: (settings: any) => void) => {
 refuses("nope", /isn't a FreeSeries/);
 refuses("null", /isn't a FreeSeries/);
 refuses('{"app":"Other","settings":{}}', /isn't a FreeSeries/);
-refuses(file.replace('"version": 1', '"version": 2'), /newer/);
+refuses(file.replace('"version": 1', '"version": 3'), /newer/);
+// A high pass is new in version 2, so an older FreeSeries says "newer" instead of "damaged". Without one it still reads the file.
+const rumble = exportSettings({ ...mine, library: [{ name: "Rumble", preset: { preampDb: 0, bands: [{ kind: "highPass", fc: 40, gainDb: 0, q: 0.71 }] } }] });
+if (!rumble.includes('"version": 2') || !file.includes('"version": 1')) throw new Error("only a file with a high pass is version 2");
+if (importSettings(rumble, other).library[0].preset.bands[0].kind !== "highPass") throw new Error("a high pass comes back");
 refuses(broken((s) => (s.outputs = [{ id: 4 }])), /damaged\. Nothing was changed/, "outputs");
 refuses(broken((s) => (s.outputs = 5)), /damaged/);
 refuses(broken((s) => (s.channels.main.preset.bands = [{ kind: "peak", fc: null, gainDb: 3, q: 1 }])), /damaged\. Nothing was changed/, "channels");
@@ -631,6 +650,25 @@ if (!playsPast("tv", ["fx", "fx2"]) || playsPast("fx2", ["fx", "fx2"]) || playsP
 }
 console.log("sound state ok");
 
+// Sonar's presets: bands as they are, the sliders as the peaks they are heard as, and what can't come along named.
+{
+  const filter = (type: string, frequency: unknown, gain: unknown, qFactor: unknown = 1, enabled = true) => ({ enabled, type, frequency, gain, qFactor });
+  const sonar = (filters: object[], more: object = {}, enabled = true) => JSON.stringify({ parametricEQ: { enabled, ...Object.fromEntries(filters.map((f, i) => [`filter${i + 1}`, f])) }, ...more });
+  const full = readSonar(sonar(
+    [filter("lowShelving", 95, 3.5, 0.5), filter("highShelving", 9000, 2.5, 2), filter("peakingEQ", 420, -2.25, 1.3), filter("peakingEQ", 3100, 4, 3, false), filter("notchFilter", 6100, 0, 8), filter("highPass", 25, 0, 0.7071), filter("peakingEQ", 8000, 0), filter("wobble", 800, 3)],
+    { bassBoostState: { enabled: true, value: 4 }, trebleBoostState: { enabled: false, value: 2 }, voiceClarityState: { enabled: true }, generalGain: 6, virtualSurroundState: true, smartVolume: { enabled: true } },
+  ));
+  const bands = full.preset.bands.map((b) => [b.kind, b.fc, b.gainDb, b.q].join(" "));
+  const want = ["lowShelf 95 3.5 0.5", "highShelf 9000 2.5 2", "peak 420 -2.25 1.3", "highPass 25 0 0.71", "peak 80 4 2.02"];
+  if (bands.join() !== want.join() || full.preset.preampDb !== 6) throw new Error(`Sonar's bands: ${JSON.stringify(full)}`);
+  if (full.without.length !== 4 || !full.without[0].startsWith("a notch at 6.1 kHz") || !/doesn't have at 800 Hz/.test(full.without[1])) throw new Error(`what is left behind is named: ${full.without}`);
+  // Gaps: numbers as text, nothing where a number should be, a filter without a frequency.
+  const gaps = readSonar(sonar([filter("peakingEQ", "110", 2), filter("peakingEQ", 2600, null), filter("highShelving", 7000, -40, null), filter("peakingEQ", null, 3)], { generalGain: null }));
+  if (JSON.stringify(gaps.preset) !== JSON.stringify({ preampDb: 0, bands: [{ kind: "peak", fc: 110, gainDb: 2, q: 1 }, { kind: "highShelf", fc: 7000, gainDb: -18, q: 0.71 }] }) || gaps.without.length !== 1) throw new Error(`gaps: ${JSON.stringify(gaps)}`);
+  const row = (name: string, channel: number, data: string) => ({ name, channel, data, active: false });
+  const offered = sonarPresets([row(" Mine ", 1, sonar([filter("peakingEQ", 100, 3)])), row("Off", 1, sonar([filter("peakingEQ", 100, 3)], {}, false)), row("Voice", 3, sonar([filter("peakingEQ", 100, 3)])), row("Torn", 4, '{"parametricEQ":'), row("Null", 5, "null")]);
+  if (offered.presets.length !== 1 || offered.presets[0].name !== "Mine" || offered.presets[0].from !== "Game" || offered.flat !== 1 || offered.mic !== 1 || offered.unreadable !== 2) throw new Error(`what is offered: ${JSON.stringify(offered)}`);
+}
 // Ear test: ISO 226 says a typical ear needs more level in the bass at 60 phon; the staircase closes in
 // on the level that sounds the same, a "same" ends a band at once, and a flat result makes a flat preset.
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar, typicalDb } from "./eartest.ts";

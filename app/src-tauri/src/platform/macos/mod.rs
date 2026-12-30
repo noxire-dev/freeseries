@@ -85,6 +85,12 @@ pub fn spatial_sound(devices: Vec<String>) -> std::collections::HashMap<String, 
     Default::default()
 }
 
+/// Not looked for there.
+#[tauri::command]
+pub fn sonar_presets() -> Option<()> {
+    None
+}
+
 #[tauri::command]
 pub fn set_spatial_sound() -> Result<(), String> {
     Err("unsupported".into())
