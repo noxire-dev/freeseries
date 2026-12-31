@@ -135,9 +135,9 @@ Added latency on an Arctis Nova Pro Wireless, measured on 30 December 2026 with 
 | | spatial sound off | Atmos on |
 |---|---|---|
 | 0.4.1 | about 42 ms | about 56 ms |
-| the source on master | about 32 ms | about 43 ms |
+| 0.5.0 | about 32 ms | about 42 ms |
 
-These are medians of the engine alone, and it landed up to 30 ms apart from one start to the next. Most of that was 10 to 30 ms kept for minutes after a hiccup in the first seconds; 0.5.0 lets go of it after ten seconds, which is simulated and not measured yet. The whole 0.4.1 app, with an EQ, the mic and Atmos on, measured 64 ms. A large part is structural: a second pass through shared-mode WASAPI at its 10 ms period, plus the virtual device's own tap. The rest is what FreeSeries keeps in hand against late packets. **Lowest delay** in Devices takes the output in exclusive mode. That is about 13 ms less in simulation. It is off by default, because no other app can play on the device meanwhile. The mic path is about 130 ms, most of it in VB-CABLE.
+These are medians of the engine alone. From one start to the next it lands up to 14 ms apart (measured again on 31 December; it was up to 30). The whole app, with an EQ, the mic and Atmos on, measured 48 ms in 0.5.0 and 64 ms in 0.4.1. A large part is structural: a second pass through shared-mode WASAPI at its 10 ms period, plus the virtual device's own tap. The rest is what FreeSeries keeps in hand against late packets. **Lowest delay** in Devices takes the output in exclusive mode, if the device is quicker that way: a monitor over HDMI is, the Arctis and a laptop's Realtek speakers hold back about 105 ms, so FreeSeries shares those as usual. In simulation it saves about 13 ms. It is off by default, because no other app can play on the device meanwhile. The mic path is about 130 ms, most of it in VB-CABLE.
 
 ## Install
 

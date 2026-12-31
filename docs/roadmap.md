@@ -549,3 +549,23 @@ Sonar 1.109 in GG 126, the 0.4.1 release and master at f1e601b, on one PC with a
 **Not tried:** the notification on Windows, the curves by ear.
 
 **The rest, seen on the owner's PC (2026-12-30):** two rests of 21 and 15 minutes in the log, and the sound came back both times. Each return was counted as a hiccup, 10 ms more for a minute. It now counts as a start (`Playback::rested`).
+
+## Lowest delay on real devices (2026-12-31)
+
+**It was slower on the headset.** Noise through FreeSeries, heard by the laptop's microphone from the headset's own speakers, Atmos on, three starts each: shared adds 38 ms to playing straight to the headset, exclusive mode 113. The simulation had promised 13 ms less than shared.
+
+**Why.** Opened exclusively, some drivers take about 105 ms of sound at once and keep it. The number is what we wrote minus the position the device's clock gives:
+
+| | event, 5 ms | timer, 10 to 200 ms of buffer |
+|---|---|---|
+| Arctis Nova Pro Wireless | 105 | 110 |
+| Realtek speakers | 105 | 29 to 68 |
+| Monitor over HDMI | 10 | 10 to 12 |
+
+Buffers of 10 and 20 ms and 16-bit samples changed nothing on the Arctis.
+
+**Now** `holds_ms` plays 200 ms of silence into the device before it is kept. More than 25 ms held (`HOARDS_MS`) and it is shared, with the reason in Devices. Seen on hardware: the Arctis was refused at 109 ms and played shared, the monitor was kept at 10. Opening takes 0.2 s longer, only with the option on.
+
+**Delay of 0.5.0 on the Arctis, Atmos on**, by its loopback, minus five runs straight into it: engine 42 ms (35 to 49, ten starts), the whole app 48 (37 to 53, seven starts). The build measured as the app was a few commits before the release, with the same sound code but for `Playback::rested`. The app still reads 6 ms more than its engine, cause unknown.
+
+**Open:** two of about fourteen starts of the command line engine ran dry 11 to 34 times a second for two seconds as the test noise began. The app's log has had nothing like it since 28 December. What a monitor gains by ear, and its volume in exclusive mode, which FreeSeries applies itself there, are still untested.

@@ -1061,7 +1061,7 @@ export function Devices(p: {
                   {p.direct && p.running && p.notDirect ? (
                     <small className="is-problem" role="status">Not possible right now: {p.notDirect}. Sound plays the normal way.</small>
                   ) : (
-                    <small>FreeSeries takes the output for itself. Apps can't play straight to it, its own spatial sound is skipped, and you can't listen to your mic. Experimental: turn your volume down before the first try.</small>
+                    <small>FreeSeries takes the output for itself. Apps can't play straight to it, its own spatial sound is skipped, and you can't listen to your mic. A device that would get slower this way stays shared. Experimental: turn your volume down before the first try.</small>
                   )}
                 </span>
                 <input type="checkbox" role="switch" className="switch" checked={p.direct} onChange={(e) => p.onDirect(e.target.checked)} />

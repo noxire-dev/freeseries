@@ -38,6 +38,11 @@ const ASLEEP_MS: f64 = 5000.0;
 const PERIOD_MS: usize = 10;
 /// How much an output that is ours alone takes at a time. The driver may allow less; then there is less to be late in.
 const DIRECT_HNS: i64 = 50_000;
+/// An output that is ours alone and holds more than this is slower than a shared one. Measured 2026-12-31: 10 ms on a
+/// monitor over HDMI, 105 on an Arctis Nova Pro Wireless and on Realtek speakers, whatever the buffer.
+const HOARDS_MS: f64 = 25.0;
+/// How long it is tried for that. Those two took their 105 ms at once.
+const TRIAL: Duration = Duration::from_millis(200);
 /// Nothing played and nobody touched the PC for this long: the output stops until one of the two changes.
 const REST_AFTER: Duration = Duration::from_secs(300);
 /// How often a resting session looks. The channels' devices have room for 200 ms, so nothing of a sound is lost.
@@ -315,6 +320,8 @@ struct Direct {
     volume: Option<WindowsVolume>,
     heard: f32,
     mix: Vec<f32>,
+    /// Set on the output already: it takes only one.
+    event: Option<Owned<HANDLE>>,
 }
 
 /// The samples a device takes when there is no Windows in between.
@@ -389,8 +396,37 @@ unsafe fn take(to: &IMMDevice, rate: u32, channels: usize, mask: u32) -> Result<
     let endpoint: IAudioEndpointVolume = to.Activate(CLSCTX_ALL, None).map_err(|e| format!("its volume can't be read: {e}"))?;
     let does_it_itself = endpoint.QueryHardwareSupport().is_ok_and(|s| s & ENDPOINT_HARDWARE_SUPPORT_VOLUME != 0 && s & ENDPOINT_HARDWARE_SUPPORT_MUTE != 0);
     let volume = (!does_it_itself).then(|| WindowsVolume::follow(endpoint));
+    let event = Owned::new(CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?);
+    client.SetEventHandle(*event).map_err(|e| e.to_string())?;
+    worth_it(holds_ms(&client, *event, rate).map_err(|e| e.to_string())?)?;
     log::info!("output: ours alone, {wire:?} at {rate} Hz, {:.1} ms at a time, its volume is {}", period as f64 / 10_000.0, if does_it_itself { "its own" } else { "applied here" });
-    Ok((client, Direct { heard: volume.as_ref().map_or(1.0, |v| v.gain), volume, wire, mix: Vec::new() }))
+    Ok((client, Direct { heard: volume.as_ref().map_or(1.0, |v| v.gain), volume, wire, mix: Vec::new(), event: Some(event) }))
+}
+
+/// How much sound the output takes before it plays any, tried with silence. It is empty and stopped again afterwards.
+unsafe fn holds_ms(client: &IAudioClient, event: HANDLE, rate: u32) -> windows::core::Result<f64> {
+    let writer: IAudioRenderClient = client.GetService()?;
+    let clock: IAudioClock = client.GetService()?;
+    let size = client.GetBufferSize()?;
+    let mut written = size as u64;
+    begin(client, &writer, Some(size))?;
+    let started = Instant::now();
+    while started.elapsed() < TRIAL && WaitForSingleObject(event, 1000) == WAIT_OBJECT_0 {
+        writer.GetBuffer(size)?;
+        writer.ReleaseBuffer(size, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
+        written += size as u64;
+    }
+    let mut played = 0;
+    clock.GetPosition(&mut played, None)?;
+    let held = written as f64 / rate as f64 - played as f64 / clock.GetFrequency()?.max(1) as f64;
+    client.Stop()?;
+    client.Reset()?;
+    Ok(held * 1000.0)
+}
+
+fn worth_it(holds_ms: f64) -> Result<(), String> {
+    log::info!("output: it holds {holds_ms:.0} ms when it is ours alone");
+    if holds_ms <= HOARDS_MS { Ok(()) } else { Err(format!("this device would add {holds_ms:.0} ms of its own, more than sharing it costs")) }
 }
 
 /// Whether to stop the output: nothing to play, and nobody there to miss it. Windows won't put a PC to sleep while a stream
@@ -533,8 +569,14 @@ unsafe fn start(mix: &Mix, dsp: &Arc<Dsp>) -> Result<(Running, Vec<String>, Opti
         }
     }
 
-    let event = Owned::new(CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?);
-    render.SetEventHandle(*event).map_err(|e| e.to_string())?;
+    let event = match direct.as_mut().and_then(|d| d.event.take()) {
+        Some(event) => event,
+        None => {
+            let event = Owned::new(CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?);
+            render.SetEventHandle(*event).map_err(|e| e.to_string())?;
+            event
+        }
+    };
     let writer: IAudioRenderClient = render.GetService().map_err(|e| e.to_string())?;
     let out_size = render.GetBufferSize().map_err(|e| e.to_string())?;
     let master = Master::new(dsp, rate, out_ch);
@@ -781,6 +823,12 @@ mod tests {
         let callback: IAudioEndpointVolumeCallback = VolumeChanged(changed.clone()).into();
         unsafe { callback.OnNotify(std::ptr::null_mut()).unwrap() };
         assert!(changed.load(Relaxed));
+    }
+
+    #[test]
+    fn an_output_that_hoards_sound_is_shared() {
+        assert!(worth_it(10.0).is_ok(), "a monitor over HDMI");
+        assert!(worth_it(105.0).is_err_and(|e| e.contains("105 ms")), "an Arctis Nova Pro Wireless");
     }
 
     #[test]

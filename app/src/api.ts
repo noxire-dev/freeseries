@@ -569,7 +569,7 @@ export function mockEngine(): EngineApi {
       state = {
         ...state,
         status: opens.length ? { state: "running", output: opens[0].id } : above ? { state: "reconnecting", error } : { state: "stopped" },
-        notDirect: plan?.direct && location.search.includes("shared") ? "another app is playing on it directly" : null,
+        notDirect: plan?.direct && location.search.includes("shared") ? "this device would add 105 ms of its own, more than sharing it costs" : null,
         refused: above ? { "wasapi:arctis": { name: "Headphones (Arctis Nova Pro Wireless)", error } } : {},
       };
     },

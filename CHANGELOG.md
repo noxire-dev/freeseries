@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- **Lowest delay** could make the sound later instead of earlier. Measured for the first time on real devices: an Arctis Nova Pro Wireless and a laptop's Realtek speakers hold back about 0.1 s when one app has them alone. FreeSeries now checks this when it opens the device, shares it as usual if it would be slower, and says so in Devices. A monitor over HDMI passed the check.
+
 ## 0.5.0
 
 **Your microphone, in one go**
