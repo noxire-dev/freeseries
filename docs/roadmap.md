@@ -569,3 +569,13 @@ Buffers of 10 and 20 ms and 16-bit samples changed nothing on the Arctis.
 **Delay of 0.5.0 on the Arctis, Atmos on**, by its loopback, minus five runs straight into it: engine 42 ms (35 to 49, ten starts), the whole app 48 (37 to 53, seven starts). The build measured as the app was a few commits before the release, with the same sound code but for `Playback::rested`. The app still reads 6 ms more than its engine, cause unknown.
 
 **Open:** two of about fourteen starts of the command line engine ran dry 11 to 34 times a second for two seconds as the test noise began. The app's log has had nothing like it since 28 December. What a monitor gains by ear, and its volume in exclusive mode, which FreeSeries applies itself there, are still untested.
+
+## Set up my voice (2026-12-31)
+
+`VoiceSetup.tsx` listens while somebody reads, `voicetune.ts` turns it into mic volume, evening out and an EQ. Ten looks a second at the outgoing voice in third octaves (`Tap::thirds`), with volume, evening out and EQ off and noise removal as set, until there are eight seconds of speech. The trial goes to the engine only; the settings change with "Use this".
+
+**The reference is measured**: the median of the 40 readers of LibriSpeech's test-clean set, five recordings each. A first one, from remembered figures for average speech, called seven of nine good voices too thin. Below 190 Hz the readers differ by 12 dB with their pitch, so nothing there counts. A range is corrected when it stands out more than in nine of ten readers, by 60 % of the difference and at most 3 to 6 dB.
+
+**Tried on the same 40**: 24 get no EQ change. Spoiled on purpose by 8 to 12 dB, the right correction came for 27 (boomy), 36 (thin), 27 (boxy), 29 (nasal), 25 (muffled), 28 (harsh) and 31 (sharp S). Noise at -48 dBFS, with and without noise removal, changed little: 25 and 27 of 40 got no EQ change. Loud words land at -15 to -4 dBFS, -11.5 in the middle.
+
+**Not proven:** a real person on a real microphone, and whether they like it. The readers are English and their recordings stop at 8 kHz, so nothing above 6.3 kHz is judged. The thresholds and the check of them come from the same 40 people.

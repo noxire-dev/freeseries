@@ -10,6 +10,7 @@ import { exportSettings, importSettings } from "./backup.ts";
 import { adoptRenamed, balanceChannel, balancePull, channelOfApp, deviceReader, isCable, isCableInput, isFxSounds, isThere, isVirtualDevice, lostNames, micProblem, pickMic, playsPast, rememberNames, REFUSED_AFTER, sameDevice, shortName, stillOff, straysInto, virtualChannels } from "./devices.ts";
 import { readSonar, sonarPresets } from "./sonar.ts";
 import { migrateMic } from "./store.ts";
+import { THIRDS, spoken, tuneVoice } from "./voicetune.ts";
 import { OFF, spatialByName, spatialError, spatialMissing } from "./spatial.ts";
 
 const near = (actual: number, expected: number, what: string) => {
@@ -720,3 +721,31 @@ if (ear.band !== 3 || !ear.points[2].limited) throw new Error(`a band that never
 const fix = earPreset([{ hz: 63, deviationDb: 6, limited: false }, { hz: 4000, deviationDb: -0.5, limited: false }, { hz: 8000, deviationDb: -12, limited: false }]);
 if (fix.bands.length !== 2 || fix.bands[0].gainDb !== 6 || fix.bands[1].gainDb !== -6 || fix.preampDb > -5) throw new Error(`a dip is filled, a tiny one ignored, a big one capped, headroom kept: ${JSON.stringify(fix)}`);
 console.log("ear ok");
+
+// "Set up my voice": looks like the engine's, every 100 ms, a breath every three seconds. `off`: how this voice differs, by frequency.
+{
+  const TYPICAL_READER = [-20, -17, -13, -8, -1, 3, 4, 3, 5, 6, 5, 3, 0, -1, -1, -3, -4, -6, -6, -6, -8, -14, -30, -40, -40];
+  const reader = (level: number, off: (hz: number) => number = () => 0, room = -90, swing = 6) =>
+    Array.from({ length: 150 }, (_, t) => THIRDS.map((hz, i) => (t % 30 < 5 ? room : Math.max(room, level - 15 + TYPICAL_READER[i] + off(hz) + swing * Math.sin(t))))); // eslint-disable-line
+  const near1 = (hz: number, fc: number) => Math.abs(Math.log2(hz / fc)) < 0.6;
+  const plain = tuneVoice(reader(-20));
+  if (plain.words.length || plain.eq.bands.length !== 1 || plain.evenOut !== 0) throw new Error(`a normal voice is left alone: ${JSON.stringify(plain)}`);
+  const expect = (what: string, off: (hz: number) => number, up: boolean) => {
+    const t = tuneVoice(reader(-20, off));
+    if (!t.words.includes(what) || t.eq.bands.slice(1).some((b) => b.gainDb > 0 !== up)) throw new Error(`${what}: ${JSON.stringify(t)}`);
+    if (peakDb(t.eq) > 0.1) throw new Error(`${what}: its boost is not taken off again, ${peakDb(t.eq)} dB`);
+  };
+  expect("Less boom", (hz) => (near1(hz, 200) ? 10 : 0), false);
+  expect("A fuller voice", (hz) => (hz < 350 ? -12 : 0), true);
+  expect("Less nasal", (hz) => (near1(hz, 1000) ? 8 : 0), false);
+  expect("Clearer words", (hz) => (hz > 2400 && hz < 4500 ? -7 : 0), true);
+  expect("Softer S", (hz) => (hz > 4900 ? 10 : 0), false);
+  if (tuneVoice(reader(-20, (hz) => (hz > 4900 ? -40 : 0))).words.length) throw new Error("what a microphone doesn't pick up is not boosted");
+  const quiet = tuneVoice(reader(-32));
+  near(quiet.volumeDb - plain.volumeDb, 12 - Math.max(0, quiet.volumeDb - 12), "12 dB quieter gets 12 dB more, up to the most there is");
+  if (quiet.tooQuiet || !tuneVoice(reader(-45)).tooQuiet) throw new Error("only a voice beyond the volume's reach is called too quiet");
+  if (tuneVoice(reader(-20, undefined, undefined, 14)).evenOut < 0.3) throw new Error("a voice that jumps up and down is evened out");
+  if (spoken(reader(-20)).length !== 125) throw new Error(`breaths don't count: ${spoken(reader(-20)).length}`);
+  if (spoken(Array.from({ length: 100 }, () => THIRDS.map(() => -40))).length) throw new Error("a fan is not a voice");
+}
+console.log("voice setup ok");

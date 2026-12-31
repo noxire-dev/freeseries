@@ -47,15 +47,8 @@ impl Tap {
         if self.last_push.is_none_or(|at| at.elapsed() > STALE) {
             return vec![FLOOR_DB; bands];
         }
-        // Oldest sample first, Hann-windowed.
-        let mut re: Vec<f32> = (0..FFT_SIZE)
-            .map(|i| self.ring[(self.next + i) % FFT_SIZE] * (0.5 - 0.5 * (2.0 * PI * i as f32 / FFT_SIZE as f32).cos()))
-            .collect();
-        let mut im = vec![0.0; FFT_SIZE];
-        fft(&mut re, &mut im);
         // /(N/2) turns a bin into a sine's amplitude; the Hann window halves it again.
-        let scale = 4.0 / FFT_SIZE as f32;
-        let magnitude: Vec<f32> = (0..FFT_SIZE / 2).map(|k| re[k].hypot(im[k]) * scale).collect();
+        let magnitude = self.magnitude(4.0 / FFT_SIZE as f32);
 
         let bin_hz = self.sample_rate / FFT_SIZE as f32;
         let edge = |i: usize| F_MIN * (F_MAX / F_MIN).powf(i as f32 / bands as f32);
@@ -74,6 +67,36 @@ impl Tap {
                 (20.0 * level.max(1e-9).log10()).max(FLOOR_DB)
             })
             .collect()
+    }
+
+    /// Level in dBFS (mean square) of 25 third-octave bands, 63 Hz to 16 kHz: how much sound there is in each, for
+    /// comparing voices. `spectrum` shows the loudest bin, which says little about noise-like sounds.
+    pub fn thirds(&self) -> Vec<f32> {
+        if self.last_push.is_none_or(|at| at.elapsed() > STALE) {
+            return vec![FLOOR_DB; 25];
+        }
+        // The window lets 3/8 of the power through, and the other half of it is in the mirrored bins.
+        let magnitude = self.magnitude((2.0 / 0.375f32).sqrt() / FFT_SIZE as f32);
+        let bin = |hz: f32| (hz * FFT_SIZE as f32 / self.sample_rate).round() as usize;
+        (0..25)
+            .map(|i| {
+                let middle = 1000.0 * 2f32.powf((i as f32 - 12.0) / 3.0);
+                let (from, to) = (bin(middle * 2f32.powf(-1.0 / 6.0)), bin(middle * 2f32.powf(1.0 / 6.0)).min(magnitude.len()));
+                let power: f32 = magnitude.get(from..to).unwrap_or(&[]).iter().map(|m| m * m).sum();
+                (10.0 * (power + 1e-12).log10()).max(FLOOR_DB)
+            })
+            .collect()
+    }
+
+    /// The bins of what is in the ring, times `scale`.
+    fn magnitude(&self, scale: f32) -> Vec<f32> {
+        // Oldest sample first, Hann-windowed.
+        let mut re: Vec<f32> = (0..FFT_SIZE)
+            .map(|i| self.ring[(self.next + i) % FFT_SIZE] * (0.5 - 0.5 * (2.0 * PI * i as f32 / FFT_SIZE as f32).cos()))
+            .collect();
+        let mut im = vec![0.0; FFT_SIZE];
+        fft(&mut re, &mut im);
+        (0..FFT_SIZE / 2).map(|k| re[k].hypot(im[k]) * scale).collect()
     }
 }
 
@@ -143,6 +166,18 @@ mod tests {
         let loudest = spectrum.iter().cloned().fold(FLOOR_DB, f32::max);
         assert!(loudest > -6.0, "a full-scale 40 Hz tone should be near 0 dBFS somewhere, loudest band is {loudest}");
         assert!((0..96).max_by(|a, b| spectrum[*a].total_cmp(&spectrum[*b])).unwrap().abs_diff(band_of(40.0, 96)) <= 1);
+    }
+
+    #[test]
+    fn a_third_octave_holds_the_power_that_is_in_it() {
+        let mut tap = Tap::default();
+        let samples: Vec<f32> = (0..FFT_SIZE).map(|n| 0.1 * (2.0 * PI * 1000.0 * n as f32 / 48_000.0).sin() + 0.01 * (2.0 * PI * 125.0 * n as f32 / 48_000.0).sin()).collect();
+        tap.push(&samples, 1, 48_000.0);
+        let thirds = tap.thirds();
+        assert_eq!(thirds.len(), 25);
+        // A sine of amplitude 0.1 is -23 dBFS of power.
+        assert!((thirds[12] + 23.0).abs() < 0.2 && (thirds[3] + 43.0).abs() < 0.2, "{} {}", thirds[12], thirds[3]);
+        assert!(thirds[20] < -80.0);
     }
 
     #[test]

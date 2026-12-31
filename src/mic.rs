@@ -81,6 +81,15 @@ impl Settings {
         Some(tap.spectrum(bands))
     }
 
+    /// The same voice as power in third octaves (`Tap::thirds`), for setting it up.
+    pub fn thirds(&self) -> Option<Vec<f32>> {
+        if !self.analysing.load(Relaxed) {
+            return None;
+        }
+        let tap = self.tap.lock().unwrap().clone();
+        Some(tap.thirds())
+    }
+
     /// For the mic thread. Never blocks: a frame that arrives while the UI reads is skipped.
     fn tap(&self, mono: &[f32], rate: u32) {
         if self.analysing.load(Relaxed) {
@@ -179,6 +188,18 @@ impl Voice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_voice_going_out_is_there_in_thirds_while_somebody_looks() {
+        let settings = Settings::default();
+        settings.set_strength(0.0);
+        let mut voice = Voice::new(&settings, 48000);
+        assert_eq!(settings.thirds(), None);
+        settings.set_analysing(true);
+        let tone: Vec<f32> = (0..48000).map(|n| 0.1 * (std::f32::consts::TAU * 1000.0 * n as f32 / 48000.0).sin()).collect();
+        tone.chunks_exact(FRAME).for_each(|frame| drop(voice.process(frame, &settings).len()));
+        assert!((settings.thirds().unwrap()[12] + 23.0).abs() < 0.5, "{:?}", settings.thirds());
+    }
 
     #[test]
     fn a_mic_on_the_second_input_is_found_and_the_first_one_wins() {

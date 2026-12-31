@@ -1517,6 +1517,48 @@ select.cell {
   justify-content: center;
 }
 
+.voice-run {
+  width: 100%;
+  margin-top: 32px;
+}
+
+.voice-run .group {
+  width: min(480px, 100%);
+  text-align: left;
+}
+
+.voice-run .button-primary {
+  min-width: 104px; /* Start, Listening and Switch it on: Cancel stays put */
+}
+
+.voice-text {
+  line-height: 1.6;
+}
+
+.voice-progress {
+  width: min(320px, 100%);
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line-2);
+}
+
+.voice-progress i {
+  display: block;
+  height: 100%;
+  background: var(--mic);
+  transform-origin: left;
+  transition: transform 0.15s linear;
+}
+
+.voice-says {
+  min-height: 3lh; /* its longest text, so the buttons stay put */
+}
+
+.voice-run .is-problem {
+  color: var(--amber);
+}
+
 .row-detail.is-strong {
   color: var(--ink);
   font-weight: 500;

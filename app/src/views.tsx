@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
 import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
+import { VoiceSetup } from "./VoiceSetup";
+import type { VoiceSettings } from "./voicetune";
 import { MIC_PRESETS } from "./builtin";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, frequencies, parseValue, peakDb, totalGainDb } from "./eqmath";
 import { EXTRA_CHANNELS, channelOfApp, isBroadcast, isCable, isCableInput, isVirtualDevice, micProblem, shortName, straysInto } from "./devices";
@@ -2427,8 +2429,15 @@ export function Mic(p: {
   listenOn: string | null;
   /** That output is FreeSeries' alone, so the mic's own playback can't get in. */
   alone: boolean;
+  /** The outgoing voice in third octaves, for setting it up. */
+  thirds(): Promise<number[] | null>;
+  /** Other settings for the outgoing voice than the saved ones, for as long as they are tried. */
+  onTry(settings: VoiceSettings | null): void;
+  /** With the headset's own button. */
+  muted: boolean;
 }) {
   const [checked, setChecked] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
   const mics = p.mics.filter((d) => !isCable(d)); // the cable's own output is what apps listen to, not a mic to clean
   const nameOf = (m: { id: string; name: string }) => mics.find((d) => d.id === m.id)?.name ?? m.name;
   const online = (m: { id: string; name: string }) => (!p.list.known || mics.some((d) => d.id === m.id)) && !(p.headsetAway && nameOf(m).includes(p.headsetAway));
@@ -2477,6 +2486,23 @@ export function Mic(p: {
   const inUse = [...mics, ...p.mic.list].find((d) => d.id === p.inUse);
   const broadcast = isBroadcast(inUse?.name);
   const why = p.mic.on ? p.status.why : null;
+  const hearWhere = !p.listenOn ? "Add your headphones in Devices first" : p.alone ? "Not while Lowest delay is on in Devices" : `On ${p.listenOn}, about 0.1 s late`;
+  if (settingUp) {
+    return (
+      <VoiceSetup
+        mic={p.mic}
+        name={shortName(inUse?.name ?? "") || "your microphone"}
+        running={running}
+        muted={p.muted}
+        thirds={p.thirds}
+        onAnalysing={p.onAnalysing}
+        onTry={p.onTry}
+        onMic={p.onMic}
+        hear={{ on: p.mic.monitor && !!p.listenOn && !p.alone, possible: !!p.listenOn && !p.alone, where: hearWhere }}
+        onClose={() => setSettingUp(false)}
+      />
+    );
+  }
   return (
     <div className="page page-wide">
       <h2>You talk into</h2>
@@ -2533,7 +2559,12 @@ export function Mic(p: {
         </ul>
       )}
 
-      <h2>Your voice</h2>
+      <div className="mic-eq-head">
+        <h2>Your voice</h2>
+        <button className="button" disabled={!p.inUse} onClick={() => setSettingUp(true)}>
+          Set up my voice
+        </button>
+      </div>
       <div className="mic-top">
         <ul className="group">
           <li>
@@ -2598,7 +2629,7 @@ export function Mic(p: {
             <label className="row">
               <span className="row-title">
                 Hear yourself
-                <small>{!p.listenOn ? "Add your headphones in Devices first" : p.alone ? "Not while Lowest delay is on in Devices" : `On ${p.listenOn}, about 0.1 s late`}</small>
+                <small>{hearWhere}</small>
               </span>
               <input type="checkbox" role="switch" className="switch" checked={p.mic.monitor && !!p.listenOn && !p.alone} disabled={!p.listenOn || p.alone} onChange={(e) => p.onMic({ ...p.mic, monitor: e.target.checked })} />
             </label>

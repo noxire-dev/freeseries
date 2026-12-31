@@ -6,6 +6,7 @@ import type { HotkeyAction } from "./shortcuts";
 import { OFF } from "./spatial";
 import type { Spatial } from "./spatial";
 import { MAC } from "./platform/index";
+import { THIRDS } from "./voicetune";
 export type { TrayItem } from "./tray";
 // Everything the UI needs from outside the webview goes through these interfaces. The Tauri
 // implementations are built in main.tsx; a browser preview (plain `npm run dev`) gets the mocks.
@@ -265,6 +266,8 @@ export interface MicApi {
   setAnalysing(on: boolean): Promise<void>;
   /** dBFS per log-spaced band (20 Hz to 20 kHz) of the voice as it leaves. Null while the analyser is off. */
   spectrum(bands: number): Promise<number[] | null>;
+  /** The same voice as power in third octaves, 63 Hz to 16 kHz (`THIRDS`). Null while the analyser is off. */
+  thirds(): Promise<number[] | null>;
   snapshot(): Promise<MicSnapshot>;
   /** Whether a microphone that didn't open would now. */
   opens(id: string): Promise<boolean>;
@@ -843,6 +846,7 @@ export async function tauriMic(): Promise<MicApi> {
     setEq: (preset) => invoke("set_mic_eq", { preset }),
     setAnalysing: (on) => invoke("set_mic_analysing", { on }),
     spectrum: (bands) => invoke("mic_spectrum", { bands }),
+    thirds: () => invoke("mic_thirds"),
     snapshot: () => invoke("mic_snapshot"),
     opens: (id) => invoke("mic_opens", { id }),
     level: () => invoke("mic_level"),
@@ -865,6 +869,8 @@ export function mockMic(): MicApi {
   let stuck = location.search.includes("stuck");
   (window as any).unstick = () => (stuck = false);
   let from: string | undefined;
+  let voice = true;
+  (window as any).voice = (on: unknown) => (voice = !!on);
   return {
     listMics: async () => listed(MAC ? [
       ...(location.search.includes("nocable") ? [] : [{ id: "mic:cable", name: "BlackHole 2ch", channels: 2, sampleRate: 48000 }]),
@@ -889,6 +895,13 @@ export function mockMic(): MicApi {
     setAnalysing: async () => {},
     // A voice: energy from 100 Hz to 4 kHz, a room below and hiss above.
     spectrum: async (bands) => (running ? Array.from({ length: bands }, (_, i) => -70 + 30 * Math.exp(-(((i / bands) * 10 - 4) ** 2) / 4) + 6 * Math.sin(i * 1.3 + performance.now() / 150)) : null),
+    // Somebody reading: a boomy, quiet voice with a breath every three seconds. `window.voice(null)`: they say nothing.
+    thirds: async () => {
+      if (!running) return null;
+      const t = performance.now();
+      const says = voice && t % 3000 > 500;
+      return THIRDS.map((hz, i) => (says ? -41 + 5 * Math.sin(t / 420) + 2 * Math.sin(i * 1.7) - Math.max(0, 4 * Math.log2(hz / 500)) + (hz > 110 && hz < 260 ? 6 : 0) - (hz < 90 ? 20 : 0) : -90));
+    },
     snapshot: async () => {
       const gone = !from ? null : !pluggedIn({ id: "mic:cable" }) ? "cable" : !pluggedIn({ id: from }) ? "missing" : null;
       return gone ? { running: false, error: `${gone === "cable" ? "virtual mic" : "mic"}: Element not found. (0x80070490)`, why: gone } : { running, error, why };

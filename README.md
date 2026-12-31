@@ -27,7 +27,7 @@ Drag the points while you listen. The dashed line is the correction for the head
 
 **Voices**
 
-- **Your mic without the noise**, in Discord and games, with an EQ of its own. The virtual microphone, [VB-CABLE](https://www.vb-cable.com), comes along.
+- **Your mic without the noise**, in Discord and games, with an EQ of its own. The virtual microphone, [VB-CABLE](https://www.vb-cable.com), comes along. Read a few sentences, and FreeSeries suggests a volume and an EQ for your voice.
 - **Your friends without theirs.** The same noise removal on the Chat channel.
 
 **Out of your way**
@@ -101,7 +101,7 @@ The names stay hidden until you have picked.
 <summary><b>Microphone</b></summary>
 
 - The same ordered list as the outputs. Pin the one you want, or let it fall to the next when a headset goes off or won't open.
-- RNNoise removes background noise, with a strength slider. There is a mic volume from -12 to +12 dB (Windows' slider on FreeSeries Mic stays at 100 %), the same slider that evens out loudness, a mic EQ and "Hear yourself".
+- RNNoise removes background noise, with a strength slider. There is a mic volume from -12 to +12 dB (Windows' slider on FreeSeries Mic stays at 100 %), the same slider that evens out loudness, a mic EQ and "Hear yourself". **Set up my voice** listens while you read and compares your voice with 40 recorded readers; what stands out gets corrected part of the way. You hear before and after, and nothing is recorded or saved until you use it.
 - Discord and games read a virtual microphone called FreeSeries Mic.
 
 </details>

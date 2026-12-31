@@ -542,6 +542,12 @@ fn mic_spectrum(mic: State<Mic>, bands: usize) -> Option<Vec<f32>> {
     mic.0.settings.spectrum(bands.clamp(8, 256))
 }
 
+/// The voice as it leaves in third octaves, dBFS, or null while the analyser is off.
+#[tauri::command]
+fn mic_thirds(mic: State<Mic>) -> Option<Vec<f32>> {
+    mic.0.settings.thirds()
+}
+
 // Async: it waits while the mic is being opened, and the window must not.
 #[tauri::command(async)]
 fn mic_snapshot(mic: State<Mic>) -> MicSnapshot {
@@ -941,6 +947,7 @@ pub fn run() {
             set_mic_eq,
             set_mic_analysing,
             mic_spectrum,
+            mic_thirds,
             mic_snapshot,
             mic_level,
             open_cable_site

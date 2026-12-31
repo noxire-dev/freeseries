@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.5.1
+## 0.6.0
 
+- **Set up my voice** on the Mic page: read a few sentences, and FreeSeries suggests a mic volume, how much to even out, and an EQ for your voice on your microphone. Switch between before and after while you talk, then use it or don't. Nothing is recorded.
 - **Lowest delay** could make the sound later instead of earlier. Measured for the first time on real devices: an Arctis Nova Pro Wireless and a laptop's Realtek speakers hold back about 0.1 s when one app has them alone. FreeSeries now checks this when it opens the device, shares it as usual if it would be slower, and says so in Devices. A monitor over HDMI passed the check.
 
 ## 0.5.0

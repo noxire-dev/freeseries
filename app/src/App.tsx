@@ -16,6 +16,7 @@ import { DEFAULT_CHANNEL, FLAT, changeOutputs, dropRules, editedName, followApps
 import type { NamedPreset, Saved, SavedChannel, SavedMic, SavedOutput, SettingsStore, UndoStep } from "./store";
 import { levelMatch } from "./eqmath";
 import { spaced, watch } from "./pace";
+import type { VoiceSettings } from "./voicetune";
 import { OS, SYSTEM } from "./platform/index";
 import { OFF, spatialError, spatialName } from "./spatial";
 import type { Spatial } from "./spatial";
@@ -89,6 +90,7 @@ export default function App(p: {
   const [chosenOutput, setChosenOutput] = useState<string | null>(saved.chosen ?? null);
   // A development build must not open a second mic path next to the installed app's.
   const [mic, setMicSettings] = useState<SavedMic>({ ...saved.mic, on: saved.mic.on && p.autoStart });
+  const [micTrial, setMicTrial] = useState<VoiceSettings | null>(null);
   const [outputsRefused, setOutputsRefused] = useState<Snapshot["refused"]>({});
   const [micSays, setMicStatus] = useState<MicSnapshot>({ running: false, error: null, why: null });
   const [mics, setMics] = useState<Device[]>([]);
@@ -358,9 +360,11 @@ export default function App(p: {
     return () => clearInterval(ask);
   }, [p.mic, micsRefused]);
   useEffect(() => void p.mic.setStrength(strength).catch(() => {}), [p.mic, strength]);
-  useEffect(() => void p.mic.setVolume(mic.volumeDb).catch(() => {}), [p.mic, mic.volumeDb]);
-  useEffect(() => void p.mic.setEvenOut(mic.evenOut).catch(() => {}), [p.mic, mic.evenOut]);
-  useEffect(() => void p.mic.setEq(mic.eq).catch(() => {}), [p.mic, mic.eq]);
+  // While a voice is being set up, what goes out is what is tried; the saved settings stay as they are until it is used.
+  const { volumeDb, evenOut, eq: micEq } = micTrial ?? mic;
+  useEffect(() => void p.mic.setVolume(volumeDb).catch(() => {}), [p.mic, volumeDb]);
+  useEffect(() => void p.mic.setEvenOut(evenOut).catch(() => {}), [p.mic, evenOut]);
+  useEffect(() => void p.mic.setEq(micEq).catch(() => {}), [p.mic, micEq]);
   useEffect(() => {
     if (!mic.on) return;
     const check = () => p.mic.snapshot().then((s) => setMicStatus(unchanged(s)), () => {});
@@ -1439,6 +1443,9 @@ export default function App(p: {
             cableError={setupError?.what === "cable" ? setupError.text : null}
             spectrum={micSpectrum}
             onAnalysing={setMicAnalysing}
+            thirds={p.mic.thirds}
+            onTry={setMicTrial}
+            muted={micMuted}
           />
         )}
         {view === "devices" && (
