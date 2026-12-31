@@ -6,7 +6,7 @@ import type { EarPoint } from "./eartest.ts";
 import { spaced } from "./pace.ts";
 import { DEFAULT_SCREEN } from "./screen.ts";
 import type { ScreenSettings } from "./screen.ts";
-import { DEFAULT_SHORTCUTS } from "./shortcuts.ts";
+import { DEFAULT_SHORTCUTS, withMic } from "./shortcuts.ts";
 import type { Shortcuts } from "./shortcuts.ts";
 
 export interface NamedPreset {
@@ -91,7 +91,7 @@ export interface Saved {
   chosen: string | null;
   /** Ask GitHub once a day whether there is a newer version. */
   lookForUpdates: boolean;
-  /** Global keyboard shortcuts for bypass and switching the sound preset. */
+  /** Global keyboard shortcuts for the EQ, the mic and switching the sound preset. */
   hotkeys: boolean;
   /** Their keys, by action. */
   shortcuts: Shortcuts;
@@ -465,7 +465,7 @@ export function migrateMic(raw: Record<string, any>): Partial<SavedMic> {
 export function readSettings(stored: Record<string, any>): Saved {
   const raw = migrate(stored);
   const mic = { ...EMPTY.mic, ...migrateMic(raw.mic ?? {}) };
-  return { ...EMPTY, ...raw, mic, channels: nameCustomFlat(raw.channels ?? {}), library: ownNames(raw.library ?? []) };
+  return { ...EMPTY, ...raw, ...(raw.shortcuts && { shortcuts: withMic(raw.shortcuts) }), mic, channels: nameCustomFlat(raw.channels ?? {}), library: ownNames(raw.library ?? []) };
 }
 
 export function localSettings(key = "freeseries", storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = localStorage): SettingsStore {

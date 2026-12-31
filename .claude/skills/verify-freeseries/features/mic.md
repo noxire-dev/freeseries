@@ -22,6 +22,7 @@ Preconditions: none for `mic-nocable`; `mic` starts audio first.
 - `journeys mic-nocable`
 - `journeys mic-preset`: a starting point for the EQ, one of its bands removed, and Undo.
 - `journeys mic-even`: Even out loudness
+- `journeys mic-hotkey mic-hotkey-none`: the shortcut (`window.hotkey("mic")`), its sounds, "Mic off" in the rail, a mic that won't open (`window.stick()`).
 - `journeys mic-muted`: the headset's own mute (`window.muteMic(true)`) in the rail and on the page.
 
 ## Gotchas

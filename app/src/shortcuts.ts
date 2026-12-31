@@ -2,18 +2,23 @@
 // them ("Ctrl+Shift+F9"), which is also how they are shown. A Mac shows its own signs, `showKeys`.
 import { SYSTEM } from "./platform/index.ts";
 
-export type HotkeyAction = "next-sound" | "previous-sound" | "bypass";
+export type HotkeyAction = "next-sound" | "previous-sound" | "bypass" | "mic";
 /** Null: that action has no shortcut. */
 export type Shortcuts = Record<HotkeyAction, string | null>;
 
 /** Ctrl+Shift on purpose: Ctrl+Alt is AltGr on most European layouts, and plain F-keys belong to the game. */
-export const DEFAULT_SHORTCUTS: Shortcuts = { "next-sound": "Ctrl+Shift+F10", "previous-sound": "Ctrl+Shift+F9", bypass: "Ctrl+Shift+F11" };
+export const DEFAULT_SHORTCUTS: Shortcuts = { "next-sound": "Ctrl+Shift+F10", "previous-sound": "Ctrl+Shift+F9", bypass: "Ctrl+Shift+F11", mic: "Ctrl+Shift+F8" };
+
+/** Shortcuts saved before there was one for the mic: they get its keys, unless those do something else already. */
+export const withMic = (saved: Shortcuts): Shortcuts =>
+  saved.mic !== undefined ? saved : { ...saved, mic: Object.values(saved).includes(DEFAULT_SHORTCUTS.mic) ? null : DEFAULT_SHORTCUTS.mic };
 
 /** `alone`: with one channel, which isn't called Game. */
 export const ACTIONS: { action: HotkeyAction; label: string; alone: string }[] = [
   { action: "next-sound", label: "Next Game preset", alone: "Next preset" },
   { action: "previous-sound", label: "Previous Game preset", alone: "Previous preset" },
   { action: "bypass", label: "EQ on / off", alone: "EQ on / off" },
+  { action: "mic", label: "Mic on / off", alone: "Mic on / off" },
 ];
 
 /** What a key event has that matters here. `keyCode` and not `code`: it is the key Windows registers, on any layout. */

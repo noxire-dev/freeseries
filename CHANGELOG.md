@@ -1,7 +1,9 @@
 # Changelog
 
-## Next
+## 0.7.0
 
+- **A shortcut for your mic**: Ctrl+Shift+F8 switches it on and off, inside games too. Two falling notes say it is off, two rising ones that you can be heard. The people in your call don't hear them. Other keys are in Settings.
+- With the mic off, the sidebar says "Mic off" on every page, where "Mic live" stands otherwise.
 - Settings no longer slides out of the window when you use **Import**, or tab to it.
 - Tab in the EQ's numbers goes down the band you are typing, not across into the next one.
 - Arrow keys move through the preset menu.

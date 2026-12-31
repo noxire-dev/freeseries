@@ -5,7 +5,7 @@ import { BUILTIN, MIC_PRESETS } from "./builtin.ts";
 import { batteryLow } from "./devices.ts";
 import { spaced, watch } from "./pace.ts";
 import { muteId, pickedVolume, trayMenu, trayPick, volumeId } from "./tray.ts";
-import { DEFAULT_SHORTCUTS, isShortcut, readPress, showKeys } from "./shortcuts.ts";
+import { DEFAULT_SHORTCUTS, isShortcut, readPress, showKeys, withMic } from "./shortcuts.ts";
 import { exportSettings, importSettings } from "./backup.ts";
 import { adoptRenamed, balanceChannel, balancePull, channelOfApp, deviceReader, isCable, isCableInput, isFxSounds, isThere, isVirtualDevice, lostNames, micProblem, pickMic, playsPast, rememberNames, REFUSED_AFTER, sameDevice, shortName, stillOff, straysInto, virtualChannels } from "./devices.ts";
 import { readSonar, sonarPresets } from "./sonar.ts";
@@ -531,6 +531,9 @@ refuses(broken((s) => (s.channels.main.preset.bands = [{ kind: "peak", fc: null,
 refuses(broken((s) => (s.library = [{ name: "x" }])), /damaged\. Nothing was changed/, "library");
 refuses(broken((s) => (s.shortcuts.bypass = "Ctrl+C")), /damaged\. Nothing was changed/, "shortcuts");
 if (importSettings(broken((s) => delete s.shortcuts), other).shortcuts !== DEFAULT_SHORTCUTS) throw new Error("a file from before shortcuts gets the default ones");
+// From before the mic had one: it gets its keys, unless they are in use, and "none" stays none.
+if (importSettings(broken((s) => delete s.shortcuts.mic), other).shortcuts.mic !== "Ctrl+Shift+F8") throw new Error("older shortcuts get one for the mic");
+if (withMic({ ...DEFAULT_SHORTCUTS, bypass: "Ctrl+Shift+F8", mic: undefined! }).mic !== null || withMic({ ...DEFAULT_SHORTCUTS, mic: null }).mic !== null) throw new Error("the mic's keys are not taken from another shortcut");
 refuses(broken((s) => (s.mic.volumeDb = 90)), /damaged\. Nothing was changed/, "mic");
 // What evens out a channel is the channel's: neither an output's rule nor a game takes it along.
 if (followOutput({ main: tuned }, { main: "Bass" }, look, [])?.channels.main.evenOut !== 0.4) throw new Error("an output's preset keeps evenOut");

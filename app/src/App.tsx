@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentApi, HotkeyAction, HeadsetApi, HeadsetFeatures, HeadsetState, FilesApi, AppsApi, AutoEqApi, AutoEqEntry, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, Snapshot, SonarApi, SpatialApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
+import { micCue } from "./cue";
 import { pickedVolume, trayMenu, trayPick } from "./tray";
 import type { FlyoutState } from "./tray";
 import { exportSettings, importSettings } from "./backup";
@@ -320,6 +321,7 @@ export default function App(p: {
   const micName = mics.find((d) => d.id === micInUse)?.name ?? mic.list.find((m) => m.id === micInUse)?.name;
   // Windows opens the mic of a headset that is off all the same, and hears nothing.
   const micStatus: MicSnapshot = mic.on && headsetAway && micName?.includes(headsetAway) ? { running: false, error: "The headset is switched off.", why: "off" } : micSays;
+  const micOpening = mic.on && !micSays.running && !micSays.error;
   const strength = isBroadcast(micName) ? 0 : mic.strength;
   const micsAsked = micList.known || micList.late; // before that the first mic in the order would open, only to make way for the right one
   useEffect(() => {
@@ -366,12 +368,12 @@ export default function App(p: {
   useEffect(() => void p.mic.setEvenOut(evenOut).catch(() => {}), [p.mic, evenOut]);
   useEffect(() => void p.mic.setEq(micEq).catch(() => {}), [p.mic, micEq]);
   useEffect(() => {
-    if (!mic.on) return;
+    if (!mic.on) return setMicStatus({ running: false, error: null, why: null }); // or it would say "live" the moment it is switched on again
     const check = () => p.mic.snapshot().then((s) => setMicStatus(unchanged(s)), () => {});
     check();
-    const poll = setInterval(check, 1000);
+    const poll = setInterval(check, micOpening ? 200 : 1000);
     return () => clearInterval(poll);
-  }, [p.mic, mic.on]);
+  }, [p.mic, mic.on, micOpening]);
   useEffect(() => {
     if (recording) return void p.hotkeys.set({}).catch(() => {});
     const wanted = hotkeysOn ? Object.fromEntries(Object.entries(shortcuts).filter(([, keys]) => keys)) : {};
@@ -772,9 +774,21 @@ export default function App(p: {
   // Shortcuts arrive while a game has the screen, so they act on the latest state without the
   // subscription being torn down and rebuilt on every render.
   const onHotkey = useRef<(action: string) => void>(() => {});
+  /** The shortcut switched the mic on. Its sound comes when the voice really goes out, not when the key is pressed. */
+  const cueWhenLive = useRef(false);
+  useEffect(() => {
+    if (!micLive || micStatus.error || !cueWhenLive.current) return;
+    cueWhenLive.current = false;
+    micCue(true);
+  }, [micLive, micStatus.error]);
   onHotkey.current = (action) => {
     if (action === "bypass") toggleBypass();
-    else if (channels[0]) {
+    else if (action === "mic") {
+      if (!cableId || !micInUse) return; // nothing to switch, as in the tray
+      cueWhenLive.current = !mic.on;
+      if (mic.on) micCue(false);
+      setMicSettings((m) => ({ ...m, on: !m.on }));
+    } else if (channels[0]) {
       setComparison(null);
       const choices = offered(library, hideBuiltin, mainSound.presetName);
       const at = choices.findIndex((n) => n.name === mainSound.presetName.replace(/ \(edited\)$/, "")); // -1: an agent's curve, "next" starts at Flat
@@ -1132,7 +1146,16 @@ export default function App(p: {
           <b>{statusLine}</b>
           {notOpening ? <small>Won't open: {notOpening}</small> : battery && <small>{battery}</small>}
         </button>
-        {/* The voice has a state of its own: it goes out whether or not anything is playing. */}
+        {/* The voice has a state of its own: it goes out whether or not anything is playing. Off, it says so in the same place. */}
+        {!mic.on && cableId && micInUse && (
+          <button className="status" onClick={() => setView("mic")} title={`Apps that use ${cableName} hear silence`}>
+            <span className="cap">
+              <span className="status-dot is-offline" />
+              Mic off
+            </span>
+            <b>{cableName} is silent</b>
+          </button>
+        )}
         {mic.on && cableId && (
           <button className={`status${micStatus.error ? " status-alert" : ""}`} onClick={() => setView("mic")} title={micFails?.long ?? `Going out as ${cableName}: ${micName}`}>
             <span className="cap">

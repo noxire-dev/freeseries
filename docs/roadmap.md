@@ -579,3 +579,11 @@ Buffers of 10 and 20 ms and 16-bit samples changed nothing on the Arctis.
 **Tried on the same 40**: 24 get no EQ change. Spoiled on purpose by 8 to 12 dB, the right correction came for 27 (boomy), 36 (thin), 27 (boxy), 29 (nasal), 25 (muffled), 28 (harsh) and 31 (sharp S). Noise at -48 dBFS, with and without noise removal, changed little: 25 and 27 of 40 got no EQ change. Loud words land at -15 to -4 dBFS, -11.5 in the middle.
 
 **Not proven:** a real person on a real microphone, and whether they like it. The readers are English and their recordings stop at 8 kHz, so nothing above 6.3 kHz is judged. The thresholds and the check of them come from the same 40 people.
+
+## A shortcut for the mic, and the panel (2026-12-31)
+
+Five simulated people used the preview: [docs/qa/2026-12-31-panel.md](qa/2026-12-31-panel.md). Two of them wanted to mute their mic without looking.
+
+Ctrl+Shift+F8 is the same switch as "Mic on" in the tray, not a second kind of mute: off closes the microphone and the cable carries silence. Pressed in a game nothing shows which way it went, so `cue.ts` plays two notes on the Windows default output, falling at once for off, rising when the engine says the mic runs. A mic that fails to open makes no sound. While a mic is opening the page asks five times a second instead of once. Settings from before get the keys, unless another shortcut has them.
+
+**Not proven:** the keys and the notes in the real app (the journeys press them in the preview and read the notes), how loud the notes are in a game, and how long a real microphone takes to open again.

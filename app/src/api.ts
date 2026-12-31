@@ -672,7 +672,8 @@ export const mockHotkeys = (): HotkeyApi => ({
     (window as any).shortcuts = wanted;
     return (Object.keys(wanted) as HotkeyAction[]).filter((action) => wanted[action] === "Ctrl+Shift+T");
   },
-  subscribe: async () => () => {},
+  // `window.hotkey("mic")`: that shortcut was pressed.
+  subscribe: async (onAction) => ((window as any).hotkey = onAction, () => {}),
 });
 
 export async function tauriTray(): Promise<TrayApi> {
@@ -865,9 +866,10 @@ export function mockMic(): MicApi {
     error = kind && `${kind === "cable" ? "virtual mic" : "mic"}: The device did not answer. (0x887C003A)`;
     running = !kind;
   };
-  // `?stuck`: the headset's mic is listed and won't open, until window.unstick().
+  // `?stuck`: the headset's mic is listed and won't open, until window.unstick(). `window.stick()`: from now on.
   let stuck = location.search.includes("stuck");
   (window as any).unstick = () => (stuck = false);
+  (window as any).stick = () => (stuck = true);
   let from: string | undefined;
   let voice = true;
   (window as any).voice = (on: unknown) => (voice = !!on);
