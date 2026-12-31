@@ -46,7 +46,15 @@ function Floating(p: {
     if (!p.open) return;
     (box.current?.querySelector<HTMLElement>(".preset-row.is-current") ?? box.current)?.focus();
     const outside = (e: PointerEvent) => box.current?.contains(e.target as Node) || trigger.current?.contains(e.target as Node) || close(false);
-    const key = (e: KeyboardEvent) => e.key === "Escape" && close();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return close();
+      if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || (e.target as HTMLElement).closest("input, select")) return;
+      const rows = [...(box.current?.querySelectorAll<HTMLElement>(".preset-row") ?? [])];
+      if (!rows.length) return;
+      e.preventDefault(); // the list would scroll as well
+      const at = rows.indexOf(document.activeElement as HTMLElement);
+      rows[at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))].focus();
+    };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", key);
     return () => {

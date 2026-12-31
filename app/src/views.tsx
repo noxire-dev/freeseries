@@ -382,7 +382,7 @@ export function BlindTest(p: {
             <button key={i} role="radio" aria-checked={p.playing === i} className="blind-choice" onClick={() => p.onPlay(i)}>
               <span className="blind-number">{i + 1}</span>
               <span className="blind-name">{p.revealed ? p.names[i] : p.playing !== i ? "\u00a0" : p.silent || !p.playingAudio ? "No sound" : "Playing"}</span>
-              {p.revealed && <span className="blind-detail">{turned(p.matchDb[i])}</span>}
+              <span className="blind-detail">{p.revealed ? turned(p.matchDb[i]) : "\u00a0"}</span>
             </button>
           ))}
         </div>
@@ -416,11 +416,10 @@ export function BlindTest(p: {
           <button className="button" onClick={() => p.onEnd(null)}>
             Keep neither
           </button>
-          {!p.revealed && (
-            <button className="button button-quiet" onClick={p.onReveal}>
-              Show names
-            </button>
-          )}
+          {/* Keeps its place once used, so the others don't move under the pointer. */}
+          <button className="button button-quiet" disabled={p.revealed} onClick={p.onReveal}>
+            Show names
+          </button>
         </div>
         <p className="hint">Keeping one loads it at its own level and shows you which it was. Keeping neither puts your sound back.</p>
       </section>
@@ -596,7 +595,7 @@ export function Equalizer(p: {
 
       <div className="bands">
         <div className="bands-scroll" hidden={empty} ref={columns}>
-        <table>
+        <table onKeyDown={tabDownBand}>
           <thead>
             <tr>
               <th scope="row" className="cap">Band</th>
@@ -692,6 +691,17 @@ export function Equalizer(p: {
   );
 }
 
+/** Tab goes down a band and then to the next one. The table's own order runs across, into the other bands' numbers. */
+function tabDownBand(e: React.KeyboardEvent<HTMLTableElement>) {
+  if (e.key !== "Tab" || e.ctrlKey || e.altKey) return;
+  const column = (el: Element) => el.closest<HTMLTableCellElement>("td, th")!.cellIndex;
+  const stops = [...e.currentTarget.querySelectorAll<HTMLElement>("button, select, input")].sort((a, b) => column(a) - column(b));
+  const next = stops[stops.indexOf(e.target as HTMLElement) + (e.shiftKey ? -1 : 1)];
+  if (!next) return; // out of the table: its first and last stops are the same either way
+  e.preventDefault();
+  next.focus();
+}
+
 /** The AutoEq search: measured corrections for a headphone model, one of which the output can carry. */
 function CorrectionPicker(p: { autoEq: AutoEqApi; current: Correction | null; /** The headset's own name, to start from. */ model: string; onPick(entry: AutoEqEntry): Promise<void> }) {
   const [query, setQuery] = useState(p.model);
@@ -715,7 +725,7 @@ function CorrectionPicker(p: { autoEq: AutoEqApi; current: Correction | null; /*
   );
   return (
     <div className="picker">
-      <input className="text text-search" type="search" autoFocus placeholder="Search by model, e.g. AirPods Pro" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search headphones" />
+      <input className="text text-search" type="search" autoFocus placeholder="Search by model, e.g. AirPods Pro" value={query} onChange={(e) => setQuery(e.target.value)} onFocus={(e) => e.target.select()} aria-label="Search headphones" />
       <p className="hint">Pick the model you wear, not one you like the sound of. If the headset has its own EQ, switch it off or the two stack.</p>
       {error && <p className="notice">{error}</p>}
       {query.trim().length >= 2 && !index && !error && <p className="hint">Loading the headphone list…</p>}
@@ -1094,7 +1104,7 @@ export function Devices(p: {
           {available.map((d) => (
             <li key={d.id} className="row">
               <span className="row-title">{d.name}</span>
-              <button className="link" onClick={(e) => (focusNext(e.currentTarget.closest("ul"), ".page .button-primary"), p.onOutputs([...p.outputs, { id: d.id, name: d.name }]))}>
+              <button className="link" onClick={(e) => (focusNext(e.currentTarget.closest("ul"), ".page .button-primary"), p.onOutputs([...p.outputs, { id: d.id, name: d.name }]))} aria-label={`Add ${d.name}`}>
                 Add
               </button>
             </li>
@@ -2089,7 +2099,7 @@ export function Mixer(p: {
               <small>Not set up</small>
             </h2>
             <p className="hint">
-              {key === "media" ? "Music and video get their own volume and EQ." : "Discord gets its own volume and EQ."} Windows asks for permission once. Then drag {key === "media" ? "your music app" : "Discord"} here.
+              {key === "media" ? "Music and video get their own volume and EQ." : "Discord gets its own volume and EQ."} Windows asks for permission first. Then drag {key === "media" ? "your music app" : "Discord"} here.
             </p>
             <button className="button" onClick={() => p.onAdd(key)} disabled={p.adding !== null}>
               {p.adding === key ? "Waiting for Windows…" : `Add ${label} channel`}
@@ -2551,7 +2561,7 @@ export function Mic(p: {
           {available.map((d) => (
             <li key={d.id} className="row">
               <span className="row-title">{shortName(d.name)}</span>
-              <button className="link" onClick={(e) => (focusNext(e.currentTarget.closest("ul"), '[aria-label="Mic on"]'), p.onMic({ ...p.mic, list: [...p.mic.list, { id: d.id, name: d.name }] }))}>
+              <button className="link" onClick={(e) => (focusNext(e.currentTarget.closest("ul"), '[aria-label="Mic on"]'), p.onMic({ ...p.mic, list: [...p.mic.list, { id: d.id, name: d.name }] }))} aria-label={`Add ${shortName(d.name)}`}>
                 Add
               </button>
             </li>
@@ -2663,7 +2673,7 @@ export function Mic(p: {
               `Apps that use ${p.cableName} hear silence until this works. Meanwhile, add another microphone above, or pick your real one in the app.`
             ) : p.mic.on ? (
               <>
-                Talk as you normally do: the loudest parts should reach “Good”. In Discord, Teams and your games, pick <strong>{p.cableName}</strong> as the microphone.{SYSTEM.micOtherEnd}
+                Talk as you normally do: the loudest parts should reach “Good”. In Discord, OBS, Teams and your games, pick <strong>{p.cableName}</strong> as the microphone.{SYSTEM.micOtherEnd}
               </>
             ) : p.inUse ? (
               `While this is off, apps that use ${p.cableName} hear silence. Switch it on at the top, or pick your real microphone in the app.`

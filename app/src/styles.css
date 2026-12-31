@@ -718,6 +718,16 @@ kbd {
   opacity: 0.25;
 }
 
+/* A button around a hidden file field: the field stays inside it, or focusing it scrolls the whole window. */
+label.button {
+  position: relative;
+}
+
+label.button:has(:focus-visible) {
+  outline: 2px solid rgb(237 237 238 / 0.7);
+  outline-offset: 2px;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

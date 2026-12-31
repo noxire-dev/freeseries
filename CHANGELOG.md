@@ -1,5 +1,13 @@
 # Changelog
 
+## Next
+
+- Settings no longer slides out of the window when you use **Import**, or tab to it.
+- Tab in the EQ's numbers goes down the band you are typing, not across into the next one.
+- Arrow keys move through the preset menu.
+- In a blind comparison, "Keep 1" and "Keep 2" stay where they are when you show the names.
+- The headphone search replaces the name it starts with when you type.
+
 ## 0.6.0
 
 - **Set up my voice** on the Mic page: read a few sentences, and FreeSeries suggests a mic volume, how much to even out, and an EQ for your voice on your microphone. Switch between before and after while you talk, then use it or don't. Nothing is recorded.
