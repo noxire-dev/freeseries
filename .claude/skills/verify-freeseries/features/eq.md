@@ -38,6 +38,7 @@ Preconditions: audio started (the journeys do this first).
 - `journeys sonar-import sonar-none sonar-empty sonar-locked`: presets from Sonar: picked, added and undone; not installed (`?sonar=none`), none of one's own (`empty`), and a first try that fails (`locked`).
 - `journeys preset-shared`: a preset saved again reaches every channel that plays it, and Undo takes it back there too.
 - `journeys blind-tray ear-tray`: a test ends when the window goes to the tray, or on a pick from the tray. `window.probe` is the ear test's signal.
+- `journeys signal-path`: every step between the app and the ears, with the EQ on and off. `journeys paste-preset`: a preset as text, and text that isn't one. `journeys game-presets`: the ones by kind of game.
 - `journeys loud-preamp`: no advice about the preamp that Loud ignores.
 
 ## Gotchas

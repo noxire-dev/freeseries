@@ -6,7 +6,7 @@ import { VoiceSetup } from "./VoiceSetup";
 import type { VoiceSettings } from "./voicetune";
 import { MIC_PRESETS } from "./builtin";
 import { DB_RANGE, F_MAX, F_MIN, clamp, combine, formatDb, formatHz, frequencies, parseValue, peakDb, totalGainDb } from "./eqmath";
-import { EXTRA_CHANNELS, channelOfApp, isBroadcast, isCable, isCableInput, isVirtualDevice, micProblem, shortName, straysInto } from "./devices";
+import { EXTRA_CHANNELS, balancePull, channelOfApp, isBroadcast, isCable, isCableInput, isVirtualDevice, micProblem, shortName, straysInto } from "./devices";
 import type { ExtraChannel, ListState } from "./devices";
 import { EAR_BANDS, REFERENCE_DB, answer, earPreset, startEar } from "./eartest";
 import type { EarAnswer, EarPoint } from "./eartest";
@@ -94,9 +94,9 @@ function Amount(p: { label: string; title: string; value: number; onChange(value
   );
 }
 
-/** The button just used is about to disappear with its row: the keyboard goes on to the next one, or to `fallback`. */
-function focusNext(list: Element | null, fallback: string) {
-  requestAnimationFrame(() => ((list?.isConnected && list.querySelector<HTMLElement>("button")) || document.querySelector<HTMLElement>(fallback))?.focus());
+/** The button just used is about to disappear with its row: the keyboard goes on to the next one, or to `fallback`. `still`: it was the mouse, so the page isn't scrolled there. */
+function focusNext(list: Element | null, fallback: string, still = false) {
+  requestAnimationFrame(() => ((list?.isConnected && list.querySelector<HTMLElement>("button")) || document.querySelector<HTMLElement>(fallback))?.focus({ preventScroll: still }));
 }
 
 const MORPH_MS = 360;
@@ -585,7 +585,7 @@ export function Equalizer(p: {
           </p>
         ) : peak > 0.05 && !(p.loud && preset.preampDb <= 0) && ( // Loud skips a negative preamp, so there a lower one changes nothing
           <p className="notice">
-            Loudest point is {formatDb(peak)} above full scale. The limiter catches it, but loud passages will sound squashed.
+            Loudest point is {formatDb(peak)} above full scale{p.correction ? ", headphone correction included" : ""}. The limiter catches it, but loud passages will sound squashed.
             <button className="link" onClick={() => onPreset({ ...preset, preampDb: Math.round((preset.preampDb - peak) * 10) / 10 })}>
               Lower preamp to {formatDb(preset.preampDb - peak)}
             </button>
@@ -865,6 +865,14 @@ export function Devices(p: {
   devices: Device[];
   list: ListState;
   detected: Device | undefined;
+  /** The channels beside Game, which can be taken away again. */
+  extras: { key: ExtraChannel; label: string; device: string }[];
+  /** The one being taken away. */
+  removing: ExtraChannel | null;
+  /** Something is being installed or removed. */
+  busy: boolean;
+  onRemoveChannel(channel: ExtraChannel): void;
+  removeError: string | null;
   source: string | null;
   outputs: SavedOutput[];
   activeId: string | undefined;
@@ -913,13 +921,14 @@ export function Devices(p: {
   onSpatialOff(): Promise<void>;
 }) {
   const [turningOff, setTurningOff] = useState(false);
+  /** The channel whose Remove was pressed once. */
+  const [asking, setAsking] = useState<ExtraChannel | null>(null);
   const virtual = p.detected?.id ?? p.source;
   // The output whose correction is open for picking, if any.
   const [picking, setPicking] = useState<string | null>(p.openCorrection ?? null);
   // Which device Windows plays to can change behind our back, so it is asked again every few seconds.
   const defaultId = p.windowsDefault;
   useEffect(() => watch(3000, p.setup.defaultOutput, p.onWindowsDefault), [p.setup]); // eslint-disable-line react-hooks/exhaustive-deps
-  const extras = p.devices.filter((d) => isVirtualDevice(d) && d.id !== virtual && /^freeseries /i.test(d.name)).map((d) => d.name.replace(/ \(.*\)$/, ""));
   const chosen = new Set(p.outputs.map((o) => o.id));
   const nameOf = (o: SavedOutput) => p.devices.find((d) => d.id === o.id)?.name ?? o.name;
   const online = (o: SavedOutput) => (!p.list.known || p.devices.some((d) => d.id === o.id)) && !(p.headsetAway && nameOf(o).includes(p.headsetAway));
@@ -969,11 +978,37 @@ export function Devices(p: {
                 </>
               )}
             </li>
+            {p.extras.map(({ key, label, device }) => (
+              <li key={key} className="row">
+                <span className="row-title">{device.replace(/ \(.*\)$/, "")}</span>
+                {p.removing === key ? (
+                  <span className="row-detail" role="status">Waiting for Windows…</span>
+                ) : asking === key ? (
+                  <>
+                    <span className="row-detail">Its apps go back to Game</span>
+                    <button className="link link-danger" autoFocus disabled={p.busy} onClick={() => (setAsking(null), p.onRemoveChannel(key))}>
+                      Remove {label}
+                    </button>
+                    <button className="link" onClick={() => setAsking(null)}>
+                      Keep it
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="row-detail">Channel in the Mixer</span>
+                    <button className="link link-danger" disabled={p.busy} onClick={() => setAsking(key)} aria-label={`Remove the ${label} channel`}>
+                      Remove
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
           </ul>
+          {p.removeError && <p className="notice hint-below" role="alert">{p.removeError}</p>}
           <p className="hint hint-below">
             Everything plays into this device and FreeSeries passes it on to what you listen on. Atmos, DTS and Windows Sonic are switched on in the Mixer, per channel.
             Stop, or Quit in the tray, gives Windows back the output it had before, as loud as you had it here.
-            {extras.length > 0 && ` ${extras.join(" and ")} ${extras.length === 1 ? "is a channel" : "are channels"} for the Mixer, not a default to pick.`}
+            {p.extras.length > 0 && " Windows asks for permission before a channel is removed. Add it again in the Mixer, and its sound and apps come back."}
           </p>
         </>
       ) : (
@@ -998,7 +1033,19 @@ export function Devices(p: {
         </>
       )}
 
-      <h2>You listen on</h2>
+      {/* Start stands above the list, or it would move down with every output added. */}
+      <div className="list-head">
+        <h2>You listen on</h2>
+        {p.running ? (
+          <button className="button" onClick={() => p.onRunning(false)}>
+            Stop
+          </button>
+        ) : (
+          <button className="button button-primary" disabled={!virtual || p.outputs.length === 0} onClick={() => p.onRunning(true)}>
+            Start
+          </button>
+        )}
+      </div>
       {p.outputs.length > 0 && (
         <DeviceOrder
           items={p.outputs}
@@ -1041,15 +1088,6 @@ export function Devices(p: {
             : `Only ${nameOf(p.outputs.find((o) => o.id === first)!)} plays. It never switches by itself.`}
       </p>
       <div className="actions actions-tight">
-        {p.running ? (
-          <button className="button" onClick={() => p.onRunning(false)}>
-            Stop
-          </button>
-        ) : (
-          <button className="button button-primary" disabled={!virtual || p.outputs.length === 0} onClick={() => p.onRunning(true)}>
-            Start
-          </button>
-        )}
         <button className="button button-quiet" onClick={p.onRefresh}>
           Refresh devices
         </button>
@@ -1104,7 +1142,7 @@ export function Devices(p: {
           {available.map((d) => (
             <li key={d.id} className="row">
               <span className="row-title">{d.name}</span>
-              <button className="link" onClick={(e) => (focusNext(e.currentTarget.closest("ul"), ".page .button-primary"), p.onOutputs([...p.outputs, { id: d.id, name: d.name }]))} aria-label={`Add ${d.name}`}>
+              <button className="link" onClick={(e) => (focusNext(e.currentTarget.closest("ul"), ".page .button-primary", e.detail > 0), p.onOutputs([...p.outputs, { id: d.id, name: d.name }]))} aria-label={`Add ${d.name}`}>
                 Add
               </button>
             </li>
@@ -1963,6 +2001,9 @@ export function Mixer(p: {
           ? { text: p.spatialProblem, close: p.onSpatialSeen, spatial: true }
           : null;
   const other = p.channels.find((c) => c.key === p.balanceWith);
+  const pulled = (key: string) => balancePull(key, other?.key, p.balance);
+  /** Apps have been spread over the channels, so how to do that needs no more saying. */
+  const spread = names.some((name) => stripOf(name) !== main);
   // A column keeps its place whether its channel exists yet or not. The output comes last.
   const slot = (key: string) => ({ main: 0, media: 1, chat: 2 })[key] ?? 3;
   const missing = !SYSTEM.ownDevice ? [] : EXTRA_CHANNELS.filter(({ key }) => !p.channels.some((c) => c.key === key)); // without devices to install all three are there
@@ -2079,10 +2120,18 @@ export function Mixer(p: {
                   aria-label={`${label} volume`}
                   title="Double-click for full volume"
                 />
+                <span className="fader-scale" aria-hidden="true">
+                  {[0, -6, -12, -24, -Infinity].map((db) => (
+                    <span key={db} style={{ "--at": 1 - 10 ** (db / 40) } as React.CSSProperties}>{db === 0 ? "0" : `−${db === -Infinity ? "∞" : -db}`}</span>
+                  ))}
+                </span>
               </div>
 
               <div className="strip-foot">
-                <output>{c.muted ? "Muted" : faderDb(c.volume)}</output>
+                <output>
+                  {c.muted ? "Muted" : faderDb(c.volume)}
+                  <small>{pulled(key) < 0 && !c.muted && `Balance ${faderDb(1 + pulled(key)).replace(" dB", "")}`}</small>
+                </output>
                 <button className="mute" aria-pressed={c.muted} onClick={() => p.onChannel(key, { ...c, muted: !c.muted })} aria-label={`Mute ${label}`}>
                   Mute
                 </button>
@@ -2167,7 +2216,7 @@ export function Mixer(p: {
             {astray} plays into {strayOf(astray)!.label}. Set the output to Default in the app's own settings, then it follows the Mixer.
           </p>
         ) : (
-          <p className="hint">Drag an app onto another channel, or move it with the arrow keys, to give it that volume and EQ.</p>
+          <p className="hint">{spread ? `${other.label} too quiet? Slide towards ${other.label}: it turns Game down.` : "Drag an app onto another channel, or move it with the arrow keys, to give it that volume and EQ."}</p>
         )}
         </div>
       )}

@@ -210,6 +210,12 @@ fn add_channel_device(setup: State<Box<dyn Setup>>, channel: String) -> Result<V
     setup.add_channel_device(&channel)
 }
 
+/// Takes the virtual device behind "media" or "chat" off the PC again. Shows a UAC prompt.
+#[tauri::command(async)]
+fn remove_channel_device(setup: State<Box<dyn Setup>>, channel: String) -> Result<Vec<String>, String> {
+    setup.remove_channel_device(&channel)
+}
+
 /// The apps that are playing, or ready to play, audio.
 #[tauri::command(async)]
 fn audio_apps(routing: State<Box<dyn AppRouting>>) -> Result<Vec<AudioApp>, String> {
@@ -916,6 +922,7 @@ pub fn run() {
             install_cable,
             name_device,
             add_channel_device,
+            remove_channel_device,
             audio_apps,
             app_icon,
             levels,

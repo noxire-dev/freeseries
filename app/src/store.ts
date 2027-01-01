@@ -465,7 +465,11 @@ export function migrateMic(raw: Record<string, any>): Partial<SavedMic> {
 export function readSettings(stored: Record<string, any>): Saved {
   const raw = migrate(stored);
   const mic = { ...EMPTY.mic, ...migrateMic(raw.mic ?? {}) };
-  return { ...EMPTY, ...raw, ...(raw.shortcuts && { shortcuts: withMic(raw.shortcuts) }), mic, channels: nameCustomFlat(raw.channels ?? {}), library: ownNames(raw.library ?? []) };
+  let all: Saved = { ...EMPTY, ...raw, ...(raw.shortcuts && { shortcuts: withMic(raw.shortcuts) }), mic, channels: nameCustomFlat(raw.channels ?? {}) };
+  // A new built-in preset can take the name of one of theirs: theirs gets a free one, and what loads it follows.
+  const own = ownNames(all.library);
+  all.library.forEach((n, i) => own[i].name !== n.name && (all = { ...all, ...renamePreset(all, n.name, own[i].name) }));
+  return { ...all, library: own };
 }
 
 export function localSettings(key = "freeseries", storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = localStorage): SettingsStore {

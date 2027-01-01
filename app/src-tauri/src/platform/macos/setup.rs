@@ -35,4 +35,8 @@ impl Setup for Permission {
     fn add_channel_device(&self, _: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
+
+    fn remove_channel_device(&self, _: &str) -> Result<Vec<String>, String> {
+        Err("On a Mac the channels are always there.".into())
+    }
 }

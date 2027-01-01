@@ -20,6 +20,7 @@ Preconditions: fresh profile.
 - `journeys setup`: the whole first start in the mock. The real one, driver included, runs in CI (`tools/fresh-pc`).
 - `journeys start`: clicks `Add` twice, then `Start`. Expect `button.status::Playing on`, the Mixer's Output strip, and the same status after `go /`.
 
+- `journeys start-still`: Start keeps its place while outputs are added, and no remove button lands under the pointer.
 - `journeys setup-leave`: the page is left while the driver installs, and right after Start; Windows still ends up on FreeSeries.
 - `journeys start-plays-on`: reloading while audio runs never tells the engine to stop, and Stop still does.
 - `journeys stuck-only none-on`: the only output won't open, and none is on: the rail, Devices, no error codes, nothing moves.

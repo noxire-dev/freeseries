@@ -7,6 +7,7 @@
 #   -RenameOnly  skip the install, only (re)name the endpoint
 #   -AddInstance install one more instance of the device even though one exists
 #   -Channel     which channel that instance is for: its name is handed out before the others
+#   -RemoveInstance  take the device of -Channel away again, and nothing else. The driver stays for the others
 #   -Cable       install VB-CABLE too. That failing doesn't fail the rest: a line "cable problem: ..." says why
 #   -CableOnly   nothing but VB-CABLE, and then it does count
 #   -Known       "name=endpoint id;..." from when the names were right: an endpoint that lost its name gets that one back,
@@ -21,6 +22,7 @@ param(
     [switch]$DryRun,
     [switch]$RenameOnly,
     [switch]$AddInstance,
+    [switch]$RemoveInstance,
     [switch]$Cable,
     [switch]$CableOnly,
     [ValidateSet("Media", "Chat")][string]$Channel = "Media",
@@ -335,6 +337,28 @@ public static class Endpoint {
   }
 }
 '@
+
+    if ($RemoveInstance) {
+        $name = "FreeSeries $Channel"
+        $end = [Endpoint]::List('FxSound') | Where-Object { $_ -like "$name=*" } | Select-Object -First 1
+        if (-not $end) { Say "${name}: not there"; Finish 'OK' }
+        $parent = (Get-PnpDeviceProperty -InstanceId "SWD\MMDEVAPI\$($end.Substring($end.LastIndexOf('=') + 1))" -KeyName DEVPKEY_Device_Parent).Data
+        # Only ever a device of this driver.
+        if (-not (Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\FXVAD' -and $_.InstanceId -eq $parent })) { Finish "FAILED: The $Channel channel's device wasn't found, so nothing was removed." }
+        if ($DryRun) { Say "would remove $parent ($name)"; Finish 'OK' }
+        # Windows remembers the name for the next device that gets this one's place, and that may be another channel.
+        Say "endpoint: $([Endpoint]::Name(0, 'FxSound', $name, 'Removed channel', $true))"
+        $said = pnputil.exe /remove-device $parent
+        $code = $LASTEXITCODE
+        Say "pnputil /remove-device $parent -> $code"
+        if ($code -eq 3010) { Say "gone after a restart"; Finish 'OK' }
+        if ($code -ne 0) {
+            $said | ForEach-Object { Say "  $_" }
+            Say "endpoint: $([Endpoint]::Name(0, 'FxSound', 'Removed channel', $name, $true))"
+            Finish "FAILED: Windows wouldn't remove the $Channel channel's device. Restart the PC, then try again."
+        }
+        Finish 'OK'
+    }
 
     # Someone who uses FxSound itself has the same driver. Its endpoint stays FxSound's: we add one of our own beside it.
     $foreign = @()

@@ -1,6 +1,6 @@
 // Runnable check that the drawn curve matches the engine's filters: `npm run check`.
 import { bandGainDb, combine, formatPreset, levelMatch, loudnessDb, peakDb, pointDb, totalGainDb, parseValue } from "./eqmath.ts";
-import { EMPTY, FLAT, offered, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, renamePreset, renewPreset, reservedName } from "./store.ts";
+import { EMPTY, FLAT, offered, localSettings, changeOutputs, dropRules, editedName, followApps, followOutput, followSpatial, openNow, pushUndo, freeName, keepUnsaved, migrate, nameCustomFlat, ownNames, readSettings, renamePreset, renewPreset, reservedName } from "./store.ts";
 import { BUILTIN, MIC_PRESETS } from "./builtin.ts";
 import { batteryLow } from "./devices.ts";
 import { spaced, watch } from "./pace.ts";
@@ -85,6 +85,13 @@ if (keepUnsaved([], byAgent, "unsaved")[0]?.name !== "Agent (unsaved)" || keepUn
 // A preset of one's own can't share a name with a built-in one: every lookup by name would find the built-in.
 if (!reservedName("Footsteps") || !reservedName("flat") || !reservedName("Mine (edited)") || reservedName("Mine")) throw new Error("reservedName");
 if (freeName([{ name: "Arctis", preset: band }], "Arctis") !== "Arctis 2" || freeName([], "Footsteps") !== "Footsteps 2" || freeName([], "Arctis") !== "Arctis") throw new Error("freeName");
+{
+  // 0.8.0 brought built-in presets under names people may have used: theirs keeps its curve, and what loads it follows.
+  const was = { library: [{ name: "Battle royale", preset: band }], appPresets: { Apex: "Battle royale", CS2: "Footsteps" }, channels: { main: { volume: 1, muted: false, presetName: "Battle royale (edited)", preset: band } } };
+  const now = readSettings(was);
+  if (now.library[0].name !== "Battle royale 2" || now.appPresets.Apex !== "Battle royale 2" || now.appPresets.CS2 !== "Footsteps" || now.channels.main.presetName !== "Battle royale 2 (edited)") throw new Error(`a preset of one's own under a new built-in name: ${JSON.stringify(now)}`);
+}
+for (const n of BUILTIN) if (peakDb(n.preset) > 0) throw new Error(`${n.name} goes over full scale`);
 if (ownNames([{ name: "Footsteps", preset: band }, { name: "Mine", preset: band }]).map((n) => n.name).join() !== "Footsteps 2,Mine") throw new Error("a stored preset hidden behind a built-in gets a name of its own");
 
 // Presets that follow the output: a rule loads its preset, an unsaved edit is kept as a preset first,
@@ -586,7 +593,7 @@ console.log("pace ok");
 
 // Hidden built-in presets are out of the tray and the shortcuts, but never the one that is playing.
 const names = (hide: boolean, inUse: string) => offered([{ name: "Mine", preset: FLAT }], hide, inUse).map((n) => n.name).join();
-if (names(true, "Mine") !== "Flat,Mine" || names(true, "Footsteps (edited)") !== "Flat,Footsteps,Mine" || !names(false, "Mine").startsWith("Flat,Footsteps,Bass boost")) throw new Error(`offered: ${names(true, "Footsteps (edited)")}`);
+if (names(true, "Mine") !== "Flat,Mine" || names(true, "Footsteps (edited)") !== "Flat,Footsteps,Mine" || !names(false, "Mine").startsWith("Flat,Footsteps,Tactical shooter")) throw new Error(`offered: ${names(true, "Footsteps (edited)")}`);
 console.log("settings ok");
 
 // Shortcuts are taken from every app, so nothing that types, copies or closes a window gets through.

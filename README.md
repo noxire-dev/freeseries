@@ -61,7 +61,7 @@ Outputs in your order of preference: the top one that is online plays.
 <details>
 <summary><b>Mixer and channels</b></summary>
 
-- Game is there from the start. Media and Chat are each one more device you add when something should have its own fader.
+- Game is there from the start. Media and Chat are each one more device you add when something should have its own fader, and can remove again in Devices.
 - The volume keys, the taskbar slider and mute move everything FreeSeries plays, because they act on the FreeSeries device, the Windows default. A channel's own slider in the Windows mixer moves that channel alone.
 - The balance slider, and the ChatMix dial on a supported headset, set Game against Media or Chat, whichever you choose. The Output column meters the mix that reaches your headphones.
 - Noise removal on Chat is RNNoise on the other people's voices, with a strength slider. It adds 10 to 20 ms to that channel while it is on.
@@ -74,9 +74,11 @@ Outputs in your order of preference: the top one that is online plays.
 
 - Peak, shelf and high-pass bands, preamp, and a peak limiter that also works with the EQ off. One switch bypasses the EQ on every channel.
 - "Loud" plays boosted presets at full level instead of turned down by their preamp.
-- Import and export are Equalizer APO text. A filter FreeSeries has no band for is named instead of dropped in silence.
+- Import and export are Equalizer APO text, as a file or pasted. A filter FreeSeries has no band for is named instead of dropped in silence.
 - **From Sonar:** "Import or copy" under the EQ lists the presets you made in SteelSeries Sonar and the built-in ones you changed, read from its file on your PC. Tick the ones you want. What Sonar did besides EQ (its surround, Smart Volume) stays there, and the list says so. Mic presets aren't taken over.
-- The Mixer's preset menu only picks a preset. On the channel's page it also saves, renames, deletes and hides the built-in ones, and three buttons under the EQ do the rest: auto-load, compare blind, import or copy.
+- The Mixer's preset menu only picks a preset. On the channel's page it also saves, renames, deletes and hides the built-in ones, and the buttons under the EQ do the rest: auto-load, compare blind, import or copy.
+- **Signal path** under the EQ lists every step between the app and your ears, in order, and which ones "EQ off" skips.
+- The built-in presets include three by kind of game: tactical shooters, battle royales and single player. They are starting points, not tuned in each game.
 - A curve you tuned and never saved is kept under a name of its own when something loads over it.
 - A preset tied to an app loads when the app opens, and the channel goes back to the sound it had when the app closes. The spatial sound can go with it.
 - An output can load a preset of its own into a channel whenever it starts playing, and the channel gets its own sound back on the next one ("Auto-load" under the EQ).
@@ -149,7 +151,7 @@ These are medians of the engine alone. From one start to the next it lands up to
 
 Leave spatial sound off on your real headphones and on for the FreeSeries device. If you use FxSound, quit it while FreeSeries runs: both want to be the Windows output. Its own device is left alone. If Equalizer APO is active on the headphones FreeSeries plays to, turn it off there, or you hear two EQs.
 
-FreeSeries reads a running game's name to find its sound and puts nothing inside the game. No anti-cheat maker has approved it.
+**Games with anti-cheat.** FreeSeries stays outside your games. It works on the sound after Windows has it, and asks Windows only for a program's name and icon. It loads nothing into a game and doesn't read its memory. We haven't had it certified by an anti-cheat maker.
 
 **Updates.** FreeSeries asks GitHub once a day whether there is a new version and says so in Settings and in the tray menu. Nothing installs until you click Update; your settings stay. Running a newer installer over the old version does the same. The daily look can be switched off. The only other time it goes online is for a headphone correction you search for.
 

@@ -234,6 +234,7 @@ export default function App(p: {
   // Setup and the installer run on when someone leaves their page, so what they are doing is kept here.
   /** What is being installed: the device itself, or a channel's. */
   const [adding, setAdding] = useState<"device" | "cable" | ExtraChannel | null>(null);
+  const [removing, setRemoving] = useState<ExtraChannel | null>(null);
   const [setupError, setSetupError] = useState<{ what: "device" | "cable" | ExtraChannel; text: string } | null>(null);
   /** `withCable`: the virtual microphone too, for the device itself. */
   const add = (what: "device" | "cable" | ExtraChannel, withCable = false) => {
@@ -248,6 +249,22 @@ export default function App(p: {
         readMics();
       }, (e) => setSetupError({ what, text: String(e) }))
       .finally(() => setAdding(null));
+  };
+  /** Takes a channel's device off the PC. What was set up on it stays saved, so adding it again brings that back. */
+  const removeChannel = (key: ExtraChannel) => {
+    if (adding || removing) return;
+    const device = channels.find((c) => c.key === key)?.device.id;
+    setRemoving(key);
+    setSetupError(null);
+    p.setup.removeChannelDevice(key)
+      .then(async () => {
+        setChannelDevices(({ [key]: _, ...rest }) => rest);
+        while (!(await readOutputs())) await new Promise((wait) => setTimeout(wait, 1000));
+        // Its open apps are still pinned to it: back to the default, which is Game.
+        for (const app of await p.apps.list().catch(() => [])) if (device && app.device === device) await p.apps.assign(app.pid, null).catch(() => {});
+      })
+      .catch((e) => setSetupError({ what: key, text: String(e) }))
+      .finally(() => setRemoving(null));
   };
   /** Id of the output Windows plays to, as the last page that asked heard it. */
   const [windowsDefault, setWindowsDefault] = useState<string | null>();
@@ -1060,9 +1077,19 @@ export default function App(p: {
         {...shelf(key)}
         label={channel.label}
         sound={(mixer[key] ?? DEFAULT_CHANNEL).preset}
+        path={{
+          spatial: SYSTEM.spatial ? (spatialOf(key)?.format ?? OFF) : null,
+          noise: key === "chat" ? (mixer.chat?.noiseRemoval ?? 0) : null,
+          evenOut: mixer[key]?.evenOut ?? 0,
+          gain: gainOf(key),
+          correction: editing?.correction ?? null,
+          output: editing ? nameOf(editing.id) : null,
+          bypass,
+          loud,
+        }}
         onImport={async (name, text) => {
           const { preset, skipped } = await engine.parsePreset(text);
-          if (!preset.bands.length && !preset.preampDb) throw new Error(skipped.length ? `FreeSeries has none of the filters in that file (${[...new Set(skipped)].join(", ")}).` : "There is no EQ in that file.");
+          if (!preset.bands.length && !preset.preampDb) throw new Error(skipped.length ? `FreeSeries has none of the filters in that text (${[...new Set(skipped)].join(", ")}).` : "There is no EQ in that text.");
           const named = { name: freeName(now.current.settings.library, name), preset };
           loadPreset(key, named);
           setLibrary((old) => [...old, named]); // a file someone went to get is theirs to keep
@@ -1473,6 +1500,11 @@ export default function App(p: {
         )}
         {view === "devices" && (
           <Devices
+            extras={channels.slice(1).flatMap((c) => (c.key === "media" || c.key === "chat" ? [{ key: c.key as ExtraChannel, label: c.label, device: c.device.name }] : []))}
+            removing={removing}
+            busy={adding !== null || removing !== null}
+            onRemoveChannel={removeChannel}
+            removeError={setupError && (setupError.what === "media" || setupError.what === "chat") ? setupError.text : null}
             devices={devices}
             detected={findVirtualDevice(devices, channelDevices)}
             source={source}

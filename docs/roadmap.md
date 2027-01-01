@@ -587,3 +587,15 @@ Five simulated people used the preview: [docs/qa/2026-12-31-panel.md](qa/2026-12
 Ctrl+Shift+F8 is the same switch as "Mic on" in the tray, not a second kind of mute: off closes the microphone and the cable carries silence. Pressed in a game nothing shows which way it went, so `cue.ts` plays two notes on the Windows default output, falling at once for off, rising when the engine says the mic runs. A mic that fails to open makes no sound. While a mic is opening the page asks five times a second instead of once. Settings from before get the keys, unless another shortcut has them.
 
 **Not proven:** the keys and the notes in the real app (the journeys press them in the preview and read the notes), how loud the notes are in a game, and how long a real microphone takes to open again.
+
+## The rest of the panel's findings (2027-01-01)
+
+The nine that were left in [docs/qa/2026-12-31-panel.md](qa/2026-12-31-panel.md).
+
+**Taking a channel away** is `setup.ps1 -RemoveInstance -Channel Media`. It goes from our endpoint to its parent device and removes that one, if it is the FxSound driver's; the driver stays. The endpoint loses its name first, because Windows can give the next device the same place and remembers the name: Chat, added after Media went, could come back as Media. The fresh-PC job does exactly that in the real app. The channel's settings and its apps' assignments stay saved.
+
+**Presets by kind of game**, not by game. A search found no measured spectrum of any game's footsteps, only guides that put them anywhere from 100 Hz to 4 kHz, so a curve "for CS2" would be a made-up claim. These three follow what covers what in such a mix: a lot of rumble in a battle royale, little in a tactical shooter.
+
+**Signal path** repeats the order in `src/strip.rs`. Change one, change the other.
+
+**Not proven:** the three presets by ear in any game, and removing a channel on a PC people use.

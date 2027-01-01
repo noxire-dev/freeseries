@@ -55,7 +55,7 @@ fn channel_name(channel: &str) -> Result<&'static str, String> {
     match channel {
         "media" => Ok("Media"),
         "chat" => Ok("Chat"),
-        other => Err(format!("There is no {other} channel to add.")),
+        other => Err(format!("There is no {other} channel.")),
     }
 }
 
@@ -90,7 +90,7 @@ impl ScriptSetup {
         }
         let status = powershell.status().map_err(|e| format!("Couldn't start PowerShell: {e}"))?;
         if status.code() == Some(1223) {
-            return Err("Setup needs administrator rights to install the audio device. Nothing was changed.".into());
+            return Err("Setup needs administrator rights to change the audio devices. Nothing was changed.".into());
         }
 
         // The script reports through the file: the elevated run is a different process tree.
@@ -134,6 +134,11 @@ impl Setup for ScriptSetup {
     fn add_channel_device(&self, channel: &str) -> Result<Vec<String>, String> {
         let channel = channel_name(channel)?;
         super::default::keeping_the_default(|| self.run(true, &["-AddInstance", "-Channel", channel]))
+    }
+
+    fn remove_channel_device(&self, channel: &str) -> Result<Vec<String>, String> {
+        let channel = channel_name(channel)?;
+        super::default::keeping_the_default(|| self.run(true, &["-RemoveInstance", "-Channel", channel]))
     }
 }
 
@@ -218,7 +223,10 @@ function Start-Process {
     if ('@CABLE@' -eq '') { [Endpoint]::Cable = $true }
     return [pscustomobject]@{} | Add-Member -PassThru ScriptMethod WaitForExit { $true }
 }
-function Get-PnpDevice { if ($script:cableThere) { [pscustomobject]@{ HardwareID = @('VBAudioVACWDM'); InstanceId = 'ROOT\MEDIA\0009'; Status = 'OK'; Problem = 'CM_PROB_NONE' } }; if ('@PNP@') { [pscustomobject]@{ HardwareID = @('Root\FXVAD'); InstanceId = 'ROOT\MEDIA\0001'; Status = $(if ('@PNP@' -eq 'CM_PROB_NONE') { 'OK' } else { 'Error' }); Problem = '@PNP@' } } }
+function pnputil.exe { Add-Content -LiteralPath "$env:FAKE_PC\cable.txt" "$args"; $global:LASTEXITCODE = [int]'0@PNPUTIL@' }
+function Get-PnpDeviceProperty { param($InstanceId, $KeyName) [pscustomobject]@{ Data = "ROOT\MEDIA\of $InstanceId" } }
+function Get-PnpDevice { if ('@PNPUTIL@') { foreach ($id in 'main', 'chat') { [pscustomobject]@{ HardwareID = @('Root\FXVAD'); InstanceId = "ROOT\MEDIA\of SWD\MMDEVAPI\$id"; Status = 'OK'; Problem = 'CM_PROB_NONE' } }; return }
+    if ($script:cableThere) { [pscustomobject]@{ HardwareID = @('VBAudioVACWDM'); InstanceId = 'ROOT\MEDIA\0009'; Status = 'OK'; Problem = 'CM_PROB_NONE' } }; if ('@PNP@') { [pscustomobject]@{ HardwareID = @('Root\FXVAD'); InstanceId = 'ROOT\MEDIA\0001'; Status = $(if ('@PNP@' -eq 'CM_PROB_NONE') { 'OK' } else { 'Error' }); Problem = '@PNP@' } } }
 class RootDev {
     static [bool] Install([string]$inf, [string]$id) {
         Add-Content -LiteralPath "$env:FAKE_PC\installs.txt" 'one'
@@ -248,7 +256,7 @@ class Endpoint {
         Set-Content -LiteralPath "$env:FAKE_PC\after.txt" ([Endpoint]::All -join ';') -NoNewline
         return $done
     }
-    static [string] Name([int]$flow, [string]$driver, [string]$from, [string]$to, [bool]$apply) { return '' }
+    static [string] Name([int]$flow, [string]$driver, [string]$from, [string]$to, [bool]$apply) { if ('@PNPUTIL@') { Add-Content -LiteralPath "$env:FAKE_PC\cable.txt" "$from -> $to" }; return '' }
     static [string] Hide([int]$flow, [string]$driver, [string]$name, [bool]$apply) { return '' }
 }
 "#;
@@ -257,7 +265,8 @@ class Endpoint {
         let (_, after) = rest.split_once("\n'@\n").unwrap();
         let start = "$ErrorActionPreference = 'Stop'\n";
         assert!(before.contains(start));
-        let fakes = FAKES.replace("@PNP@", pnp).replace("@ARRIVES@", arrives).replace("@DEVICES@", devices).replace("@CABLE@", cable);
+        // "pnputil <code>": a PC whose devices can be taken away, which ends with that code.
+        let fakes = FAKES.replace("@PNPUTIL@", pnp.strip_prefix("pnputil ").unwrap_or("")).replace("@PNP@", pnp).replace("@ARRIVES@", arrives).replace("@DEVICES@", devices).replace("@CABLE@", cable);
         let text = format!("{before}\n{after}").replacen(start, &format!("{start}{fakes}"), 1);
 
         // The signature check is the real one, on the real files, in a folder PowerShell would read as a pattern.
@@ -349,6 +358,27 @@ class Endpoint {
         assert!(outcome.unwrap_err().contains("after a restart"));
         assert_eq!(installs, 0);
         assert!(setup_with_cable("alone-ok", "", "", "", "", &["-CableOnly"]).0.is_ok());
+    }
+
+    #[test]
+    fn taking_a_channel_away_takes_only_that_one() {
+        let remove = |pc: &str, code: u32, channel: &str| {
+            let (outcome, installs, _, steps) = setup_with_cable(pc, "FreeSeries=main;FreeSeries Chat=chat", "", &format!("pnputil {code}"), "", &["-RemoveInstance", "-Channel", channel]);
+            assert_eq!(installs, 0);
+            (outcome, steps.replace("\r\n", "\n"))
+        };
+        // Its name goes first: Windows gives the next device this one's place, name and all, and that may be another channel.
+        let (outcome, steps) = remove("take-chat", 0, "Chat");
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(steps, "FreeSeries Chat -> Removed channel\n/remove-device ROOT\\MEDIA\\of SWD\\MMDEVAPI\\chat");
+        // Windows refuses: it is still the Chat channel.
+        let (outcome, steps) = remove("keep-chat", 5, "Chat");
+        assert!(outcome.unwrap_err().contains("wouldn't remove"));
+        assert!(steps.ends_with("Removed channel -> FreeSeries Chat"), "{steps}");
+        // One that isn't there takes nothing else along.
+        let (outcome, steps) = remove("no-media", 0, "Media");
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(steps, "");
     }
 
     #[test]

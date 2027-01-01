@@ -89,6 +89,8 @@ export interface SetupApi {
   nameDevice(known: Record<string, string>): Promise<string[]>;
   /** Installs the virtual device for that channel. Windows asks for permission. */
   addChannelDevice(channel: ExtraChannel): Promise<string[]>;
+  /** Takes that device off the PC again. Windows asks for permission. */
+  removeChannelDevice(channel: ExtraChannel): Promise<string[]>;
   /** Windows plays into the FreeSeries device from now on. */
   makeDefault(): Promise<void>;
   openSoundSettings(): Promise<void>;
@@ -334,6 +336,7 @@ export async function tauriSetup(): Promise<SetupApi> {
     installCable: () => invoke("install_cable"),
     nameDevice: (known) => invoke("name_device", { known }),
     addChannelDevice: (channel) => invoke("add_channel_device", { channel }),
+    removeChannelDevice: (channel) => invoke("remove_channel_device", { channel }),
     makeDefault: () => invoke("make_default"),
     openSoundSettings: () => invoke("open_sound_settings"),
     defaultOutput: () => invoke("default_output"),
@@ -514,6 +517,11 @@ export const mockSetup = (): SetupApi => ({
     await install();
     preview[channel] = true;
     return ["driver installed", `endpoint: 'Speakers' -> 'FreeSeries ${channel === "chat" ? "Chat" : "Media"}'`];
+  },
+  removeChannelDevice: async (channel) => {
+    await install();
+    preview[channel] = false;
+    return [`FreeSeries ${channel === "chat" ? "Chat" : "Media"}: removed`];
   },
   makeDefault: async () => void (preview.isDefault = true),
   openSoundSettings: async () => void wait(2500).then(() => (preview.isDefault = true)), // "the user" picks it

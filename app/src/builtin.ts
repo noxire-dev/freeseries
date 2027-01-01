@@ -18,6 +18,13 @@ const hs = (fc: number, gainDb: number): Band => ({ kind: "highShelf", fc, gainD
 const STARTERS: NamedPreset[] = [
   // Less rumble to mask them, more of the 2-5 kHz range where footsteps and reloads live.
   { name: "Footsteps", about: "less rumble, clearer steps", preset: { preampDb: -4.7, bands: [ls(110, -4), pk(250, -2, 1), pk(2500, 4, 1.2), pk(4500, 3, 1.5), hs(9000, 1.5)] } },
+  // By kind of game: the mix differs more between kinds than between two games of one kind. Worked out on paper, not in each game.
+  // Quiet maps and single shots: less help than Footsteps, and nothing extra on top where shots get sharp.
+  { name: "Tactical shooter", about: "CS2, Valorant, Siege", preset: { preampDb: -3.7, bands: [ls(90, -3), pk(220, -1.5, 1), pk(1800, 2, 1), pk(3600, 3, 1.2), hs(9000, -1)] } },
+  // Engines, storms and explosions over everything: the low end goes furthest down, the body of a step stays.
+  { name: "Battle royale", about: "Apex, Warzone, Fortnite", preset: { preampDb: -3.4, bands: [ls(130, -6), pk(600, 1.5, 0.9), pk(2200, 3, 1), pk(5000, 2, 1.4), hs(10000, -1)] } },
+  // Nobody to listen for: weight, clear dialogue, some air.
+  { name: "Single player", about: "fuller, clear dialogue", preset: { preampDb: -3.5, bands: [ls(75, 3.5), pk(300, -1.5, 1), pk(2800, 1.5, 1), hs(9000, 2)] } },
   { name: "Bass boost", about: "more low end", preset: { preampDb: -6, bands: [ls(90, 6), pk(250, -1.5, 1)] } },
   // Thins out the boxy low mids and lifts consonants, for calls, streams and dialogue.
   { name: "Voice clarity", about: "clearer speech", preset: { preampDb: -3.5, bands: [ls(120, -3), pk(300, -2, 1), pk(3000, 3.5, 1), hs(8000, 1)] } },

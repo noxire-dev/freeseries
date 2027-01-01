@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0
+
+- **Presets by kind of game**: Tactical shooter (CS2, Valorant, Siege), Battle royale (Apex, Warzone, Fortnite) and Single player. They are starting points worked out on paper, not tuned in each game: tell us what you changed. A preset of yours with one of these names gets a 2 behind it.
+- **Signal path**, a button under the EQ: every step your sound goes through, in order, and which of them "EQ off" skips.
+- **Remove a Media or Chat channel** in Devices. Its apps go back to Game. Add it again and its sound and apps come back.
+- The fader in the Mixer has its own numbers, and under a channel's volume it says what the balance takes off.
+- The Mixer says how to get your friends louder than the game.
+- Paste a preset as text, under "Import or copy".
+- Start in Devices stays where it is while you add outputs.
+- The warning about a curve that is too loud says when it counts your headphone correction. Auto-load says that it lists the apps that are open.
+
 ## 0.7.0
 
 - **A shortcut for your mic**: Ctrl+Shift+F8 switches it on and off, inside games too. Two falling notes say it is off, two rising ones that you can be heard. The people in your call don't hear them. Other keys are in Settings.

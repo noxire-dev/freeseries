@@ -1,5 +1,5 @@
 // Clicks through the real app over its WebView's debugging port. Called by run.ps1.
-//   node drive.mjs setup <out> | cable <out> | update <out> <version> | upgraded <out> <version>
+//   node drive.mjs setup <out> | cable <out> | update <out> <version> | upgraded <out> <version> | channels <out>
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -95,6 +95,27 @@ try {
     await click("Mic");
     await see("You talk into");
     await shot("8-microphone");
+  } else if (part === "channels") {
+    // Chat comes after Media went: Windows gives it Media's old place, and it still has to end up as Chat.
+    await click("Mixer");
+    await click("Add Media channel");
+    await see("FreeSeries Media", 90);
+    await click("Devices");
+    await see("Channel in the Mixer");
+    await click("Remove");
+    await shot("7-remove-channel");
+    await click("Remove Media");
+    await see("Waiting for Windows");
+    for (let i = 0; (await text()).includes("FreeSeries Media"); i++) {
+      if (i > 180) throw new Error(`Media is still there. The page says:\n${await text()}`);
+      await sleep(500);
+    }
+    await click("Mixer");
+    await click("Add Chat channel");
+    await see("FreeSeries Chat", 90);
+    await see("Add Media channel");
+    await see("Playing on", 30);
+    await shot("7-chat-after-media");
   } else if (part === "upgraded") {
     await newVersion();
     await see("Playing on", 40);

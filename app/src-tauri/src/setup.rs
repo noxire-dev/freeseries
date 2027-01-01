@@ -13,4 +13,6 @@ pub trait Setup: Send + Sync {
     /// Installs one more instance of the driver (UAC prompt): the virtual device behind another channel.
     /// `channel`: "media" or "chat".
     fn add_channel_device(&self, channel: &str) -> Result<Vec<String>, String>;
+    /// Takes that device off the PC again (UAC prompt).
+    fn remove_channel_device(&self, channel: &str) -> Result<Vec<String>, String>;
 }

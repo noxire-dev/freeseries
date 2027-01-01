@@ -145,6 +145,12 @@ try {
     if ($LASTEXITCODE) { throw "installing over the old version failed" }
     Check "and Windows plays into it" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
 
+    # A channel can be taken away again while sound plays, and the next one is called what it should be.
+    node "$PSScriptRoot/drive.mjs" channels $Out
+    if ($LASTEXITCODE) { throw "adding and removing channels failed" }
+    Check "Chat is there and Media is gone" { $o = [Sound]::Outputs(); ($o -match '^FreeSeries Chat \(') -and -not ($o -match '^FreeSeries Media') }
+    Check "and Windows still plays into FreeSeries" { [Sound]::DefaultOutput() -like 'FreeSeries (*' }
+
     # Ended the hard way, the sound goes back by itself, as loud as it was heard; and so it does when the app is uninstalled while it plays.
     [Sound]::SetDb($speakers, -3); [Sound]::SetDb('FreeSeries (', -20)
     Get-CimInstance Win32_Process -Filter "Name='freeseries-app.exe'" | Where-Object CommandLine -notmatch 'watchdog' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }

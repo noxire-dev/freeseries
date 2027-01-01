@@ -1362,6 +1362,62 @@ select.cell {
   font-size: 12px;
 }
 
+.import-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.paste-form {
+  display: grid;
+  gap: 8px;
+}
+
+.paste-form textarea {
+  width: 100%;
+  height: auto;
+  padding: 8px 10px;
+  line-height: 1.5;
+  resize: none;
+}
+
+.path {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.path li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1px 16px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line-2);
+}
+
+.path li:first-child {
+  border-top: 0;
+}
+
+.path .row-detail {
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.path small {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.path .is-idle .row-title,
+.path .is-idle .row-detail {
+  color: var(--faint);
+}
+
 .compare-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
@@ -1821,6 +1877,18 @@ select.cell {
   align-items: center;
   gap: 8px;
   margin-top: 24px;
+}
+
+.list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 28px 0 10px;
+}
+
+.page .list-head h2 {
+  margin: 0;
 }
 
 .actions-tight + .notice {
@@ -2389,6 +2457,32 @@ select.cell {
   background: var(--well);
 }
 
+/* The fader's own numbers, each where the middle of the cap stands for it: the cap is 12 px high. */
+.fader-scale {
+  position: relative;
+  width: 26px;
+  margin-left: -16px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.fader-scale span {
+  position: absolute;
+  top: calc(6px + var(--at) * (100% - 12px));
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  transform: translateY(-50%);
+}
+
+.fader-scale span::before {
+  content: "";
+  width: 4px;
+  height: 1px;
+  background: var(--line-3);
+}
+
 /* A fader cap: a flat bar to line up against the scale. */
 .fader::-webkit-slider-thumb {
   appearance: none;
@@ -2401,7 +2495,7 @@ select.cell {
 }
 
 .strip-foot {
-  min-height: 45px;
+  min-height: 59px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2413,6 +2507,16 @@ select.cell {
 .strip-foot output {
   font-size: 22px;
   font-weight: 400;
+}
+
+/* What the balance takes off. Always has its line, so the number above it stays put. */
+.strip-foot output small {
+  display: block;
+  height: 14px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--dim);
+  white-space: nowrap;
 }
 
 .mute {
@@ -2688,7 +2792,7 @@ select.cell {
   }
 
   .strip-foot {
-    min-height: 54px; /* the Output's has no button in it, and lines up all the same */
+    min-height: 68px; /* the Output's has no button in it, and lines up all the same */
   }
 
   .app {
@@ -2873,7 +2977,8 @@ select.cell {
   }
 
   /* -12 and -36: a short meter has no room for every label. */
-  .meter-scale span:nth-child(even) {
+  .meter-scale span:nth-child(even),
+  .fader-scale span:nth-child(even) {
     display: none;
   }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Preset, SonarApi } from "./api";
-import { formatPreset } from "./eqmath";
+import { formatDb, formatPreset } from "./eqmath";
 import { SYSTEM } from "./platform/index";
 import { sonarPresets } from "./sonar";
 import { OFF, spatialLabel } from "./spatial";
@@ -305,6 +305,7 @@ export function PresetTools(p: Shelf & {
   /** The channel it belongs to. */
   label: string;
   sound: Preset;
+  path: Path;
   /** Resolves to the codes of the filters it had to leave out. */
   onImport(name: string, text: string): Promise<string[]>;
   sonar: SonarApi;
@@ -322,11 +323,11 @@ export function PresetTools(p: Shelf & {
   onAppRule(app: string, rule: { preset?: string | null; spatial?: string | null }): void;
   onCompare(a: NamedPreset, b: NamedPreset): void;
 }) {
-  const [open, setOpen] = useState<"rules" | "compare" | "import" | null>(null);
+  const [open, setOpen] = useState<"path" | "rules" | "compare" | "import" | null>(null);
   const { all, base, saved, edited, listed } = read(p);
   const count = p.apps.rules.length;
   const does = [count && `${count} ${count === 1 ? "app" : "apps"}`, p.device?.rule && "this output"].filter(Boolean).join(", ");
-  const tool = (which: "rules" | "compare" | "import", title: string, detail: string, body: (close: (refocus?: boolean) => void) => React.ReactNode) => (
+  const tool = (which: "path" | "rules" | "compare" | "import", title: string, detail: string, body: (close: (refocus?: boolean) => void) => React.ReactNode) => (
     <Floating
       from="above"
       open={open === which}
@@ -348,6 +349,7 @@ export function PresetTools(p: Shelf & {
   );
   return (
     <div className="eq-tools">
+      {tool("path", "Signal path", "", () => <SignalPath label={p.label} current={p.current} sound={p.sound} {...p.path} />)}
       {tool("rules", "Auto-load", does, () => <Rules {...p} base={base} saved={saved} listed={listed} />)}
       {tool("compare", "Compare blind", "", (close) => <Compare all={all} listed={listed} base={base} edited={edited} onCompare={(a, b) => (close(false), p.onCompare(a, b))} />)}
       {tool("import", "Import or copy", "", (close) => <Import {...p} close={close} />)}
@@ -356,6 +358,53 @@ export function PresetTools(p: Shelf & {
 }
 
 type Read = ReturnType<typeof read>;
+
+/** What the channel's sound goes through besides its EQ. Null: this channel, or this system, doesn't have it. */
+interface Path {
+  spatial: string | null;
+  noise: number | null;
+  evenOut: number;
+  /** What the fader, the balance and Mute leave of it, 0 to 1. */
+  gain: number;
+  correction: NamedPreset | null;
+  output: string | null;
+  bypass: boolean;
+  loud: boolean;
+}
+
+/** Everything between the app and the ears, in the order the engine does it (`src/strip.rs`). */
+function SignalPath(p: Path & { label: string; current: string; sound: Preset }) {
+  const percent = (v: number) => (v > 0 ? `${Math.round(v * 100)} %` : null);
+  const curve = ({ preampDb, bands }: Preset) =>
+    !bands.length && !preampDb ? null : [`${bands.length} ${bands.length === 1 ? "band" : "bands"}`, preampDb && (p.loud && preampDb < 0 ? "preamp skipped by Loud" : `preamp ${formatDb(preampDb)}`)].filter(Boolean).join(", ");
+  /** `does` null: it lets the sound through as it is. */
+  const step = (name: string, does: string | null, detail?: string | null) => (
+    <li key={name} className={does === null ? "is-idle" : undefined}>
+      <span className="row-title">{name}</span>
+      <span className="row-detail">{does ?? "Off"}</span>
+      {does !== null && detail && <small>{detail}</small>}
+    </li>
+  );
+  const eq = (name: string, loaded: string, preset: Preset | undefined) => (p.bypass ? step(name, null) : step(name, preset && curve(preset) ? loaded : null, preset && curve(preset)));
+  return (
+    <>
+      <h3>{p.label}</h3>
+      <ol className="path">
+        {p.spatial !== null && step("Spatial sound", p.spatial === OFF ? null : spatialLabel(p.spatial))}
+        {p.noise !== null && step("Remove noise", percent(p.noise))}
+        {step("Even out loudness", percent(p.evenOut))}
+        {eq("EQ", p.current, p.sound)}
+        {step("Volume and balance", p.gain === 0 ? "Silent" : formatDb(20 * Math.log10(p.gain)))}
+      </ol>
+      <h3>All channels together{p.output && `, on ${p.output}`}</h3>
+      <ol className="path">
+        {eq("Headphone correction", p.correction?.name ?? "", p.correction?.preset)}
+        {step("Limiter", "Always on", "Only touches peaks close to full scale.")}
+      </ol>
+      <p className="hint">{p.bypass ? "The EQ is off: that skips the channel's EQ and the correction. The rest still works." : "“EQ off” skips the EQ and the headphone correction. The rest stays on."}</p>
+    </>
+  );
+}
 
 function Rules(p: Pick<Parameters<typeof PresetTools>[0], "label" | "apps" | "onAppRule" | "device" | "onRule"> & Pick<Read, "base" | "saved" | "listed">) {
   const { base, saved, listed } = p;
@@ -419,7 +468,7 @@ function Rules(p: Pick<Parameters<typeof PresetTools>[0], "label" | "apps" | "on
           : !p.apps.open
             ? "Start audio to pick an app."
             : addable.length > 0 || p.apps.rules.length > 0
-              ? `Closing the app brings back the sound ${p.label} had before.`
+              ? `The list has the apps on ${p.label} that are open now. Closing one brings back the sound from before.`
               : `Open the game first. Apps on ${p.label} show up here once they make sound.`}
       </p>
       <h3>On this output</h3>
@@ -496,10 +545,19 @@ function Import(p: Pick<Parameters<typeof PresetTools>[0], "sound" | "onImport" 
   const [error, setError] = useState<string>();
   const [copied, setCopied] = useState(false);
   const [sonar, setSonar] = useState(false);
+  /** The text being pasted. Null: that isn't open. */
+  const [pasted, setPasted] = useState<string | null>(null);
   const { close } = p;
+  const load = (name: string, text: Promise<string>) => {
+    setError(undefined);
+    text.then((text) => p.onImport(name, text)).then(
+      (skipped) => (skipped.length ? setError(`Loaded, without ${skipped.length === 1 ? "one filter" : `${skipped.length} filters`} FreeSeries doesn't have (${[...new Set(skipped)].join(", ")}). It will sound different.`) : close()),
+      (err) => setError(String(err.message ?? err)),
+    );
+  };
   return (
     <>
-      <div className="popover-actions">
+      <div className="popover-actions import-actions">
         <label className="button">
           Import file
           <input
@@ -509,15 +567,13 @@ function Import(p: Pick<Parameters<typeof PresetTools>[0], "sound" | "onImport" 
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = ""; // so picking the same file again still fires
-              if (!file) return;
-              setError(undefined);
-              file.text().then((text) => p.onImport(file.name.replace(/(\s*ParametricEQ)?\.txt$/i, ""), text)).then(
-                (skipped) => (skipped.length ? setError(`Loaded, without ${skipped.length === 1 ? "one filter" : `${skipped.length} filters`} FreeSeries doesn't have (${[...new Set(skipped)].join(", ")}). It will sound different.`) : close()),
-                (err) => setError(String(err.message ?? err)),
-              );
+              if (file) load(file.name.replace(/(\s*ParametricEQ)?\.txt$/i, ""), file.text());
             }}
           />
         </label>
+        <button type="button" className="button" aria-expanded={pasted !== null} onClick={() => (setPasted(pasted === null ? "" : null), setSonar(false), setError(undefined))}>
+          Paste text
+        </button>
         <button
           className="button"
           onClick={() => navigator.clipboard.writeText(formatPreset(p.sound)).then(() => (setCopied(true), setTimeout(() => setCopied(false), 2000)), (err) => setError(String(err.message ?? err)))}
@@ -525,11 +581,25 @@ function Import(p: Pick<Parameters<typeof PresetTools>[0], "sound" | "onImport" 
           {copied ? "Copied" : "Copy as text"}
         </button>
         {SYSTEM.sonar && (
-          <button type="button" className="button" aria-expanded={sonar} onClick={() => setSonar(!sonar)}>
+          <button type="button" className="button" aria-expanded={sonar} onClick={() => (setSonar(!sonar), setPasted(null), setError(undefined))}>
             From Sonar
           </button>
         )}
       </div>
+      {pasted !== null && (
+        <form
+          className="paste-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (pasted.trim()) load("Pasted", Promise.resolve(pasted));
+          }}
+        >
+          <textarea className="text" autoFocus rows={6} spellCheck={false} placeholder={"Preamp: -6.0 dB\nFilter 1: ON PK Fc 100 Hz Gain 3.0 dB Q 1.00"} value={pasted} onChange={(e) => setPasted(e.target.value)} aria-label="Preset as text" />
+          <button className="button" disabled={!pasted.trim()}>
+            Load it
+          </button>
+        </form>
+      )}
       {error && <p className="notice" role="status">{error}</p>}
       {sonar ? (
         <>
