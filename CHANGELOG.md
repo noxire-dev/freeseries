@@ -7,6 +7,7 @@
 - **Remove a Media or Chat channel** in Devices. Its apps go back to Game. Add it again and its sound and apps come back.
 - The fader in the Mixer has its own numbers, and under a channel's volume it says what the balance takes off.
 - The Mixer says how to get your friends louder than the game.
+- **Connect your agent** in Settings is no longer only about Claude Code: one button copies what any agent that supports MCP needs.
 - Paste a preset as text, under "Import or copy".
 - Start in Devices stays where it is while you add outputs.
 - The warning about a curve that is too loud says when it counts your headphone correction. Auto-load says that it lists the apps that are open.

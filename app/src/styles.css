@@ -1973,6 +1973,11 @@ select.cell {
   cursor: text;
 }
 
+/* One width, so "Copied" moves nothing. */
+.agent-copy {
+  width: 128px;
+}
+
 /* A row that opens something: the whole row is the button. */
 .row-link {
   width: 100%;

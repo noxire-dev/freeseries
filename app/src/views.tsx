@@ -1351,7 +1351,8 @@ export function Settings(p: {
   const [about, setAbout] = useState<About>();
   useEffect(() => void p.info.about().then(setAbout, () => {}), [p.info]);
   const [error, setError] = useState<string>();
-  const [copied, setCopied] = useState(false);
+  /** The row whose Copy was just pressed. */
+  const [copied, setCopied] = useState<string | null>(null);
   const backupHead = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     if (!p.backup.replaced) return;
@@ -1362,7 +1363,16 @@ export function Settings(p: {
   const [backupError, setBackupError] = useState<string>();
   const backupFailed = (e: unknown) => setBackupError(String((e as Error)?.message ?? e));
   const actions = ACTIONS.map((a) => ({ action: a.action, label: p.oneChannel ? a.alone : a.label }));
-  const connect = p.agent.url && `claude mcp add --transport http freeseries ${p.agent.url} --header "Authorization: Bearer ${p.agent.token}"`;
+  const header = `Authorization: Bearer ${p.agent.token}`;
+  /** Any agent whose app speaks MCP. The first text is for the agent itself, or for a person with its settings open. */
+  const connect = p.agent.url
+    ? [
+        { title: "Connect your agent", detail: "Works with any model whose app supports MCP. Paste this to your agent.", button: "Copy setup", text: `Add this MCP server to your configuration.\nName: freeseries\nTransport: Streamable HTTP\nURL: ${p.agent.url}\nHeader: ${header}\n` },
+        { title: "Address", detail: p.agent.url, button: "Copy", text: p.agent.url },
+        { title: "Header", detail: header, button: "Copy", text: header },
+        { title: "Claude Code", detail: "One command for the terminal.", button: "Copy command", text: `claude mcp add --transport http freeseries ${p.agent.url} --header "${header}"` },
+      ]
+    : [];
   useEffect(() => {
     p.startup.startsWithWindows().then(setEnabled, (e) => setError(String(e)));
   }, [p.startup]);
@@ -1442,20 +1452,18 @@ export function Settings(p: {
             <input type="checkbox" role="switch" className="switch" checked={p.agent.on} onChange={(e) => p.onAgent(e.target.checked)} />
           </label>
         </li>
-        {connect && (
-          <li className="row">
-            <span className="row-title">Connect Claude Code</span>
-            <button className="button" onClick={() => navigator.clipboard.writeText(connect).then(() => (setCopied(true), setTimeout(() => setCopied(false), 2000)))}>
-              {copied ? "Copied" : "Copy command"}
+        {connect.map(({ title, detail, button, text }) => (
+          <li key={title} className="row row-explained">
+            <span className="row-title">
+              {title}
+              <small className="row-selectable">{detail}</small>
+            </span>
+            <button className="button agent-copy" aria-label={`${button}: ${title}`} onClick={() => navigator.clipboard.writeText(text).then(() => (setCopied(title), setTimeout(() => setCopied((now) => (now === title ? null : now)), 2000)))}>
+              {copied === title ? "Copied" : button}
             </button>
           </li>
-        )}
+        ))}
       </ul>
-      {p.agent.url && (
-        <p className="hint hint-below">
-          Any other MCP client: <span className="row-selectable">{p.agent.url}</span> with the header <span className="row-selectable">Authorization: Bearer {p.agent.token}</span>
-        </p>
-      )}
       <p className="hint hint-below">
         Tell an agent what bothers you and it tunes the EQ with you: it reads your setup, measures what is playing and how your mic sounds, changes the EQ and mic settings and
         looks up your headphones' correction. It can't install anything or touch other apps, and only programs on this {PC} with the token can

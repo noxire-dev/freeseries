@@ -115,7 +115,7 @@ The names stay hidden until you have picked.
 - Shortcuts for your mic (Ctrl+Shift+F8), the next or previous Game preset and the EQ work inside games, on keys you choose. The mic's plays two notes that your call doesn't hear: rising when you can be heard, falling when it is off.
 - Backup writes your settings to a file and reads them back in, with an undo.
 - The Arctis Nova Pro Wireless base station shows battery, mute and the dial, and its OLED can show the time, the battery and the preset you have on. Other headsets need a [plugin table](docs/headsets.md).
-- A local MCP endpoint, off by default, lets Claude Code read the spectrum (the whole mix, or one channel before or after its EQ), hear the mic as a spectrum, work out and save curves without applying them, run a blind A/B, read your ear test, and set the EQ with you. It can switch spatial sound, even out a channel and clean up Chat too, and `get_state` shows which format is on and the headset's settings.
+- A local MCP endpoint, off by default, lets an AI agent of your choice (any model whose app supports MCP) read the spectrum (the whole mix, or one channel before or after its EQ), hear the mic as a spectrum, work out and save curves without applying them, run a blind A/B, read your ear test, and set the EQ with you. It can switch spatial sound, even out a channel and clean up Chat too, and `get_state` shows which format is on and the headset's settings.
 
 ![Settings: updates, starting with Windows and the keyboard shortcuts](docs/screenshots/settings.png)
 
