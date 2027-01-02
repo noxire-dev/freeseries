@@ -9,6 +9,8 @@
 - The Mixer says how to get your friends louder than the game.
 - **Connect your agent** in Settings is no longer only about Claude Code: one button copies what any agent that supports MCP needs.
 - Paste a preset as text, under "Import or copy".
+- No more **"0 % battery left"** when you switch your headset on. Its base station says 0 until it knows the charge, and FreeSeries now waits for that.
+- Windows' own volume controls can't be put on a channel any more. There, the volume keys would change that channel alone.
 - Start in Devices stays where it is while you add outputs.
 - The warning about a curve that is too loud says when it counts your headphone correction. Auto-load says that it lists the apps that are open.
 

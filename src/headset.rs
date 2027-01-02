@@ -101,7 +101,7 @@ pub struct State {
     /// Which headset this is. `None`: none we know is plugged in.
     pub model: Option<&'static str>,
     pub online: Option<bool>,
-    /// 0 to 1.
+    /// 0 to 1. `None` while the headset is off, or on and not known yet.
     pub battery: Option<f32>,
     pub mic_muted: Option<bool>,
     /// The headset's own volume, 0 to 1.
@@ -184,11 +184,16 @@ pub fn decode(model: &Model, message: &[u8], state: &mut State) -> bool {
                 state.away = (!flag).then_some(model.name);
             }
             Field::MicMuted => state.mic_muted = Some(flag),
+            // A first 0 is a charge the device doesn't know yet: a headset that empty isn't on.
+            Field::Battery if level == 0.0 && state.battery.is_none() => {}
             Field::Battery => state.battery = Some(level),
             Field::Volume => state.volume = Some(level),
             Field::DialGame => dial.0 = level,
             Field::DialChat => dial.1 = level,
         }
+    }
+    if state.online == Some(false) {
+        state.battery = None; // what is said about a headset that is off isn't its charge
     }
     if report.fields.iter().any(|(f, ..)| matches!(f, Field::DialGame | Field::DialChat)) {
         state.dial = Some(dial);

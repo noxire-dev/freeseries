@@ -58,12 +58,30 @@ mod tests {
         let off = [0x06, 0xB0, 0, 0, 1, 0, 0x00, 0x08, 4, 0, 0, 0x0A, 5, 0, 0x04, 0x01];
         let mut state = State::default();
         assert!(decode(&MODEL, &off, &mut state));
-        assert_eq!((state.online, state.battery, state.mic_muted), (Some(false), Some(0.0), Some(false)));
+        assert_eq!((state.online, state.battery, state.mic_muted), (Some(false), None, Some(false)));
 
         let mut on = off;
         (on[6], on[9], on[15]) = (6, 1, 0x08);
         assert!(decode(&MODEL, &on, &mut state));
         assert_eq!((state.online, state.battery, state.mic_muted), (Some(true), Some(0.75), Some(true)));
+    }
+
+    /// The station says 0 for a headset that is off, and "it's on" before it knows the charge: that was a "0 % battery left" at every start.
+    #[test]
+    fn a_headset_coming_on_has_no_charge_until_the_station_knows_it() {
+        let status = |battery, online| [0x06, 0xB0, 0, 0, 1, 0, battery, 0x08, 4, 0, 0, 0x0A, 5, 0, 0x04, online];
+        let mut state = State::default();
+        let mut charge_after = |message: &[u8]| {
+            assert!(decode(&MODEL, message, &mut state));
+            (state.online, state.battery)
+        };
+        assert_eq!(charge_after(&status(0, 0x01)), (Some(false), None));
+        assert_eq!(charge_after(&[0x07, 0xB5, 0, 0, 0x08]), (Some(true), None));
+        assert_eq!(charge_after(&status(0, 0x08)), (Some(true), None), "on, but not known yet");
+        assert_eq!(charge_after(&[0x07, 0xB7, 0]), (Some(true), None));
+        assert_eq!(charge_after(&status(2, 0x08)), (Some(true), Some(0.25)));
+        assert_eq!(charge_after(&status(0, 0x08)), (Some(true), Some(0.0)), "run down while on: that 0 is real");
+        assert_eq!(charge_after(&[0x07, 0xB5, 0, 0, 0x01]), (Some(false), None));
     }
 
     #[test]

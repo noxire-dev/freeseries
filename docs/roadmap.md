@@ -599,3 +599,11 @@ The nine that were left in [docs/qa/2026-12-31-panel.md](qa/2026-12-31-panel.md)
 **Signal path** repeats the order in `src/strip.rs`. Change one, change the other.
 
 **Not proven:** the three presets by ear in any game, and removing a channel on a PC people use.
+
+## "0 % battery left" at every start, and the volume keys (2027-01-02)
+
+The owner got a "0 % battery left" each time the headset connected, with 25 % on the base station. The station's status says 0 for a headset that is off, and its "the headset is on" message carries no charge, so the old 0 was announced. Now a headset that is off has no charge, and the first 0 after it comes on counts as not known yet. A charge that falls to 0 while it is on is still shown. The test replays the messages in that order.
+
+**Volume controls off the channels.** Explorer and five other parts of Windows change the volume of the device they are pinned to. The Mixer offered them like any app. `routing::offered` leaves them out and takes back a pin from before, at the next look at the apps.
+
+**Not proven:** both on hardware. A volume control without an audio session keeps its old pin until it has one.

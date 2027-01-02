@@ -97,7 +97,7 @@ impl AppRouting for MacRouting {
             }
             let device = routes.get(&p.app).cloned();
             let on = device.clone().unwrap_or(taps::MAIN.into());
-            let app = apps.entry(p.app.clone()).or_insert_with(|| AudioApp { pid: p.pid as u32, name: name_of(&p.app), path: p.app.clone(), device, playing: Vec::new() });
+            let app = apps.entry(p.app.clone()).or_insert_with(|| AudioApp { pid: p.pid as u32, name: name_of(&p.app), path: p.app.clone(), device, playing: Vec::new(), volume_control: false });
             if p.playing {
                 app.playing = vec![on]; // a tap hears it wherever it plays, so it is never on another channel than its own
             }

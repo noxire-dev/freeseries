@@ -149,7 +149,7 @@ impl AppRouting for WindowsRouting {
             let mut playing: Vec<String> = sessions.iter().filter(|(p, _)| *p == pid).filter_map(|(_, on)| on.clone()).collect();
             playing.sort_unstable();
             playing.dedup();
-            apps.push(AudioApp { pid, name, device: pinned_device(&policy, pid), playing, path });
+            apps.push(AudioApp { pid, name, device: pinned_device(&policy, pid), playing, volume_control: changes_volume(&path), path });
         }
         apps.sort_by_key(|a| a.name.to_lowercase());
         Ok(apps)
@@ -174,6 +174,13 @@ impl AppRouting for WindowsRouting {
     fn icon(&self, path: &str) -> Option<Icon> {
         icon_of(path)
     }
+}
+
+/// The parts of Windows behind the volume keys, the taskbar's slider and the volume settings. Each turns the device it is
+/// pinned to instead of the default one.
+fn changes_volume(path: &str) -> bool {
+    let exe = path.rsplit('\\').next().unwrap_or(path);
+    ["explorer.exe", "ShellExperienceHost.exe", "ShellHost.exe", "sihost.exe", "SystemSettings.exe", "SndVol.exe"].iter().any(|n| exe.eq_ignore_ascii_case(n))
 }
 
 /// The "File description" of an executable's version resource: what Task Manager shows as the app's name.
@@ -279,6 +286,12 @@ mod tests {
     fn apps_go_by_the_name_they_give_themselves() {
         assert_eq!(super::description_of(r"C:\Windows\explorer.exe").as_deref(), Some("Windows Explorer"));
         assert_eq!(super::description_of(r"C:\Windows\no-such.exe"), None);
+    }
+
+    #[test]
+    fn explorer_changes_the_volume_and_a_browser_does_not() {
+        assert!(super::changes_volume(r"C:\Windows\Explorer.EXE"));
+        assert!(!super::changes_volume(r"C:\Program Files\Internet Explorer\iexplore.exe"));
     }
 
     #[test]

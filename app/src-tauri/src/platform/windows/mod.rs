@@ -6,7 +6,7 @@ mod handback;
 mod setup;
 mod sonar;
 
-pub use default::{let_go, start_watchdog, was_watchdog as did_another_job, Follow};
+pub use default::{let_go, our_devices, start_watchdog, was_watchdog as did_another_job, Follow};
 pub use handback::Turn;
 
 use crate::autostart::Autostart;

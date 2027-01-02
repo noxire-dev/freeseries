@@ -216,10 +216,10 @@ fn remove_channel_device(setup: State<Box<dyn Setup>>, channel: String) -> Resul
     setup.remove_channel_device(&channel)
 }
 
-/// The apps that are playing, or ready to play, audio.
+/// The apps that are playing, or ready to play, audio, without the system's own volume controls.
 #[tauri::command(async)]
 fn audio_apps(routing: State<Box<dyn AppRouting>>) -> Result<Vec<AudioApp>, String> {
-    routing.apps()
+    freeseries::routing::offered(&**routing, platform::our_devices)
 }
 
 /// The icon Windows shows for an executable, as raw RGBA for a canvas.

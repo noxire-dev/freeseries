@@ -67,6 +67,11 @@ impl Follow {
     }
 }
 
+/// Only for taking apps off them, which nothing needs here.
+pub fn our_devices() -> Vec<String> {
+    Vec::new()
+}
+
 pub fn let_go(_: &tauri::AppHandle) {}
 
 /// The channels take the sound from the apps wherever macOS plays it, so while we may listen, that is into us.

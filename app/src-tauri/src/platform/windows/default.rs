@@ -26,6 +26,11 @@ fn virtual_devices() -> Vec<DeviceInfo> {
     ours_of(&Wasapi.outputs().unwrap_or_default())
 }
 
+/// The devices of our channels, by id.
+pub fn our_devices() -> Vec<String> {
+    ids(virtual_devices())
+}
+
 fn ours_of(all: &[DeviceInfo]) -> Vec<DeviceInfo> {
     let driver: Vec<DeviceInfo> = all.iter().filter(|d| d.name.to_lowercase().contains("fxsound")).cloned().collect();
     let named: Vec<DeviceInfo> = driver.iter().filter(|d| d.name.to_lowercase().starts_with("freeseries")).cloned().collect();
@@ -219,7 +224,7 @@ fn watchdog(pid: &str, state_file: &str) {
 /// where they belong and puts them back when FreeSeries runs again. The same goes for Stop, an
 /// engine that stays down, and a crash (the watchdog).
 fn release_apps(routing: &dyn AppRouting) {
-    let ours = ids(virtual_devices());
+    let ours = our_devices();
     match freeseries::routing::release(routing, &ours) {
         Ok(released) if !released.is_empty() => log::info!("audio stopped: handed back to the Windows default: {}", released.join(", ")),
         Ok(_) => {}
