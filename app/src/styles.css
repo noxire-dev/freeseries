@@ -1764,6 +1764,32 @@ select.cell {
   margin-bottom: 12px;
 }
 
+/* What is wrong with the virtual microphone, and the one button for it. */
+.cable-state {
+  max-width: 62ch;
+  margin: 18px 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.cable-state strong {
+  display: block;
+  font-weight: 500;
+}
+
+.cable-actions {
+  min-height: 34px;
+}
+
+.cable-actions .hint {
+  margin: 0;
+}
+
+.mic-level .cable-actions {
+  margin: 10px 0 0;
+}
+
 /* A group of settings: one panel, rows divided inside it. */
 .group {
   list-style: none;

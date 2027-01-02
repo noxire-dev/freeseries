@@ -5,7 +5,7 @@ Turn the cleaned-up mic on, or be told VB-CABLE is missing.
 ## Sub-features
 
 - `mic-on` adds a microphone and switches it on: "Live in FreeSeries Mic".
-- `mic-nocable` offers VB-CABLE and shows no switch.
+- `mic-nocable` offers VB-CABLE and shows no switch. `mic-cable-fails` asks for a restart after it, `mic-cable-hidden` repairs one that Windows doesn't show.
 
 ## How to get to it (user POV)
 

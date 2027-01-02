@@ -3,11 +3,12 @@
 //! The work happens in `resources/setup.ps1`. Installing a driver needs admin rights, so that run
 //! goes through a UAC prompt; naming the endpoint doesn't, so it runs quietly.
 
-use crate::setup::Setup;
+use crate::setup::{Cable, Setup};
 use std::collections::BTreeMap;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -33,6 +34,33 @@ fn note_whose_cable(data: &std::path::Path, before: bool) {
             log::warn!("couldn't note that VB-CABLE was here before: {e}");
         }
     }
+}
+
+/// Left in the app's folder when setup said the cable needs a restart. Its date tells whether there has been one.
+const CABLE_NEEDS_RESTART: &str = "cable-needs-restart";
+
+/// When Windows started. Shutting down with fast startup on doesn't count, and doesn't finish a driver's installation either.
+fn started() -> SystemTime {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTickCount64() -> u64;
+    }
+    SystemTime::now() - Duration::from_millis(unsafe { GetTickCount64() })
+}
+
+/// `asked`: when setup last asked for a restart.
+fn cable_of(installed: bool, asked: Option<SystemTime>, started: SystemTime) -> Cable {
+    match asked {
+        _ if !installed => Cable::Missing,
+        Some(at) if at > started => Cable::Restart,
+        _ => Cable::Hidden,
+    }
+}
+
+/// Whether Windows has a device for VB-CABLE, shown or not.
+fn cable_installed() -> bool {
+    let query = Command::new("reg.exe").args(["query", r"HKLM\SYSTEM\CurrentControlSet\Enum\ROOT\MEDIA", "/s", "/d", "/f", "VBAudioVACWDM"]).creation_flags(CREATE_NO_WINDOW).output();
+    query.is_ok_and(|q| q.status.success())
 }
 
 /// Quotes a value as a PowerShell single-quoted string. PowerShell takes the curly quotes for the straight one.
@@ -105,6 +133,11 @@ impl ScriptSetup {
         for line in &detail {
             log::info!("setup: {line}");
         }
+        if detail.iter().any(|l| l == "cable: needs a restart") {
+            if let Err(e) = std::fs::write(self.data.join(CABLE_NEEDS_RESTART), "") {
+                log::warn!("couldn't note that VB-CABLE needs a restart: {e}");
+            }
+        }
         match verdict.strip_prefix("FAILED: ") {
             None if verdict == "OK" => Ok(detail),
             Some(reason) => {
@@ -125,6 +158,11 @@ impl Setup for ScriptSetup {
     fn install_cable(&self) -> Result<Vec<String>, String> {
         note_whose_cable(&self.data, !super::default::cables().is_empty());
         self.run(true, &["-CableOnly"])
+    }
+
+    fn cable(&self) -> Cable {
+        let asked = std::fs::metadata(self.data.join(CABLE_NEEDS_RESTART)).and_then(|m| m.modified()).ok();
+        cable_of(cable_installed(), asked, started())
     }
 
     fn name_device(&self, known: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
@@ -207,7 +245,8 @@ mod tests {
         (outcome, installs, after)
     }
 
-    /// `cable`: "" installs and shows up at once, "there" is installed already, "late" shows up after a restart, "damaged"
+    /// `cable`: "" installs and shows up at once, "there" is installed already, "off" too and switched off, "asleep" comes back
+    /// when it is started again, "broken" when it is installed again, "late" shows up after a restart, "damaged"
     /// is a package that isn't VB-Audio's. Also returns how its installer was called.
     fn setup_with_cable(pc: &str, devices: &str, arrives: &str, pnp: &str, cable: &str, extra: &[&str]) -> (Result<Vec<String>, String>, usize, String, String) {
         const FAKES: &str = r#"
@@ -215,15 +254,17 @@ $env:FAKE_PC = $PSScriptRoot.Replace('\\?\', '')
 $env:ProgramFiles = $env:FAKE_PC # nobody's FxSound
 function Checkpoint-Computer { }
 function Start-Sleep { }
-$script:cableThere = '@CABLE@' -eq 'there'
+$script:cableThere = 'there', 'off', 'asleep', 'broken' -contains '@CABLE@'
+function Enable-PnpDevice { }
 function Start-Process {
     param($FilePath, $ArgumentList, [switch]$PassThru)
     if (-not (Test-Path -LiteralPath $FilePath)) { throw 'not unpacked' }
     Add-Content -LiteralPath "$env:FAKE_PC\cable.txt" "$ArgumentList"
-    if ('@CABLE@' -eq '') { [Endpoint]::Cable = $true }
+    if ('', 'broken' -contains '@CABLE@') { [Endpoint]::Cable = $true }
+    $script:cableThere = $true
     return [pscustomobject]@{} | Add-Member -PassThru ScriptMethod WaitForExit { $true }
 }
-function pnputil.exe { Add-Content -LiteralPath "$env:FAKE_PC\cable.txt" "$args"; $global:LASTEXITCODE = [int]'0@PNPUTIL@' }
+function pnputil.exe { Add-Content -LiteralPath "$env:FAKE_PC\cable.txt" "$args"; $global:LASTEXITCODE = [int]'0@PNPUTIL@'; if ('@CABLE@' -eq 'asleep') { [Endpoint]::Cable = $true } }
 function Get-PnpDeviceProperty { param($InstanceId, $KeyName) [pscustomobject]@{ Data = "ROOT\MEDIA\of $InstanceId" } }
 function Get-PnpDevice { if ('@PNPUTIL@') { foreach ($id in 'main', 'chat') { [pscustomobject]@{ HardwareID = @('Root\FXVAD'); InstanceId = "ROOT\MEDIA\of SWD\MMDEVAPI\$id"; Status = 'OK'; Problem = 'CM_PROB_NONE' } }; return }
     if ($script:cableThere) { [pscustomobject]@{ HardwareID = @('VBAudioVACWDM'); InstanceId = 'ROOT\MEDIA\0009'; Status = 'OK'; Problem = 'CM_PROB_NONE' } }; if ('@PNP@') { [pscustomobject]@{ HardwareID = @('Root\FXVAD'); InstanceId = 'ROOT\MEDIA\0001'; Status = $(if ('@PNP@' -eq 'CM_PROB_NONE') { 'OK' } else { 'Error' }); Problem = '@PNP@' } } }
@@ -237,7 +278,8 @@ class RootDev {
 }
 class Endpoint {
     static [string[]]$All = @('@DEVICES@' -split ';' | Where-Object { $_ -and $_ -ne 'off' })
-    static [bool]$Cable = $false
+    static [bool]$Cable = '@CABLE@' -eq 'there'
+    static [string[]] Show([string]$driver) { if ('@CABLE@' -eq 'off') { [Endpoint]::Cable = $true; return @('input') }; return @() }
     static [bool] Has([int]$flow, [string]$driver) { return [Endpoint]::Cable }
     static [string[]] Defaults() { return @() }
     static [string[]] PutBack([string[]]$before, [string]$driver) { return @() }
@@ -328,6 +370,33 @@ class Endpoint {
         let (outcome, installs, after) = setup_on("fresh", "", "Speakers=new", "", &[]);
         assert!(outcome.is_ok(), "{outcome:?}");
         assert_eq!((installs, after.as_str()), (1, "FreeSeries=new"));
+    }
+
+    #[test]
+    fn a_cable_that_is_installed_and_not_shown_is_brought_back() {
+        let repair = |cable: &str| {
+            let (outcome, installs, _, called) = setup_with_cable(&format!("repair-{cable}"), "", "", "", cable, &["-CableOnly"]);
+            assert_eq!(installs, 0);
+            assert!(outcome.is_ok(), "{cable}: {outcome:?}");
+            called.replace("\r\n", "\n")
+        };
+        assert_eq!(repair("off"), "", "switching it on is enough");
+        assert_eq!(repair("asleep"), r"/restart-device ROOT\MEDIA\0009");
+        assert_eq!(repair("broken"), "/restart-device ROOT\\MEDIA\\0009\n/remove-device ROOT\\MEDIA\\0009\n-i -h");
+        assert_eq!(repair("there"), r"/restart-device ROOT\MEDIA\0009", "shown, but it didn't open");
+        // First setup does the same for one that isn't shown.
+        let (outcome, _, _, _) = setup_with_cable("setup-off", "", "Speakers=new", "", "off", &["-Cable"]);
+        assert_eq!(problem(&outcome), None);
+    }
+
+    #[test]
+    fn a_cable_waits_for_a_restart_only_until_there_was_one() {
+        let (before, started, after) = (SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH + Duration::from_secs(60), SystemTime::UNIX_EPOCH + Duration::from_secs(90));
+        assert_eq!(cable_of(false, Some(after), started), Cable::Missing);
+        assert_eq!(cable_of(true, Some(after), started), Cable::Restart);
+        assert_eq!(cable_of(true, Some(before), started), Cable::Hidden);
+        assert_eq!(cable_of(true, None, started), Cable::Hidden);
+        assert!(super::started() < SystemTime::now());
     }
 
     fn problem(outcome: &Result<Vec<String>, String>) -> Option<String> {

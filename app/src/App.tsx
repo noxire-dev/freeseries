@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AgentApi, HotkeyAction, HeadsetApi, HeadsetFeatures, HeadsetState, FilesApi, AppsApi, AutoEqApi, AutoEqEntry, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, Snapshot, SonarApi, SpatialApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
+import type { AgentApi, CableNeeds, HotkeyAction, HeadsetApi, HeadsetFeatures, HeadsetState, FilesApi, AppsApi, AutoEqApi, AutoEqEntry, Device, EngineApi, HotkeyApi, InfoApi, LogApi, LogEntry, MicApi, MicSnapshot, Preset, SetupApi, Snapshot, SonarApi, SpatialApi, StartupApi, Status, TrayApi, WindowApi } from "./api";
 import { micCue } from "./cue";
 import { pickedVolume, trayMenu, trayPick } from "./tray";
 import type { FlyoutState } from "./tray";
@@ -309,6 +309,15 @@ export default function App(p: {
     if (was >= 0 && moved[was].id !== chosenOutput) setChosenOutput(moved[was].id);
   }, [devices]); // eslint-disable-line react-hooks/exhaustive-deps
   const cable = devices.find(isCableInput);
+  // Asked while somebody looks at it, and again after each try.
+  const [cableNeeds, setCableNeeds] = useState<CableNeeds | null>(SYSTEM.bringsCable ? null : "missing");
+  const askCable = SYSTEM.bringsCable && outputList.known && !cable && adding === null && (view === "mic" || view === "setup");
+  useEffect(() => {
+    if (!askCable) return;
+    let live = true;
+    p.setup.cableState().then((needs) => live && setCableNeeds(needs), () => live && setCableNeeds("missing"));
+    return () => void (live = false);
+  }, [p.setup, askCable]);
   useEffect(() => void (cable && setMicSettings((m) => (m.cable === cable.id ? m : { ...m, cable: cable.id }))), [cable?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // A cable that was there and isn't listed is one that fails: the shell keeps trying it while the mic is on, and says so.
   const cableId = cable?.id ?? mic.cable;
@@ -1441,6 +1450,7 @@ export default function App(p: {
             installing={adding !== null}
             onInstall={(cable) => add("device", cable)}
             cableThere={!!cable}
+            cableNeeds={cableNeeds}
             cableError={setupError?.what === "cable" ? setupError.text : null}
             error={setupError?.what === "device" ? setupError.text : undefined}
             onError={(text) => setSetupError(text === null ? null : { what: "device", text })}
@@ -1489,6 +1499,8 @@ export default function App(p: {
             onRefresh={() => (readOutputs(), readMics())}
             onCableSite={p.mic.openCableSite}
             onInstallCable={() => add("cable")}
+            cableNeeds={cable ? "hidden" : cableNeeds}
+            onRestart={() => void p.setup.restart().catch((e) => setSetupError({ what: "cable", text: String(e) }))}
             installing={adding !== null}
             cableError={setupError?.what === "cable" ? setupError.text : null}
             spectrum={micSpectrum}

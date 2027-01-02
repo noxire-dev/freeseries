@@ -606,4 +606,6 @@ The owner got a "0 % battery left" each time the headset connected, with 25 % on
 
 **Volume controls off the channels.** Explorer and five other parts of Windows change the volume of the device they are pinned to. The Mixer offered them like any app. `routing::offered` leaves them out and takes back a pin from before, at the next look at the apps.
 
-**Not proven:** both on hardware. A volume control without an audio session keeps its old pin until it has one.
+**A VB-CABLE that is installed and not shown.** Someone installing FreeSeries got "if you installed it just now, restart" and an Install button that did nothing: the script saw the driver, called that done, and the page still found no cable. The page now asks the shell (`Setup::cable`): no driver, a restart still to come, or installed and not listed. Repair switches on what is switched off, starts the device again and, if that isn't enough, installs it again. "Restart, not Shut down", because with fast startup a shutdown doesn't restart Windows. On clean Windows Server 2022 and 2025 the installer takes 16 s and needs neither a second prompt nor a restart, so what went wrong on that person's PC isn't known. Their log says it after the next try.
+
+**Not proven:** the battery and the volume controls on hardware. A volume control without an audio session keeps its old pin until it has one.

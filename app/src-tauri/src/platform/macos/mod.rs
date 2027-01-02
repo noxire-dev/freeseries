@@ -67,6 +67,11 @@ impl Follow {
     }
 }
 
+/// Nothing here needs one.
+pub fn restart() -> Result<(), String> {
+    Err("Restart the Mac from the Apple menu.".into())
+}
+
 /// Only for taking apps off them, which nothing needs here.
 pub fn our_devices() -> Vec<String> {
     Vec::new()

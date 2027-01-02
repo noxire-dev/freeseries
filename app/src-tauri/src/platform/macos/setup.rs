@@ -1,6 +1,6 @@
 //! macOS needs no device of ours: hearing the apps takes a permission, and asking for that is the whole setup.
 
-use crate::setup::Setup;
+use crate::setup::{Cable, Setup};
 use freeseries::platform::permission::{SYSTEM_AUDIO, allowed, ask, Allowed};
 use std::collections::BTreeMap;
 
@@ -25,6 +25,10 @@ impl Setup for Permission {
 
     fn install_cable(&self) -> Result<Vec<String>, String> {
         Err("On a Mac you install the virtual cable yourself.".into())
+    }
+
+    fn cable(&self) -> Cable {
+        Cable::Missing
     }
 
     fn name_device(&self, _: &BTreeMap<String, String>) -> Result<Vec<String>, String> {

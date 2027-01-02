@@ -9,7 +9,7 @@
 #   -Channel     which channel that instance is for: its name is handed out before the others
 #   -RemoveInstance  take the device of -Channel away again, and nothing else. The driver stays for the others
 #   -Cable       install VB-CABLE too. That failing doesn't fail the rest: a line "cable problem: ..." says why
-#   -CableOnly   nothing but VB-CABLE, and then it does count
+#   -CableOnly   nothing but VB-CABLE, and then it does count. One that is installed is repaired
 #   -Known       "name=endpoint id;..." from when the names were right: an endpoint that lost its name gets that one back,
 #                and one that isn't in the list (someone's own FxSound) is left alone
 #
@@ -59,24 +59,60 @@ $cableDriver = 'VB-Audio Virtual Cable'
 $cableZip = Join-Path (Plain $PSScriptRoot) 'vbcable\VBCABLE_Driver_Pack46.zip'
 $cableHash = 'BC44E8974191A5A2427D6C979E2DAB08DBB09925F3F435DFA2F0BA3E45B6EB90'
 
-# Installs VB-CABLE. Returns what is wrong, or nothing.
+function Get-Cable { Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' } }
+# Whether Windows shows both ends of the cable within that many seconds.
+function Wait-Cable([int]$seconds) {
+    for ($i = 0; ; $i++) {
+        if ([Endpoint]::Has(1, $cableDriver) -and [Endpoint]::Has(0, $cableDriver)) { return $true }
+        if ($i -ge $seconds) { return $false }
+        Start-Sleep -Seconds 1
+    }
+}
+# The app reads the line "cable: needs a restart" and offers one.
+function Need-Restart { Say "cable: needs a restart"; return "VB-CABLE is installed and shows up after a restart. Choose Restart, not Shut down." }
+
+# Installs VB-CABLE, or brings back one that is installed and not shown. Returns what is wrong, or nothing.
 function Install-Cable {
-    if (Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' }) { Say "cable: already installed"; return }
-    if ($DryRun) { Say "cable: would install $cableZip"; return }
+    $there = @(Get-Cable)
+    $shown = $there.Count -gt 0 -and (Wait-Cable 0)
+    # On the Mic page it is asked for when it is shown and doesn't open, too.
+    if ($shown -and -not $CableOnly) { Say "cable: already installed"; return }
+    if ($DryRun) { Say "cable: would $(if ($there) { 'repair it' } else { "install $cableZip" })"; return }
     $at = Join-Path ([IO.Path]::GetTempPath()) "freeseries-cable-$([Guid]::NewGuid().ToString('N'))"
     try {
-        if ((Get-FileHash -LiteralPath $cableZip -Algorithm SHA256).Hash -ne $cableHash) { return "The VB-CABLE package that came with FreeSeries is damaged." }
-        Expand-Archive -LiteralPath $cableZip -DestinationPath $at
-        $setup = Join-Path $at 'VBCABLE_Setup_x64.exe'
         # Windows likes to make a new device its default, and nothing speaks into this one yet.
         $before = [Endpoint]::Defaults()
-        $run = Start-Process -FilePath $setup -ArgumentList '-i', '-h' -PassThru
-        if (-not $run.WaitForExit(90000)) { $run.Kill(); return "VB-CABLE's installer didn't finish. Restart Windows, then try again on the Mic page." }
-        for ($i = 0; $i -lt 20; $i++) {
-            if ([Endpoint]::Has(1, $cableDriver) -and [Endpoint]::Has(0, $cableDriver)) { break }
-            Start-Sleep -Seconds 1
+        if ($there) {
+            # From the gentlest to the last: switch on what is switched off, start the device again, install it again.
+            $there | ForEach-Object { Say "cable: installed, shown: $shown, $($_.Status), $($_.Problem), $($_.InstanceId)" }
+            $there | Where-Object { $_.Problem -eq 'CM_PROB_DISABLED' } | ForEach-Object { Enable-PnpDevice -InstanceId $_.InstanceId -Confirm:$false; Say "cable: was switched off in Device Manager" }
+            [Endpoint]::Show($cableDriver) | ForEach-Object { Say "cable: was switched off in the sound settings: $_" }
+            if ($shown -or -not (Wait-Cable 5)) {
+                foreach ($one in $there) { pnputil.exe /restart-device $one.InstanceId | Out-Null; Say "cable: started again -> $LASTEXITCODE" }
+            }
+            if (Wait-Cable 10) {
+                Say "cable: shown"
+                [Endpoint]::PutBack($before, $cableDriver) | ForEach-Object { Say "cable: $_" }
+                return
+            }
         }
-        if ($i -eq 20) { return "VB-CABLE is installed, but Windows shows it only after a restart." }
+        if ((Get-FileHash -LiteralPath $cableZip -Algorithm SHA256).Hash -ne $cableHash) { return "The VB-CABLE package that came with FreeSeries is damaged. Install FreeSeries again." }
+        Expand-Archive -LiteralPath $cableZip -DestinationPath $at
+        foreach ($one in $there) {
+            pnputil.exe /remove-device $one.InstanceId | Out-Null
+            $code = $LASTEXITCODE
+            Say "cable: taken out to install it again -> $code"
+            if ($code -ne 0) { return Need-Restart }
+        }
+        $setup = Join-Path $at 'VBCABLE_Setup_x64.exe'
+        $run = Start-Process -FilePath $setup -ArgumentList '-i', '-h' -PassThru
+        if (-not $run.WaitForExit(90000)) { $run.Kill(); return "VB-CABLE's installer didn't finish. Try again." }
+        if (-not (Wait-Cable 20)) {
+            $now = @(Get-Cable)
+            $now | ForEach-Object { Say "cable: not shown, $($_.Status), $($_.Problem)" }
+            if (-not $now) { return "VB-CABLE's installer ended without installing it. Try again." }
+            return Need-Restart
+        }
         Say "cable: installed"
         [Endpoint]::PutBack($before, $cableDriver) | ForEach-Object { Say "cable: $_" }
     } catch { return "VB-CABLE didn't install: $($_.Exception.Message)" }
@@ -242,14 +278,38 @@ public static class Endpoint {
     return found.ToArray();
   }
 
-  /// Whether `driver` has an active endpoint (flow 0 render, 1 capture).
+  /// The cable's second input, which setup hides: "CABLE In 16ch", "CABLE In 16 Ch".
+  static bool Unused(IMMDevice device) {
+    IPropertyStore read; Marshal.ThrowExceptionForHR(device.OpenPropertyStore(0, out read));
+    return Read(read, DeviceDesc).Replace(" ", "").IndexOf("16ch", StringComparison.OrdinalIgnoreCase) >= 0;
+  }
+
+  /// Switches on every endpoint of `driver` that is switched off in Windows' sound settings, and names them.
+  public static string[] Show(string driver) {
+    var done = new List<string>();
+    var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+    for (int flow = 0; flow < 2; flow++) {
+      IMMDeviceCollection devices; Marshal.ThrowExceptionForHR(all.EnumAudioEndpoints(flow, 2, out devices)); // DISABLED
+      int count; devices.GetCount(out count);
+      for (int i = 0; i < count; i++) {
+        IMMDevice device; devices.Item(i, out device);
+        if (InterfaceOf(device).IndexOf(driver, StringComparison.OrdinalIgnoreCase) < 0 || Unused(device)) continue;
+        string id; Marshal.ThrowExceptionForHR(device.GetId(out id));
+        Marshal.ThrowExceptionForHR(((IPolicyConfig)new PolicyConfigClient()).SetEndpointVisibility(id, 1));
+        done.Add(id);
+      }
+    }
+    return done.ToArray();
+  }
+
+  /// Whether `driver` has an active endpoint (flow 0 render, 1 capture), the cable's unused one aside.
   public static bool Has(int flow, string driver) {
     var all = (IMMDeviceEnumerator)new MMDeviceEnumerator();
     IMMDeviceCollection devices; Marshal.ThrowExceptionForHR(all.EnumAudioEndpoints(flow, 1, out devices));
     int count; devices.GetCount(out count);
     for (int i = 0; i < count; i++) {
       IMMDevice device; devices.Item(i, out device);
-      if (InterfaceOf(device).IndexOf(driver, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+      if (InterfaceOf(device).IndexOf(driver, StringComparison.OrdinalIgnoreCase) >= 0 && !Unused(device)) return true;
     }
     return false;
   }

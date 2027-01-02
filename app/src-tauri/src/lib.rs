@@ -191,7 +191,19 @@ fn install_device(setup: State<Box<dyn Setup>>, cable: bool) -> Result<Vec<Strin
     setup.install_device(cable)
 }
 
-/// Installs the virtual microphone. Shows a UAC prompt.
+/// Why the virtual microphone isn't listed, and so what to offer.
+#[tauri::command(async)]
+fn cable_state(setup: State<Box<dyn Setup>>) -> setup::Cable {
+    setup.cable()
+}
+
+/// Restarts the computer. Only ever on a click that says so.
+#[tauri::command(async)]
+fn restart_system() -> Result<(), String> {
+    platform::restart()
+}
+
+/// Installs the virtual microphone, or repairs it. Shows a UAC prompt.
 #[tauri::command(async)]
 fn install_cable(setup: State<Box<dyn Setup>>) -> Result<Vec<String>, String> {
     setup.install_cable()
@@ -920,6 +932,8 @@ pub fn run() {
             update::update_tag,
             install_device,
             install_cable,
+            cable_state,
+            restart_system,
             name_device,
             add_channel_device,
             remove_channel_device,

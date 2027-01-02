@@ -77,14 +77,21 @@ export interface WindowApi {
   show(): void;
 }
 
+/** To be installed, a restart to finish its installation, or a repair: installed, and not listed all the same. */
+export type CableNeeds = "missing" | "restart" | "hidden";
+
 export interface SetupApi {
   /**
    * Installs the virtual audio device. Windows asks for permission first; rejects with a readable reason. `cable`: the virtual
    * microphone along with it. One that fails rejects nothing: a line starts with "cable problem: ".
    */
   installDevice(cable: boolean): Promise<string[]>;
-  /** Installs the virtual microphone alone. Windows asks for permission. */
+  /** Installs the virtual microphone alone, or repairs one that is installed and doesn't work. Windows asks for permission. */
   installCable(): Promise<string[]>;
+  /** What a virtual microphone that isn't listed needs. */
+  cableState(): Promise<CableNeeds>;
+  /** Restarts the computer. Programs with unsaved work can hold it up. */
+  restart(): Promise<void>;
   /** Names the devices of the channels. No prompt. `known`: the id each channel's device had when the names were right; once there are any, only those are named. */
   nameDevice(known: Record<string, string>): Promise<string[]>;
   /** Installs the virtual device for that channel. Windows asks for permission. */
@@ -334,6 +341,8 @@ export async function tauriSetup(): Promise<SetupApi> {
   return {
     installDevice: (cable) => invoke("install_device", { cable }),
     installCable: () => invoke("install_cable"),
+    cableState: () => invoke("cable_state"),
+    restart: () => invoke("restart_system"),
     nameDevice: (known) => invoke("name_device", { known }),
     addChannelDevice: (channel) => invoke("add_channel_device", { channel }),
     removeChannelDevice: (channel) => invoke("remove_channel_device", { channel }),
@@ -494,9 +503,13 @@ const install = async () => {
   if (why) throw why;
 };
 
-/** `?cablefails`: Windows shows it only after a restart. */
+/** `?cablefails`: Windows shows it only after a restart. `?cablehidden`: it is installed and Windows doesn't show it. */
+let cableNeeds: CableNeeds = location.search.includes("cablehidden") ? "hidden" : "missing";
 const putInCable = () => {
-  if (location.search.includes("cablefails")) return ["cable problem: VB-CABLE is installed, but Windows shows it only after a restart."];
+  if (location.search.includes("cablefails")) {
+    cableNeeds = "restart";
+    return ["cable problem: VB-CABLE is installed and shows up after a restart. Choose Restart, not Shut down."];
+  }
   preview.cable = true;
   return [];
 };
@@ -512,6 +525,8 @@ export const mockSetup = (): SetupApi => ({
     if (problem) throw problem;
     return [];
   },
+  cableState: async () => cableNeeds,
+  restart: async () => void ((window as any).restarted = true),
   nameDevice: async () => (preview.lost = false, ["endpoint: 'Speakers' -> 'FreeSeries'"]),
   addChannelDevice: async (channel) => {
     await install();

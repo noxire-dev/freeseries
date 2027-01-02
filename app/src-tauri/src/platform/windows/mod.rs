@@ -22,7 +22,19 @@ pub const SYSTEM: &str = "Windows";
 pub const SOUND_SETTINGS: &str = "ms-settings:sound";
 pub const CABLE_SITE: &str = "https://vb-audio.com/Cable/";
 pub const MIC_BLOCKED: &str = "Mic failed: Windows blocks it. In Windows Settings, open Privacy & security, Microphone, and switch on \"Let desktop apps access your microphone\".";
-pub const CABLE_FAILED: &str = "Mic failed: VB-CABLE doesn't open. Restart Windows, or install VB-CABLE again.";
+pub const CABLE_FAILED: &str = "Mic failed: VB-CABLE doesn't open. Repair it on the Mic page.";
+
+/// Restarts Windows. Without force, so a program with unsaved work can hold it up.
+pub fn restart() -> Result<(), String> {
+    let status = std::process::Command::new("shutdown.exe").args(["/r", "/t", "0"]).creation_flags(0x0800_0000).status(); // CREATE_NO_WINDOW
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        other => {
+            log::warn!("restart: {other:?}");
+            Err("Windows didn't restart. Restart it from the Start menu.".into())
+        }
+    }
+}
 
 /// The window is right as `tauri.conf.json` has it.
 pub fn prepare(_: &mut tauri::Context) {}

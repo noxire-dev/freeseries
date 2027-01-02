@@ -190,6 +190,22 @@ try {
     if ($LASTEXITCODE) { throw "setup with the microphone failed" }
     Check "the virtual microphone is there under our name" { [Sound]::Outputs() -match '^FreeSeries Mic Feed' }
     Check "and Windows doesn't play into it" { [Sound]::DefaultOutput() -notmatch 'Mic Feed' }
+
+    # Installed and not shown: what Repair on the Mic page does about it.
+    $scripts = "$env:LOCALAPPDATA\FreeSeries\resources"
+    function Repair([string]$how) {
+        Check "the cable is gone: $how" { -not ([Sound]::Outputs() -match '^FreeSeries Mic Feed') }
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$scripts\setup.ps1" -Pkg "$scripts\fxvad" -Result "$env:RUNNER_TEMP\repair.txt" -CableOnly | Out-Host
+        if ((Get-Content "$env:RUNNER_TEMP\repair.txt" -TotalCount 1) -ne 'OK') { throw "FAILED: the cable was not repaired: $how" }
+        Check "and repaired" { [Sound]::Outputs() -match '^FreeSeries Mic Feed' }
+    }
+    Get-PnpDevice | Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' } | Disable-PnpDevice -Confirm:$false
+    Repair 'switched off in Device Manager'
+    # With the script's own code for it, which is C# for Windows PowerShell.
+    $off = "`$t = Get-Content -Raw '$scripts\setup.ps1'; Add-Type -TypeDefinition ([regex]::Match(`$t, `"(?s)Add-Type -TypeDefinition @'\r?\n(.*?)\r?\n'@`").Groups[1].Value); [Endpoint]::Hide(0, 'VB-Audio Virtual Cable', 'FreeSeries Mic Feed - do not pick', `$true); [Endpoint]::Hide(1, 'VB-Audio Virtual Cable', 'FreeSeries Mic', `$true)"
+    Set-Content "$env:RUNNER_TEMP\off.ps1" $off
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\off.ps1" | Out-Host
+    Repair 'switched off in the sound settings'
 } finally {
     Get-ChildItem "$env:LOCALAPPDATA\dev.freeseries.app\logs" -ErrorAction SilentlyContinue | Copy-Item -Destination $Out
     Write-Host "--- outputs: $([Sound]::Outputs() -join '; '); default: $([Sound]::DefaultOutput())"

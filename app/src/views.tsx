@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { About, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
+import type { About, CableNeeds, HeadsetFeatures, HeadsetState, AppsApi, AudioApp, AutoEqApi, AutoEqEntry, Band, Device, InfoApi, Kind, LogEntry, MicSnapshot, Preset, SetupApi, StartupApi, Status } from "./api";
 import { unchanged } from "./api";
 import EqGraph from "./EqGraph";
 import { VoiceSetup } from "./VoiceSetup";
@@ -1594,6 +1594,7 @@ export function Setup(p: {
   cableThere: boolean;
   /** Why it didn't come along. */
   cableError: string | null;
+  cableNeeds: CableNeeds | null;
   error: string | undefined;
   onError(error: string | null): void;
   /** Id of the output Windows plays to. */
@@ -1673,7 +1674,11 @@ export function Setup(p: {
                 </button>
               </>
             )}
-            {p.cableError && <p className="hint hint-below" role="status">Your output works. The microphone doesn't yet: {p.cableError}</p>}
+            {p.cableError && (
+              <p className="hint hint-below" role="status">
+                {p.cableNeeds === "restart" ? `Your output works. The microphone needs one restart of ${OS}. Finish here first, then open Mic.` : `Your output works. The microphone doesn't yet: ${p.cableError}`}
+              </p>
+            )}
           </>,
         )}
         {step(
@@ -2461,6 +2466,35 @@ function MicMeter(p: { level(): Promise<number>; running: boolean; /** What it s
   );
 }
 
+/** The one button a virtual microphone that doesn't work needs. */
+function CableButton(p: { needs: CableNeeds | null; installing: boolean; onInstall(): void; onRestart(): void }) {
+  const [sure, setSure] = useState(false);
+  if (p.installing) return <button className="button button-primary" disabled>Waiting for {OS}…</button>;
+  if (p.needs === null) return null;
+  if (p.needs !== "restart") {
+    return (
+      <button className="button button-primary" onClick={p.onInstall}>
+        {p.needs === "hidden" ? "Repair" : "Install VB-CABLE"}
+      </button>
+    );
+  }
+  return sure ? (
+    <>
+      <button className="button button-primary" onClick={p.onRestart}>
+        Restart now
+      </button>
+      <button className="button" onClick={() => setSure(false)}>
+        Later
+      </button>
+      <small className="hint">Save your work first.</small>
+    </>
+  ) : (
+    <button className="button button-primary" onClick={() => setSure(true)}>
+      Restart {OS}
+    </button>
+  );
+}
+
 /** Where the voice goes: a real microphone, background noise removed, into VB-CABLE, which apps see as a microphone. */
 export function Mic(p: {
   mics: Device[];
@@ -2484,6 +2518,9 @@ export function Mic(p: {
   onRefresh(): void;
   onCableSite(): void;
   onInstallCable(): void;
+  /** Null: not known yet. */
+  cableNeeds: CableNeeds | null;
+  onRestart(): void;
   /** Something is being installed. */
   installing: boolean;
   cableError: string | null;
@@ -2527,26 +2564,36 @@ export function Mic(p: {
         <p className="hint">
           FreeSeries cleans up your microphone and hands the result to Discord, Teams and your games as a microphone of its own. That needs a virtual audio cable: {SYSTEM.cableAbout}
         </p>
-        <div className="actions">
+        {p.cableNeeds === "restart" && (
+          <p className="cable-state">
+            <strong>One step left: restart {OS}.</strong> VB-CABLE is installed and shows up after that. Choose Restart, not Shut down.
+          </p>
+        )}
+        {p.cableNeeds === "hidden" && (
+          <p className="cable-state">
+            <strong>VB-CABLE is installed, but {OS} doesn't show it.</strong> Repair switches it on again, or installs it again if that isn't enough.
+          </p>
+        )}
+        <div className="actions cable-actions">
           {SYSTEM.bringsCable ? (
-            <button className="button button-primary" onClick={p.onInstallCable} disabled={p.installing}>
-              {p.installing ? `Waiting for ${OS}…` : "Install VB-CABLE"}
-            </button>
+            <CableButton needs={p.cableNeeds} installing={p.installing} onInstall={p.onInstallCable} onRestart={p.onRestart} />
           ) : (
-            <button className="button button-primary" onClick={p.onCableSite}>
-              {SYSTEM.getCable}
-            </button>
+            <>
+              <button className="button button-primary" onClick={p.onCableSite}>
+                {SYSTEM.getCable}
+              </button>
+              <button className="button" onClick={() => (setChecked(true), p.onRefresh())}>
+                Check again
+              </button>
+            </>
           )}
-          <button className="button" onClick={() => (setChecked(true), p.onRefresh())}>
-            Check again
-          </button>
           {SYSTEM.bringsCable && (
             <button className="link" onClick={p.onCableSite}>
               About VB-CABLE
             </button>
           )}
         </div>
-        <p className={`hint hint-below${p.cableError ? " is-problem" : ""}`} role="status">{p.cableError ? p.cableError : p.cableList.late ? NO_LIST : checked ? SYSTEM.cableMissing : SYSTEM.cableInstall}</p>
+        <p className={`hint hint-below${p.cableError && p.cableNeeds !== "restart" ? " is-problem" : ""}`} role="status">{p.cableNeeds === "restart" ? null : p.cableError ? p.cableError : p.cableList.late ? NO_LIST : checked ? SYSTEM.cableMissing : p.cableNeeds === "hidden" ? `${OS} asks for permission once.` : SYSTEM.cableInstall}</p>
       </div>
     );
   }
@@ -2722,9 +2769,16 @@ export function Mic(p: {
             ) : why === "cable" ? (
               <>
                 Apps that use {p.cableName} hear silence until this works. Meanwhile, pick your real one in the app.{" "}
-                <button className="link" onClick={p.onCableSite}>
-                  {SYSTEM.getCable}
-                </button>
+                {SYSTEM.bringsCable ? (
+                  <span className="actions cable-actions">
+                    <CableButton needs={p.cableNeeds} installing={p.installing} onInstall={p.onInstallCable} onRestart={p.onRestart} />
+                  </span>
+                ) : (
+                  <button className="link" onClick={p.onCableSite}>
+                    {SYSTEM.getCable}
+                  </button>
+                )}
+                {p.cableError && <span className="is-problem">{p.cableError}</span>}
               </>
             ) : why ? (
               `Apps that use ${p.cableName} hear silence until this works. Meanwhile, add another microphone above, or pick your real one in the app.`
